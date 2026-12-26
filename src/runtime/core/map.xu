@@ -377,7 +377,6 @@ fn map_rehash(m int, n int) {
     kstr := mword(m, M_KSTR)
     seed := mword(m, M_SEED)
     ndata := map_alloc_data(n, stride)
-    $nused := 0
     $g := 0
     while g < old_cap {
         $live_mask := map_ctrl_avail16(old_data + g) ^ 65535
@@ -406,13 +405,13 @@ fn map_rehash(m int, n int) {
             } else {
                 mem_copy(dst, oslot, stride)
             }
-            nused += 1
             live_mask = live_mask & (live_mask - 1)
         }
         g += 16
     }
     set_mword(m, M_CAP, n)
-    set_mword(m, M_USED, nused)
+    // Every live slot moved once. No tombstones survive a rehash.
+    set_mword(m, M_USED, mword(m, M_LEN))
     set_mword(m, M_DATA, ndata)
     if old_data != 0 && !release_grown_big(old_data) {
         free_owned(old_data)
@@ -431,48 +430,23 @@ fn map_missing_key() {
     exit_process(2)
 }
 
-fn map_put_insert_slow(m int, kstr int, kv int, kptr int, klen int, h int, h2 int, first_avail int) int {
-    $cap := mword(m, M_CAP)
-    $data := mword(m, M_DATA)
-    stride := mword(m, M_STRIDE)
-    $ins_idx := first_avail
-    $was_empty := rt_load(data + ins_idx, 1) == CTRL_EMPTY
-    live := mword(m, M_LEN)
-    if was_empty && mword(m, M_USED) >= map_live_limit(cap) {
-        $ncap := cap
-        if live >= map_live_limit(cap) / 2 {
-            ncap = cap * 2
-        }
-        map_rehash(m, ncap)
-        cap = mword(m, M_CAP)
-        data = mword(m, M_DATA)
-        ins_idx = map_find_empty_slot(data, cap, h)
-        was_empty = true
+// The key is absent and the chosen slot is empty at the load limit.
+// Both compaction and growth preserve M_SEED, so h stays valid.
+fn map_rehash_for_insert(m int, cap int, live int, h int) int {
+    $next := cap
+    if live >= map_live_limit(cap) / 2 {
+        next = cap * 2
     }
-
-    rt_store(data + ins_idx, 1, h2)
-    slot := data + cap + ins_idx * stride
-    if kstr != 0 {
-        bytes_new(slot, kptr, klen)
-    } else {
-        rt_store(slot, 8, kv)
-    }
-    set_mword(m, M_LEN, live + 1)
-    if was_empty {
-        set_mword(m, M_USED, mword(m, M_USED) + 1)
-    }
-    if kstr != 0 {
-        << slot + 24
-    }
-    << slot + 8
+    map_rehash(m, next)
+    << map_find_empty_slot(mword(m, M_DATA), next, h)
 }
 
 pub fn map_put_int_val(m int, kv int, existed_out int) int {
     if m == 0 {
         map_nil_panic()
     }
-    cap := mword(m, M_CAP)
-    data := mword(m, M_DATA)
+    $cap := mword(m, M_CAP)
+    $data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     h := map_hash_int_s(kv, mword(m, M_SEED))
     h2 := (h >> 57) & 127
@@ -508,26 +482,29 @@ pub fn map_put_int_val(m int, kv int, existed_out int) int {
     if existed_out != 0 { rt_store(existed_out, 8, 0) }
     live := mword(m, M_LEN)
     was_empty := rt_load(data + first_avail, 1) == CTRL_EMPTY
-    used := mword(m, M_USED)
-    if !was_empty || used < cap - (cap >> 3) {
-        rt_store(data + first_avail, 1, h2)
-        slot := data + cap + first_avail * stride
-        rt_store(slot, 8, kv)
-        set_mword(m, M_LEN, live + 1)
-        if was_empty {
-            set_mword(m, M_USED, used + 1)
-        }
-        << slot + 8
+    $used := mword(m, M_USED)
+    if was_empty && used >= map_live_limit(cap) {
+        first_avail = map_rehash_for_insert(m, cap, live, h)
+        cap = mword(m, M_CAP)
+        data = mword(m, M_DATA)
+        used = live
     }
-    << map_put_insert_slow(m, 0, kv, 0, 0, h, h2, first_avail)
+    rt_store(data + first_avail, 1, h2)
+    slot := data + cap + first_avail * stride
+    rt_store(slot, 8, kv)
+    set_mword(m, M_LEN, live + 1)
+    if was_empty {
+        set_mword(m, M_USED, used + 1)
+    }
+    << slot + 8
 }
 
 pub fn map_put_str_has_direct(m int, key int, existed_out int) int {
     if m == 0 {
         map_nil_panic()
     }
-    cap := mword(m, M_CAP)
-    data := mword(m, M_DATA)
+    $cap := mword(m, M_CAP)
+    $data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     kptr := desc_ptr(key)
     klen := desc_len(key)
@@ -565,18 +542,21 @@ pub fn map_put_str_has_direct(m int, key int, existed_out int) int {
     if existed_out != 0 { rt_store(existed_out, 8, 0) }
     live := mword(m, M_LEN)
     was_empty := rt_load(data + first_avail, 1) == CTRL_EMPTY
-    used := mword(m, M_USED)
-    if !was_empty || used < cap - (cap >> 3) {
-        rt_store(data + first_avail, 1, h2)
-        slot := data + cap + first_avail * stride
-        bytes_new(slot, kptr, klen)
-        set_mword(m, M_LEN, live + 1)
-        if was_empty {
-            set_mword(m, M_USED, used + 1)
-        }
-        << slot + 24
+    $used := mword(m, M_USED)
+    if was_empty && used >= map_live_limit(cap) {
+        first_avail = map_rehash_for_insert(m, cap, live, h)
+        cap = mword(m, M_CAP)
+        data = mword(m, M_DATA)
+        used = live
     }
-    << map_put_insert_slow(m, 1, 0, kptr, klen, h, h2, first_avail)
+    rt_store(data + first_avail, 1, h2)
+    slot := data + cap + first_avail * stride
+    bytes_new(slot, kptr, klen)
+    set_mword(m, M_LEN, live + 1)
+    if was_empty {
+        set_mword(m, M_USED, used + 1)
+    }
+    << slot + 24
 }
 
 fn map_put_int_has(m int, key int, existed_out int) int {
