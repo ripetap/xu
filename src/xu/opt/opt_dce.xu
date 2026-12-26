@@ -1124,12 +1124,13 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
             }
         }
         $new_fns := []mir.MFn{}
+        new_fns.reserve(kept_count)
         for fi in 0:nfns {
             if keep[fi] {
-                new_fns.push(~unit.fns[fi])
+                new_fns.push(mir.mfn_take($&unit.fns[fi]))
             }
         }
-        unit.fns = ~new_fns
+        unit.fns = new_fns
     }
 
     if unit.ffi_thunks.len > 0 {
