@@ -164,6 +164,24 @@ pub fn (p &Program) file_of(d int) int {
     << 0
 }
 
+// Every top-level declaration is stamped with the source module. Source
+// and cached merges append declarations in file order. With no declaration
+// there is no module proof, so callers must keep ordinary dependencies.
+pub fn (p &Program) file_in_module(fid int, name &string) bool {
+    $lo := 0
+    $hi := p.decl_file.len
+    while lo < hi {
+        mid := (lo + hi) >> 1
+        f := p.decl_file[mid]
+        if f == fid {
+            d := p.decls[mid]
+            << d >= 0 && d < p.nodes.len && p.nodes[d].sval2 == *name
+        }
+        if f < fid { lo = mid + 1 } else { hi = mid }
+    }
+    << false
+}
+
 // File id of node n: the merged file whose nodes contain it.
 pub fn (p &Program) node_file(n int) int {
     $lo := 0

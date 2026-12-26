@@ -12,7 +12,7 @@ const XUPA_MAGIC_0 = 88
 const XUPA_MAGIC_1 = 85
 const XUPA_MAGIC_2 = 80
 const XUPA_MAGIC_3 = 65
-const XUPA_FORMAT_VERSION = 9
+const XUPA_FORMAT_VERSION = 10
 const AST_CACHE_MAX_FILES = 1024
 const AST_CACHE_MAX_STRINGS = 1000000
 const AST_CACHE_MAX_NODES = 4000000
@@ -470,6 +470,8 @@ fn ast_cache_try_load_from_dir(
     }
 
     xub_tag := fc_read_i64_le(&raw, $&pos, $&ok)
+    no_runtime_algo := fc_read_u32_le(&raw, $&pos)
+    if no_runtime_algo != 0 && no_runtime_algo != 1 { << false }
     n_lazy := fc_read_u32_le(&raw, $&pos)
     if !ok || n_lazy < 0 || n_lazy > AST_CACHE_MAX_NODES {
         << false
@@ -729,6 +731,7 @@ fn ast_cache_try_load_from_dir(
     }
     if n_lazy > 0 {
         chunk_idx := program.register_lazy_chunk_fd(xub_path, xub_tag, xub_fd)
+        program.lazy_chunks[chunk_idx].no_runtime_algo = no_runtime_algo == 1
         for li in 0:n_lazy {
             program.register_lazy_fn_body(lz_decl[li] + off, chunk_idx, lz_off[li], lz_len[li], lz_tk[li])
         }
@@ -848,7 +851,7 @@ fn ac_is_strings_throwing_method(nm &string) bool {
 }
 
 fn ac_is_verified_nonthrowing_pkg(p &string) bool {
-    if *p == "runtime/core" || *p == "runtime/core_crypto" || *p == "runtime/core_doc" || *p == "errors" || *p == "internal/uiabi" || *p == "internal/modulepath" { << true }
+    if is_runtime_core_pkg(p) || *p == "errors" || *p == "internal/uiabi" || *p == "internal/modulepath" { << true }
     if *p == "xu/token" || *p == "xu/span" || *p == "xu/ds" || *p == "xu/sym" || *p == "xu/rtabi" || *p == "xu/mc" || *p == "xu/mir" || *p == "xu/target" { << true }
     if *p == "xu/target/chips/model" || *p == "xu/target/chips/generic" || *p == "xu/target/chips/apple_m1" || *p == "xu/target/chips/x86_64_v3" || *p == "xu/target/chips/arm_a53" || *p == "xu/target/chips/arm_a76" || *p == "xu/target/chips/cortex_m4" || *p == "xu/target/chips/esp32_c3" || *p == "xu/target/chips/esp32_lx6" || *p == "xu/target/chips/esp32_p4" { << true }
     if *p == "xu/lexer" || *p == "xu/ast" || *p == "xu/types" || *p == "xu/typeenv" || *p == "xu/parser" || *p == "xu/borrow" || *p == "xu/cbind" || *p == "xu/ffi" || *p == "xu/risks" || *p == "xu/checker" || *p == "xu/lower" || *p == "xu/lower/ai" || *p == "xu/codegen" { << true }
@@ -904,7 +907,7 @@ fn ac_body_throw_kind(pkg_p &ast.Program, bnodes &[]int, pkg_name &string, pkg_t
     if has_ffi { << 2 }
     if has_throw { << 1 }
     if pkg_throw_free { << 0 }
-    if *pkg_name == "runtime/core" || *pkg_name == "runtime/core_crypto" || *pkg_name == "runtime/core_doc" || *pkg_name == "errors" || *pkg_name == "internal/uiabi" { << 0 }
+    if is_runtime_core_pkg(pkg_name) || *pkg_name == "errors" || *pkg_name == "internal/uiabi" { << 0 }
     if !has_call { << 0 }
     << 2
 }
@@ -1250,6 +1253,15 @@ fn ast_cache_save(
 
     // Lazy body table.
     buf.emit_u64_le(xub_tag)
+    // Check the complete AST before deferring any bodies. Implicit map
+    // and string helpers can be hidden in a function absent from the
+    // flat index. Core shards never import the higher-level runtime.
+    $no_runtime_algo := 0
+    if lz_orig_decl.len > 0 && (is_runtime_core_pkg(pkg_name) ||
+       !dh_scan_nodes_runtime_algo(pkg_p, 0, tot_nodes)) {
+        no_runtime_algo = 1
+    }
+    buf.emit_u32_le(no_runtime_algo)
     buf.emit_u32_le(lz_orig_decl.len)
     for li in 0:lz_orig_decl.len {
         buf.emit_u32_le(old_to_idx[lz_orig_decl[li]])

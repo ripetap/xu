@@ -286,6 +286,11 @@ fn is_core_file_excluded_for_os(path &string, tgt_os_code int, tgt_arch_code int
     << false
 }
 
+// Core files can be loaded together or split into separately cached shards.
+fn is_runtime_core_pkg(name &string) bool {
+    << *name == "runtime/core" || *name == "runtime/core_crypto" || *name == "runtime/core_doc"
+}
+
 fn queue_core_shard(
     shard_name string,
     shard_paths &[]string,
@@ -900,7 +905,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
             } else {
                 load_stdlib_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports)
             }
-            from_core := work[i].pkg_name == "runtime/core" || work[i].pkg_name == "runtime/core_crypto" || work[i].pkg_name == "runtime/core_doc"
+            from_core := is_runtime_core_pkg(&work[i].pkg_name) || work[i].pkg_name == "internal/uiabi"
             allow_doc_imp := work[i].pkg_name != "runtime"
             for j in 0:pkg_imports.len {
                 imp := pkg_imports[j] + ""
@@ -955,8 +960,8 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                 }
                 modules[i] = parsed.module_id + ""
                 program.file_names.push(~input.name)
-                from_core := dh_is_core_or_uiabi_file(&input.path)
-                allow_doc_imp := !dh_has_subpath(&input.path, "/runtime/mod.xu")
+                from_core := parsed.module_id == "runtime/core" || parsed.module_id == "internal/uiabi"
+                allow_doc_imp := parsed.module_id != "runtime"
                 for j in 0:parsed.imports.len {
                     imp := ~parsed.imports[j]
                     maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)

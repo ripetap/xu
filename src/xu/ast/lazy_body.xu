@@ -13,6 +13,9 @@ pub struct LazyBodyChunk {
     pub path string
     pub fd int
     pub tag int
+    // The cache writer checks every body before it is deferred.
+    // Without its summary, keep the implicit runtime dependency.
+    pub no_runtime_algo bool
 }
 
 pub struct LazyBodyEntry {
@@ -74,13 +77,13 @@ fn lb_close_fd_quiet(fd int) {
 
 pub fn (p $&Program) register_lazy_chunk(path string, tag int) int {
     idx := p.lazy_chunks.len
-    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: -1, tag: tag})
+    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: -1, tag: tag, no_runtime_algo: false})
     << idx
 }
 
 pub fn (p $&Program) register_lazy_chunk_fd(path string, tag int, fd int) int {
     idx := p.lazy_chunks.len
-    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: fd, tag: tag})
+    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: fd, tag: tag, no_runtime_algo: false})
     << idx
 }
 

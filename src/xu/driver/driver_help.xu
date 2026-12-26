@@ -959,42 +959,6 @@ fn str_starts_with(s &string, prefix string) bool {
     << true
 }
 
-fn dh_str_ends_with(s &string, suf string) bool {
-    if s.len < suf.len { << false }
-    base := s.len - suf.len
-    for i in 0:suf.len {
-        if (*s)[base + i] != suf[i] { << false }
-    }
-    << true
-}
-
-fn dh_has_subpath(s &string, sub string) bool {
-    if sub.len == 0 || s.len < sub.len { << false }
-    lim := s.len - sub.len + 1
-    for i in 0:lim {
-        $ok := true
-        for j in 0:sub.len {
-            $ch := (*s)[i + j]
-            if ch == 92 { ch = 47 }
-            if ch != sub[j] {
-                ok = false
-                <-
-            }
-        }
-        if ok { << true }
-    }
-    << false
-}
-
-fn dh_is_core_or_uiabi_file(path &string) bool {
-    << dh_has_subpath(path, "/runtime/core/") ||
-       dh_has_subpath(path, "/internal/uiabi/") ||
-       str_starts_with(path, "src/runtime/core/") ||
-       str_starts_with(path, "src/internal/uiabi/") ||
-       str_starts_with(path, "runtime/core/") ||
-       str_starts_with(path, "internal/uiabi/")
-}
-
 fn dh_scan_nodes_runtime_algo(p &ast.Program, start int, end int) bool {
     $hi := end
     if hi > p.nodes.len { hi = p.nodes.len }
@@ -1006,8 +970,7 @@ fn dh_scan_nodes_runtime_algo(p &ast.Program, start int, end int) bool {
             << true
         }
         if k == ast.NK_CALL || k == ast.NK_METHOD_CALL {
-            name := p.nodes[i].sval + ""
-            if types.runtime_abi_syntax_id(&name) != 0 {
+            if types.runtime_abi_syntax_id(&p.nodes[i].sval) != 0 {
                 << true
             }
         }
@@ -1016,20 +979,11 @@ fn dh_scan_nodes_runtime_algo(p &ast.Program, start int, end int) bool {
     << false
 }
 
-fn dh_is_core_lazy_chunk(path &string) bool {
-    << dh_str_ends_with(path, "/runtime_core.xub") ||
-       dh_str_ends_with(path, "\\runtime_core.xub") ||
-       dh_str_ends_with(path, "/runtime_core_crypto.xub") ||
-       dh_str_ends_with(path, "\\runtime_core_crypto.xub") ||
-       dh_str_ends_with(path, "/runtime_core_doc.xub") ||
-       dh_str_ends_with(path, "\\runtime_core_doc.xub")
-}
-
 // Map types and runtime syntax aliases (str, itoa, ...) are implemented in the
 // `runtime` package, which programs never import by name.
 fn needs_runtime_algo(p &ast.Program) bool {
     for ci in 0:p.lazy_chunks.len {
-        if !dh_is_core_lazy_chunk(&p.lazy_chunks[ci].path) {
+        if !p.lazy_chunks[ci].no_runtime_algo {
             << true
         }
     }
@@ -1039,7 +993,7 @@ fn needs_runtime_algo(p &ast.Program) bool {
     }
     for si in 0:n_seg {
         fid := p.file_node_fid[si]
-        if fid >= 0 && fid < p.file_names.len && dh_is_core_or_uiabi_file(&p.file_names[fid]) {
+        if p.file_in_module(fid, &"runtime/core") || p.file_in_module(fid, &"internal/uiabi") {
             ->
         }
         start := p.file_node_start[si]
