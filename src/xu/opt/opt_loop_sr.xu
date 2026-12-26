@@ -1143,6 +1143,43 @@ fn lp_redirect_exit(f $&mir.MFn, from_b int, old_ex int, new_ex int) {
     }
 }
 
+// 0 is unseen, 1 is a redirectable loop edge, -1 permanently excludes a target.
+fn lp_note_bridge_pred(pred $&[]int, dst int, from_loop bool) {
+    if dst < 0 || dst >= pred.len { << }
+    if !from_loop {
+        pred[dst] = -1
+    } else if pred[dst] == 0 {
+        pred[dst] = 1
+    }
+}
+
+// Classify predecessors once. A switch edge cannot be redirected by
+// lp_redirect_exit, even when its source is also inside the loop.
+fn lp_bridge_exits(f &mir.MFn, lp &mir.LoopInfo) []int {
+    $pred := []int{}
+    pred.resize_zero(f.blocks.len)
+    for p in 0:f.blocks.len {
+        blk := &f.blocks[p]
+        if blk.tkind == mir.TKIND_JUMP {
+            lp_note_bridge_pred($&pred, blk.ta, in_loop(lp, p))
+        } else if blk.tkind == mir.TKIND_BRANCH {
+            inside := in_loop(lp, p)
+            lp_note_bridge_pred($&pred, blk.tb, inside)
+            lp_note_bridge_pred($&pred, blk.tc, inside)
+        } else if blk.tkind == mir.TKIND_SWITCH {
+            targets := mir.switch_succs(f, p)
+            for i in 0:targets.len {
+                pred[targets[i]] = -1
+            }
+        }
+    }
+    $exits := []int{}
+    for b in 0:pred.len {
+        if pred[b] == 1 && !in_loop(lp, b) { exits.push(b) }
+    }
+    << exits
+}
+
 // Finds temps defined inside lp (single-def) that are read outside lp, along with
 // a unique external entry block per temp whose only predecessors are in lp and which
 // dominates all outside reads. Returns false if an escaping temp cannot be bridged cleanly.
@@ -1151,10 +1188,8 @@ fn lp_plan_escaping_bridges(f &mir.MFn, lp &mir.LoopInfo, esc_t $&[]int, esc_ex 
     if nt <= 0 { << true }
     $in_def := []bool{}
     $def_cnt := []int{}
-    for _ in 0:nt {
-        in_def.push(false)
-        def_cnt.push(0)
-    }
+    in_def.resize_zero(nt)
+    def_cnt.resize_zero(nt)
     for b in 0:f.blocks.len {
         $ii := f.blocks[b].head
         while ii >= 0 {
@@ -1168,33 +1203,7 @@ fn lp_plan_escaping_bridges(f &mir.MFn, lp &mir.LoopInfo, esc_t $&[]int, esc_ex 
             ii = ins.next
         }
     }
-    // Exit targets of lp whose predecessors are strictly inside lp.
-    $ex_ok := []bool{}
-    for b in 0:f.blocks.len {
-        ex_ok.push(false)
-    }
-    for b in 0:f.blocks.len {
-        if in_loop(lp, b) { -> }
-        $has_lp_pred := false
-        $has_out_pred := false
-        $has_sw_pred := false
-        for p in 0:f.blocks.len {
-            ss := loop_succs(f, p)
-            for si in 0:ss.len {
-                if ss[si] == b {
-                    if f.blocks[p].tkind == mir.TKIND_SWITCH { has_sw_pred = true }
-                    if in_loop(lp, p) { has_lp_pred = true } else { has_out_pred = true }
-                }
-            }
-        }
-        if has_lp_pred && !has_out_pred && !has_sw_pred {
-            ex_ok[b] = true
-        }
-    }
     $ex_list := []int{}
-    for b in 0:f.blocks.len {
-        if ex_ok[b] { ex_list.push(b) }
-    }
     for t in 0:nt {
         if !in_def[t] { -> }
         $use_blks := []int{}
@@ -1219,6 +1228,7 @@ fn lp_plan_escaping_bridges(f &mir.MFn, lp &mir.LoopInfo, esc_t $&[]int, esc_ex 
         }
         if use_blks.len == 0 { -> }
         if def_cnt[t] != 1 || (t < f.temps_nslots.len && f.temps_nslots[t] > 1) { << false }
+        if ex_list.len == 0 { ex_list = lp_bridge_exits(f, lp) }
         $dom_ex := -1
         for ei in 0:ex_list.len {
             ex := ex_list[ei]

@@ -446,6 +446,11 @@ fn fold_select_bit_idioms(f $&mir.MFn) bool {
 }
 
 pub fn opt_fold_with(f $&mir.MFn, w $&FoldWork) {
+    // The reachability and block compaction walks below only handle
+    // jumps and branches. Leave functions with jump tables intact.
+    for bi in 0:f.blocks.len {
+        if f.blocks[bi].tkind == mir.TKIND_SWITCH { << }
+    }
     for ii in 0:f.instrs.len {
         if !fold_v_known(f.instrs[ii].kind) {
             <<
