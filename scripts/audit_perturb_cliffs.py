@@ -269,6 +269,68 @@ def builtin_corpus() -> list[tuple[str, str]]:
     ]
 
 
+def _wrap_local_slice(src: str) -> tuple[str, str] | None:
+    decl = re.search(
+        r'(?m)^([ \t]*)(\$?)([a-z][a-z0-9_]{1,12})\s*:=\s*(\[\](int|f64|u8|i64)\{[^}\n]*\})', src
+    )
+    if not decl or "struct __Wrap" in src:
+        return None
+    span = _find_enclosing_fn_span(src, decl.start())
+    if span is None:
+        return None
+    start, end, _ = span
+    indent, mut, var, init, elem = decl.groups()
+    wrapper = f"{var}_w"
+    if re.search(rf'\$?&\s*{var}\b|\b{wrapper}\b', src[start:end]):
+        return None
+
+    # Keep the wrapper in the same function, and avoid rewriting member names,
+    # literal text, field labels, or occurrences before the declaration.
+    field = wrapper + ".data"
+    core = re.search(r'(?m)^(?:(\w+)[ \t]+)?#runtime/core\b', src)
+    alias = (core.group(1) or "core") if core else "perturb_core"
+    if not core:
+        while re.search(rf'\b{alias}\b', src):
+            alias += "_"
+    moved = False
+    use = re.compile(
+        r'//[^\n]*|"(?:\\.|[^"\\])*"|'
+        rf'(?P<local>(?<![.\w]){var}\b(?![ \t]*:))'
+    )
+
+    def replace(m: re.Match[str]) -> str:
+        nonlocal moved
+        if not m.group("local"):
+            return m.group()
+        line = m.string
+        left, right = line[:m.start()], line[m.end():]
+        # Moving a non-string field out of a struct is illegal. At an owning
+        # return or a struct initializer, transfer the slice and clear the field.
+        returning = left.strip() == "<<" and re.match(r'\s*(?://|$)', right)
+        assigning = re.search(r'(?:^|[{,])\s*\w+\s*:\s*$', left) and re.match(r'\s*[,}]', right)
+        if returning or assigning:
+            moved = True
+            return f"{alias}.slice_take($&{field})"
+        return field
+
+    rest = "".join(use.sub(replace, line) for line in src[decl.end():end].splitlines(keepends=True))
+    header = src[:start]
+    if moved:
+        mut = "$"
+        if not core:
+            # Imports precede constants and types. A module can also have
+            # compile tags, which must stay above the imports.
+            insert = re.search(r'(?m)^(?:pub\s+)?(?:fn|const|struct|enum|extern|type)\b', src)
+            if not insert:
+                return None
+            pos = insert.start()
+            header = header[:pos] + f"{alias} #runtime/core\n" + header[pos:]
+    header += f"struct __Wrap {{ pub data []{elem} }}\n\n"
+    binding = f"{indent}{mut}{wrapper} := __Wrap{{data: {init}}}"
+    variant = header + src[start:decl.start()] + binding + rest + src[end:]
+    return f"将局部切片 `{var} []{elem}` 包装进结构体字段 `{field}`", variant
+
+
 def auto_perturb_source(name: str, src: str) -> list[tuple[str, str, str]]:
     """Generate clean, syntactic semantic-equivalent perturbations tailored to the source."""
     out: list[tuple[str, str, str]] = []
@@ -285,39 +347,10 @@ def auto_perturb_source(name: str, src: str) -> list[tuple[str, str, str]]:
         )
         out.append(("runtime_bound", f"将 `{orig_line.strip()}` 改为运行期不可折叠表达式", p_src))
 
-    # 2. struct_wrap: scope strictly to the enclosing function body and avoid member/key/fn collisions
-    sm = re.search(r'(?m)^([ \t]*)(\$?)([a-z][a-z0-9_]{1,12})\s*:=\s*\[\](int|f64|u8|i64)\{[^}\n]*\}', src)
-    if sm and "struct __Wrap" not in src:
-        indent, mut, var, elem = sm.group(1), sm.group(2), sm.group(3), sm.group(4)
-        span = _find_enclosing_fn_span(src, sm.start())
-        if span is not None:
-            fn_start, fn_end, _ = span
-            fn_body = src[fn_start:fn_end]
-            if not re.search(rf'\$?&\s*{re.escape(var)}\b', fn_body):
-                decl_re = re.compile(
-                    rf'(?m)^([ \t]*){re.escape(mut)}{re.escape(var)}\s*:=\s*(\[\]{elem}\{{[^}}\n]*\}})'
-                )
-                new_body, cnt = decl_re.subn(rf'\1{mut}{var}_w := __Wrap{{data: \2}}', fn_body, count=1)
-                if cnt == 1:
-                    # Rewrite standalone variable references inside this function only, skipping
-                    # member accesses (`.var`), struct field keys (`var:`), and `var_w`.
-                    var_use_re = re.compile(rf'(?<![.\w]){re.escape(var)}(?!(?:_w\b|\s*:|\w))')
-                    lines_out = []
-                    for idx, ln in enumerate(new_body.splitlines(keepends=True)):
-                        if f"{var}_w := __Wrap" in ln:
-                            lines_out.append(ln)
-                        elif ln.lstrip().startswith("//") or ln.lstrip().startswith("fn "):
-                            lines_out.append(ln)
-                        else:
-                            lines_out.append(var_use_re.sub(f"{var}_w.data", ln))
-                    p_src = src[:fn_start] + "".join(lines_out) + src[fn_end:]
-                    p_src = re.sub(
-                        r'^(@\S+\s*\n)',
-                        rf'\1\nstruct __Wrap {{ pub data []{elem} }}\n',
-                        p_src,
-                        count=1,
-                    )
-                    out.append(("struct_wrap", f"将局部切片 `{var} []{elem}` 包装进结构体字段 `{var}_w.data`", p_src))
+    # 2. struct_wrap: preserve import order and the ownership of the original slice.
+    wrapped = _wrap_local_slice(src)
+    if wrapped is not None:
+        out.append(("struct_wrap", *wrapped))
 
     # 3. branch_swap: flip the first simple `if a < b { ... } else { ... }`
     bm = re.search(r'(?m)^([ \t]*)if\s+([a-zA-Z0-9_.\[\]]+)\s*<\s*([a-zA-Z0-9_.\[\]]+)\s*\{\n([^{}]*?)\n\1\}\s*else\s*\{\n([^{}]*?)\n\1\}', src)

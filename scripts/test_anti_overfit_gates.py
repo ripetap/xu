@@ -212,6 +212,48 @@ class PerturbCliffGateTests(unittest.TestCase):
         self.assertIn("helper_fn", variants)
         self.assertIn("fn pert_step_fn(", variants["helper_fn"])
 
+    def test_struct_wrap_preserves_header_scope_and_owning_return(self) -> None:
+        src = """@main
+$linux
+#math
+const LIMIT = 4
+fn make() []int {
+    $xs := []int{}
+    xs.push(LIMIT)
+    println("xs") // xs
+    << xs
+}
+fn other(xs []int) int {
+    << xs.len
+}
+"""
+        variants = dict((v[0], v[2]) for v in audit_perturb_cliffs.auto_perturb_source("local", src))
+        wrapped = variants["struct_wrap"]
+        self.assertIn("$linux\n#math\nperturb_core #runtime/core\nconst LIMIT", wrapped)
+        self.assertLess(wrapped.index("const LIMIT"), wrapped.index("struct __Wrap"))
+        self.assertIn("xs_w.data.push(LIMIT)", wrapped)
+        self.assertIn('println("xs") // xs', wrapped)
+        self.assertIn("<< perturb_core.slice_take($&xs_w.data)", wrapped)
+        self.assertIn("<< xs.len", wrapped)
+
+    def test_struct_wrap_transfers_struct_fields_and_reuses_core_alias(self) -> None:
+        src = """@main
+rt #runtime/core
+struct State { xs []int }
+fn make() State {
+    xs := []int{1}
+    << State{xs: xs}
+}
+"""
+        wrapped = audit_perturb_cliffs._wrap_local_slice(src)[1]
+        self.assertEqual(wrapped.count("#runtime/core"), 1)
+        self.assertIn("$xs_w := __Wrap", wrapped)
+        self.assertIn("<< State{xs: rt.slice_take($&xs_w.data)}", wrapped)
+
+    def test_struct_wrap_avoids_shadowing_existing_wrapper(self) -> None:
+        src = "@main\nfn f() {\n    xs_w := 1\n    $xs := []int{}\n    xs.push(xs_w)\n}\n"
+        self.assertIsNone(audit_perturb_cliffs._wrap_local_slice(src))
+
 
 if __name__ == "__main__":
     unittest.main()
