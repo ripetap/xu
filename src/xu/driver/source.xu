@@ -29,6 +29,21 @@ struct SourceRoot {
     module_name string
 }
 
+// Like a parser diagnostic this describes the input set itself. Preserve it
+// across command wrappers, including the soft/JSON diagnostic path.
+struct NoMatchingSources {
+    code int
+}
+
+fn (e NoMatchingSources) msg() string {
+    << "no source files match target " + target.target_name(e.code)
+}
+
+fn source_diagnostic(err errors.Error, command string) string {
+    if err is NoMatchingSources { << err.msg() }
+    << "xu " + command + ": " + err.msg()
+}
+
 fn sdk_sources(dir &string) string {
     candidate := dir + "/src"
     if os.is_dir(candidate + "/runtime/core") {
@@ -754,6 +769,9 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
         }
     }
 
+    // Runtime and import files must not mask an entirely filtered input set.
+    input_end := work.len
+    initial_files := program.file_names.len
     dependencies := resolve_local_dependencies($&requirements) >>>
     empty := ""
     xupath := env_get("XUPATH")
@@ -962,6 +980,9 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
             }
         }
         i += 1
+        if i == input_end && program.file_names.len == initial_files {
+            >> NoMatchingSources{code: code}
+        }
         runtime := "runtime"
         if allow_runtime_pkg && i == work.len && seen_pkgs.lookup(&runtime) < 0 && (force_runtime || needs_runtime_algo(&*program)) {
             seen_pkgs.put(~runtime, 1)

@@ -272,11 +272,9 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     allow_force_runtime := (tgt_os != target.OS_NONE && tgt_os != target.OS_UEFI) || embedded_obj
     force_runtime := allow_force_runtime && (test_cfg.enabled || eopts.lower_all || task_poll_pre || wasm_exports.len > 0 || eopts.no_lazy_stdlib_check)
     load_unit_cfg_ex_timed(files, files_count, target_code, true, xacp_port, cfgs, force_runtime, $&p, $&native, $&stdlib_mods, $&t_parse_ns) >>> (err) {
-        if test_cfg.enabled {
-            eprintln("xu test: " + err.msg())
-        } else {
-            eprintln("xu build: " + err.msg())
-        }
+        $command := "build"
+        if test_cfg.enabled { command = "test" }
+        eprintln(source_diagnostic(err, command))
         << 1
     }
     if native.labels.len > 0 {

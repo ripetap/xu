@@ -1203,7 +1203,7 @@ fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int,
         }
     } else {
         load_unit_cfg(files, count, code, false, -1, cfgs, $&p, $&native) >>> (err) {
-            eprintln("xu check: " + err.msg())
+            eprintln(source_diagnostic(err, "check"))
             << 1
         }
     }
