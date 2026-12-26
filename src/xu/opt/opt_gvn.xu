@@ -1182,6 +1182,12 @@ pub fn gvn_clone_fn_summary(s &GvnFnSummary) GvnFnSummary {
     }
 }
 
+// Unknown facts have zero set bits. A valid encoding has tag 1 plus at most 58 parameter bits.
+fn gvn_checked_noesc(raw int) int {
+    if raw <= 0 || (raw & 1) == 0 || (raw >> 59) != 0 { << 0 }
+    << raw
+}
+
 pub fn gvn_extract_fn_summary(w &GvnWork, label &string) GvnFnSummary {
     eff := w.call_effects.get(label)
     if eff < 0 {
@@ -1203,7 +1209,7 @@ pub fn gvn_extract_fn_summary(w &GvnWork, label &string) GvnFnSummary {
     << GvnFnSummary{
         valid: true,
         is_bad: false,
-        noesc_raw: w.call_noesc.get(label),
+        noesc_raw: gvn_checked_noesc(w.call_noesc.get(label)),
         writes: ws
     }
 }
@@ -1746,7 +1752,7 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
         if bad[fi] {
             masks.push(0)
         } else if fi < pre_summaries.len && pre_summaries[fi].valid {
-            raw_ne := pre_summaries[fi].noesc_raw
+            raw_ne := gvn_checked_noesc(pre_summaries[fi].noesc_raw)
             if (raw_ne & 1) != 0 {
                 masks.push(raw_ne >> 1)
             } else {
@@ -1889,9 +1895,8 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
     for fi in 0:nf {
         if !bad[fi] {
             if fi < pre_summaries.len && pre_summaries[fi].valid {
-                if pre_summaries[fi].noesc_raw != 0 {
-                    noesc_idx.put(&unit.fns[fi].label, pre_summaries[fi].noesc_raw)
-                }
+                encoded := gvn_checked_noesc(pre_summaries[fi].noesc_raw)
+                if encoded != 0 { noesc_idx.put(&unit.fns[fi].label, encoded) }
             } else {
                 noesc_idx.put(&unit.fns[fi].label, (masks[fi] << 1) | 1)
             }
@@ -1920,9 +1925,7 @@ pub fn gvn_fn_has_summarized_call(f &mir.MFn, w &GvnWork) bool {
 }
 
 pub fn gvn_call_noesc_mask(w &GvnWork, label &string) int {
-    raw := w.call_noesc.get(label)
-    if (raw & 1) == 0 { << 0 }
-    << raw >> 1
+    << gvn_checked_noesc(w.call_noesc.get(label)) >> 1
 }
 
 pub fn gvn_call_write_count(w &GvnWork, effect int) int {
