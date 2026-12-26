@@ -1687,40 +1687,46 @@ pub fn str_eq(a int, b int) bool {
     << mem_eq(desc_ptr(a), desc_ptr(b), la)
 }
 
+// For unequal little-endian words, round the lowest set bit of the
+// XOR down to the start of the first differing byte.
+fn first_diff_byte_less_le(wa int, wb int) bool {
+    shift := intrin_trailing_zeros(wa ^ wb) & 56
+    << ((wa >> shift) & 255) < ((wb >> shift) & 255)
+}
+
 // Bytewise a < b.
 pub fn str_less(a int, b int) bool {
     la := desc_len(a)
     lb := desc_len(b)
+    shorter := la < lb
     $lim := la
-    if lb < lim {
-        lim = lb
-    }
+    if !shorter { lim = lb }
     pa := desc_ptr(a)
     pb := desc_ptr(b)
+    if pa == pb || lim <= 0 { << shorter }
+    first := rt_load(pa, 1)
+    other := rt_load(pb, 1)
+    if first != other { << first < other }
     $i := 0
-    while i + 8 <= lim {
-        wa := rt_load(pa + i, 8)
-        wb := rt_load(pb + i, 8)
-        if wa != wb {
-            for j in 0:8 {
-                ca := rt_load(pa + i + j, 1)
-                cb := rt_load(pb + i + j, 1)
-                if ca != cb {
-                    << ca < cb
-                }
+    if xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64 {
+        while i + 8 <= lim {
+            wa := rt_load(pa + i, 8)
+            wb := rt_load(pb + i, 8)
+            if wa != wb {
+                << first_diff_byte_less_le(wa, wb)
             }
+            i += 8
         }
-        i += 8
     }
+    // The byte-only path already compared the first byte.
+    if i == 0 { i = 1 }
     while i < lim {
         ca := rt_load(pa + i, 1)
         cb := rt_load(pb + i, 1)
-        if ca != cb {
-            << ca < cb
-        }
+        if ca != cb { << ca < cb }
         i += 1
     }
-    << la < lb
+    << shorter
 }
 
 // out = s[lo:hi] (bytes copied).

@@ -1770,11 +1770,17 @@ pub fn p26_str_slice_find_raw(keys &[]string, key &string) int {
 }
 
 pub fn p26_str_cmp_fast(a &string, b &string) int {
-    da := rt_addr(a)
-    db := rt_addr(b)
-    if str_eq(da, db) { << 0 }
-    if str_less(da, db) { << -1 }
-    << 1
+    $n := a.len
+    if b.len < n { n = b.len }
+    pa := str_ptr(a)
+    pb := str_ptr(b)
+    // Keep the SIMD equality path for long strings. Short strings need only one pass.
+    if a.len == b.len && n >= 64 && mem_eq(pa, pb, n) { << 0 }
+    delta := mem_cmp_raw(pa, pb, n)
+    if delta != 0 { << delta }
+    if a.len < b.len { << -1 }
+    if a.len > b.len { << 1 }
+    << 0
 }
 
 pub fn p26_html_escape_append_fast(out $&string, s &string) {

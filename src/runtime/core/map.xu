@@ -1596,37 +1596,13 @@ pub fn p25_sort_stable_ints_raw(a $&[]int) {
     free(buf)
 }
 
-fn p25_sort_str_lt_desc(da int, db int) bool {
-    al := desc_len(da)
-    bl := desc_len(db)
-    $lim := al
-    if bl < lim { lim = bl }
-    pa := desc_ptr(da)
-    pb := desc_ptr(db)
-    if pa != pb && lim > 0 {
-        $i := 0
-        if xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64 {
-            while i + 8 <= lim && rt_load(pa + i, 8) == rt_load(pb + i, 8) {
-                i += 8
-            }
-        }
-        while i < lim {
-            ca := rt_load(pa + i, 1)
-            cb := rt_load(pb + i, 1)
-            if ca != cb { << ca < cb }
-            i += 1
-        }
-    }
-    << al < bl
-}
-
 pub fn p25_sort_str_lt_ref_raw(a &string, b &string) bool {
-    << p25_sort_str_lt_desc(rt_addr(a), rt_addr(b))
+    << str_less(rt_addr(a), rt_addr(b))
 }
 
 pub fn p25_sort_str_lt_idx_raw(a $&[]string, i int, j int) bool {
     ap := desc_ptr(rt_addr(a))
-    << p25_sort_str_lt_desc(ap + i * 24, ap + j * 24)
+    << str_less(ap + i * 24, ap + j * 24)
 }
 
 fn p25_sort_swap_desc24(si int, sj int) {
@@ -1671,7 +1647,7 @@ fn p25_sort_ins_strs_ptr(ap int, lo int, hi int) {
         $j := i
         while j > lo {
             prev := ap + (j - 1) * 24
-            if !p25_sort_str_lt_desc(tp, prev) { <- }
+            if !str_less(tp, prev) { <- }
             dst := ap + j * 24
             rt_store(dst, 8, rt_load(prev, 8))
             rt_store(dst + 8, 8, rt_load(prev + 8, 8))
@@ -1706,7 +1682,7 @@ pub fn p25_sort_stable_strs_raw(a $&[]string) {
             mid := l + width
             $hi := mid + width
             if hi > n { hi = n }
-            if p25_sort_str_lt_desc(ap + mid * 24, ap + (mid - 1) * 24) {
+            if str_less(ap + mid * 24, ap + (mid - 1) * 24) {
                 mem_copy(buf + l * 24, ap + l * 24, (hi - l) * 24)
                 $i := l
                 $j := mid
@@ -1715,7 +1691,7 @@ pub fn p25_sort_stable_strs_raw(a $&[]string) {
                     bi := buf + i * 24
                     bj := buf + j * 24
                     dk := ap + k * 24
-                    if p25_sort_str_lt_desc(bj, bi) {
+                    if str_less(bj, bi) {
                         rt_store(dk, 8, rt_load(bj, 8))
                         rt_store(dk + 8, 8, rt_load(bj + 8, 8))
                         rt_store(dk + 16, 8, rt_load(bj + 16, 8))
