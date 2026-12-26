@@ -1048,9 +1048,11 @@ pub fn tv_verify_licm_fn(f &mir.MFn, snap &TvLicmSnap, errs $&[]string) bool {
         if p < nt { ndef[p] = 2 }
     }
 
-    dt := dom_tree_build(f)
+    // Keep structural checks above, then require dominance along all paths
+    // that can actually reach a use. No MIR mutation or function copy.
+    dt := dom_tree_build_ex(f, true)
     for bi in 0:f.blocks.len {
-        if !reach[bi] { -> }
+        if dt.tin[bi] < 0 { -> }
         $ord := 0
         $ii := f.blocks[bi].head
         while ii >= 0 {

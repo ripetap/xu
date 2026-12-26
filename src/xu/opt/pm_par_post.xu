@@ -753,6 +753,8 @@ fn pm_par_opt_scalar_tv(cfg &PipelineConfig, f $&mir.MFn, fold_w $&FoldWork, gvn
         _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f))
     }
     if cfg.do_gvn && pm_par_gvn_tv(cfg, f, fold_w, gvn_w, tv_failed, ps) {
+        // Match pm_opt_scalar: verification must not run an extra fold.
+        if cfg.verify_mir { << }
         again = true
     }
     if again || locals_too {

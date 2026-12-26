@@ -39,6 +39,19 @@ fn dom_intersect(idom &[]int, rpo_idx &[]int, a0 int, b0 int) int {
 // Builds the dominator tree for `f` (rooted at block 0) and computes DFS
 // entry/exit timestamps so `dt.dominates(d, target)` runs in O(1) time.
 pub fn dom_tree_build(f &mir.MFn) DomTree {
+    << dom_tree_build_ex(f, false)
+}
+
+// A panic block can have a structural jump to the continuation even though
+// its final call cannot return. Both DFS and predecessor lists must agree.
+fn dom_jump_returns(f &mir.MFn, b int, prune_noreturn bool) bool {
+    if !prune_noreturn { << true }
+    ii := f.blocks[b].tail
+    if ii < 0 || ii >= f.instrs.len || f.instrs[ii].kind != mir.MI_CALL { << true }
+    << !gvn_is_noreturn(mir.mfn_sval_ref(f, f.instrs[ii].sym))
+}
+
+fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
     nb := f.blocks.len
     if nb == 0 {
         << dom_tree_new()
@@ -72,7 +85,7 @@ pub fn dom_tree_build(f &mir.MFn) DomTree {
         $s := -1
         $has_edge := false
         if tk == mir.TKIND_JUMP {
-            if ni == 0 {
+            if ni == 0 && dom_jump_returns(f, b, prune_noreturn) {
                 next_i[b] = 1
                 s = f.blocks[b].ta
                 has_edge = true
@@ -132,6 +145,7 @@ pub fn dom_tree_build(f &mir.MFn) DomTree {
         b := rpo[i]
         tk := f.blocks[b].tkind
         if tk == mir.TKIND_JUMP {
+            if !dom_jump_returns(f, b, prune_noreturn) { -> }
             s := f.blocks[b].ta
             if s >= 0 && s < nb && rpo_idx[s] >= 0 {
                 pred_next.push(pred_head[s])

@@ -426,6 +426,8 @@ fn pm_opt_scalar(pm $&PassManager, f $&mir.MFn, locals_too bool) {
         _ := pm_ps_b($&pm.stats, PS_LOCALS, opt_locals(f))
     }
     if pm.cfg.do_gvn && pm_run_gvn_tv(pm, f) {
+        // The validator already folded the changed function before checking it.
+        if pm.cfg.verify_mir { << }
         again = true
     }
     if again || locals_too {
