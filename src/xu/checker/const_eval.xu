@@ -215,7 +215,9 @@ fn const_f64_of(ev ConstVal) f64 {
     if ev.ty == 13 {
         if ev.ival >= 0 { << f64(ev.ival) }
         hi := (ev.ival >> 1) & 9223372036854775807
-        << f64(hi) * 2.0 + f64(ev.ival & 1)
+        // Preserve the discarded bit as a sticky bit before rounding. Adding
+        // it after the conversion loses values just above a halfway point.
+        << f64(hi | (ev.ival & 1)) * 2.0
     }
     << f64(ev.ival)
 }
@@ -285,12 +287,27 @@ fn (c $&Checker) resolve_cast_target(p &ast.Program, n int) int {
     << to
 }
 
-fn (c $&Checker) eval_const_cast(p &ast.Program, n int, ev ConstVal) ConstVal {
+fn (c $&Checker) eval_const_cast(p &ast.Program, n int, ev ConstVal, quiet bool) ConstVal {
     to := c.resolve_cast_target(p, n)
     if types.is_integer_type(to) {
         if ev.ty == 4 || ev.ty == 14 {
-            iv := int(const_f64_of(ev))
-            << const_cast_int_val(to, iv)
+            x := const_f64_of(ev)
+            // Never rely on host-specific float-to-int overflow. Above 2^63
+            // the subtraction is exact and the remaining bits fit in int.
+            limit := 9223372036854775808.0
+            if to == 13 {
+                if !(x > -1.0 && x < 2.0 * limit) {
+                    if !quiet { c.fail_node(p, n, "floating-point constant out of range for u64") }
+                    << ConstVal{ok: false, ty: 0, ival: 0}
+                }
+                if x >= limit {
+                    << const_cast_int_val(to, int(x - limit) | int_min_val())
+                }
+            } else if !(x >= -limit && x < limit) {
+                if !quiet { c.fail_node(p, n, "floating-point constant out of range for int") }
+                << ConstVal{ok: false, ty: 0, ival: 0}
+            }
+            << const_cast_int_val(to, int(x))
         }
         if ev.ty == 1 || ev.ty == 13 || types.is_integer_type(ev.ty) || types.is_enum_type(ev.ty) {
             << const_cast_int_val(to, ev.ival)
@@ -582,7 +599,7 @@ fn (c $&Checker) eval_const_expr_q(p &ast.Program, n int, quiet bool) ConstVal {
     if k == ast.NK_CAST || k == ast.NK_TYPE_AS {
         ev := c.eval_const_expr_q(p, p.nodes[n].a, quiet)
         if !ev.ok { << ev }
-        << c.eval_const_cast(p, n, ev)
+        << c.eval_const_cast(p, n, ev, quiet)
     }
     if k == ast.NK_UN_OP {
         op := p.nodes[n].ival
@@ -700,6 +717,10 @@ fn (c $&Checker) eval_const_expr_q(p &ast.Program, n int, quiet bool) ConstVal {
         }
         if (op == ast.OP_DIV || op == ast.OP_MOD) && rv.ival == 0 {
             if !quiet { c.fail_node(p, n, "division by zero in constant expression") }
+            << ConstVal{ok: false, ty: 0, ival: 0}
+        }
+        if (op == ast.OP_DIV || op == ast.OP_MOD) && lv.ty != 13 && lv.ival == int_min_val() && rv.ival == -1 {
+            if !quiet { c.fail_node(p, n, "division overflow (INT_MIN / -1)") }
             << ConstVal{ok: false, ty: 0, ival: 0}
         }
         $out := 0
