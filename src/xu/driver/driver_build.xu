@@ -1,5 +1,7 @@
 @xu/driver
 #os
+#xu/pkgmgr
+#xu/ds
 #xu/ast
 #xu/checker
 #xu/codegen
@@ -267,87 +269,32 @@ fn build_program_fast(files &[]string, files_count int, out_file string, target_
     << build_program_ex(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, false, &empty_cfgs, false, 0, 0, fast_dev)
 }
 
-fn test_name_less(a &string, b &string) bool {
-    $n := a.len
-    if b.len < n { n = b.len }
-    for i in 0:n {
-        ab := (*a)[i] & 255
-        bb := (*b)[i] & 255
-        if ab < bb { << true }
-        if ab > bb { << false }
-    }
-    << a.len < b.len
-}
-
-fn test_seen_contains(seen &[]string, p &string) bool {
-    for i in 0:seen.len {
-        if seen[i] == *p {
-            << true
-        }
-    }
-    << false
-}
-
-fn is_test_dir_entry_xu(name &string) bool {
-    << name.len > 3 && (*name)[0] != 46 && str_ends_with(name, ".xu") && !str_ends_with(name, "_test.xu")
-}
-
 fn expand_test_inputs(inputs &[]string, out_files $&[]string) bool {
-    $seen_abs := []string{}
+    $seen_abs := ds.new_strmap()
     for i in 0:inputs.len {
         inp := ~inputs[i]
         if inp.len == 0 {
             eprintln("error: empty source path")
             << false
         }
+        $paths := []string{}
         if os.is_dir(~inp) {
-            listing := os.read_dir(inp + "") >>> (err) {
+            found := pkgmgr.append_sources(&inp, true, $&paths) >>> (err) {
                 eprintln("error: cannot read directory: " + inp)
                 << false
             }
-            $names := []string{}
-            $start := 0
-            $j := 0
-            while j <= listing.len {
-                if j == listing.len || listing[j] == 10 {
-                    if j > start {
-                        nm := listing[start:j]
-                        if is_test_dir_entry_xu(&nm) && !os.is_dir(inp + "/" + nm) {
-                            $k := names.len
-                            names.push(nm + "")
-                            while k > 0 {
-                                prev := k - 1
-                                if !test_name_less(&names[k], &names[prev]) {
-                                    <-
-                                }
-                                tmp := names[k - 1] + ""
-                                names[k - 1] = names[k] + ""
-                                names[k] = tmp
-                                k -= 1
-                            }
-                        }
-                    }
-                    start = j + 1
-                }
-                j += 1
-            }
-            if names.len == 0 {
+            if !found {
                 eprintln("error: " + inp + ": no readable .xu sources")
                 << false
             }
-            for k in 0:names.len {
-                fpath := inp + "/" + names[k]
-                ap := abs_path(&fpath)
-                if !test_seen_contains(&seen_abs, &ap) {
-                    seen_abs.push(ap)
-                    out_files.push(fpath)
-                }
-            }
         } else {
-            ap := abs_path(&inp)
-            if !test_seen_contains(&seen_abs, &ap) {
-                seen_abs.push(ap)
-                out_files.push(inp)
+            paths.push(inp)
+        }
+        for k in 0:paths.len {
+            ap := abs_path(&paths[k])
+            if seen_abs.lookup(&ap) < 0 {
+                seen_abs.put(~ap, 1)
+                out_files.push(paths[k] + "")
             }
         }
     }

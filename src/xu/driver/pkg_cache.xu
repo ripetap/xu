@@ -7,6 +7,7 @@ core #runtime/core
 #xu/parser
 #xu/token
 #os
+#sort
 #path/filepath
 
 const PAR_PARSE_MIN_FILES = 4
@@ -42,32 +43,7 @@ struct ParParseOutBatch {
     items []ParParseOut
 }
 
-fn pc_str_less(a &string, b &string) bool {
-    $n := a.len
-    if b.len < n { n = b.len }
-    for i in 0:n {
-        ca := (*a)[i] & 255
-        cb := (*b)[i] & 255
-        if ca < cb { << true }
-        if ca > cb { << false }
-    }
-    << a.len < b.len
-}
-
-fn pkg_cache_user_key(pkg_hint &string, paths &[]string) string {
-    $sorted := []string{}
-    for i in 0:paths.len {
-        sorted.push(abs_path(&paths[i]))
-    }
-    for i in 1:sorted.len {
-        kv := sorted[i] + ""
-        $j := i - 1
-        while j >= 0 && pc_str_less(&kv, &sorted[j]) {
-            sorted[j + 1] = sorted[j] + ""
-            j -= 1
-        }
-        sorted[j + 1] = kv
-    }
+fn pkg_cache_user_key(pkg_hint &string, sorted &[]string) string {
     $h0 := 0x811c9dc5
     $h1 := 0x9e3779b1
     $h2 := 0x517cc1b7
@@ -89,26 +65,34 @@ fn pkg_cache_user_key(pkg_hint &string, paths &[]string) string {
 }
 
 fn queue_user_pkg(pkg_hint &string, paths &[]string, work $&[]SourceInput, seen $&ds.StrMap) {
-    if any_path_seen(paths, seen) {
-        queue_files(paths, work, seen)
-        <<
-    }
-    $copied := []string{}
+    if paths.len == 0 { << }
+    // Normalize each path once. Keep the original path order and spelling
+    // for source diagnostics; only the package key uses canonical order.
+    $canonical := []string{}
+    canonical.reserve(paths.len)
     for i in 0:paths.len {
         ap := abs_path(&paths[i])
-        seen.put(~ap, work.len)
+        if seen.lookup(&ap) >= 0 {
+            queue_files(paths, work, seen)
+            <<
+        }
+        canonical.push(ap)
+    }
+    sort.strings($&canonical)
+    key := pkg_cache_user_key(pkg_hint, &canonical)
+    $copied := []string{}
+    copied.reserve(paths.len)
+    for i in 0:paths.len {
+        seen.put(core.string_take($&canonical[i]), work.len)
         copied.push(paths[i] + "")
     }
-    if copied.len > 0 {
-        key := pkg_cache_user_key(pkg_hint, &copied)
-        work.push(SourceInput{
-            path: "",
-            name: "",
-            pkg_name: key,
-            pkg_paths: ~copied,
-            is_user_pkg: true
-        })
-    }
+    work.push(SourceInput{
+        path: "",
+        name: "",
+        pkg_name: key,
+        pkg_paths: ~copied,
+        is_user_pkg: true
+    })
 }
 
 fn pc_clone_strs(xs &[]string) []string {

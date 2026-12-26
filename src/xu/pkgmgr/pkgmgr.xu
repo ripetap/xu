@@ -5,6 +5,7 @@
 // dependency graphs independently of compiler emission.
 
 #os
+#sort
 
 pub struct PackageInfo {
     pub name string
@@ -25,65 +26,40 @@ pub fn resolve_package_files(pkg_name &string, root &string, out_files $&[]strin
     << collect_sources(&dir, out_files)
 }
 
-fn bytes_less(a &string, b &string) bool {
-    $i := 0
-    while i < a.len && i < b.len {
-        if a[i] != b[i] {
-            << a[i] < b[i]
-        }
-        i += 1
-    }
-    << a.len < b.len
+// Test builds include test.<name>.xu but never legacy *_test.xu files.
+fn is_source_span(s &string, start int, end int, tests bool) bool {
+    n := end - start
+    << n > 3 && s[start] != 46 && s[end - 3:end] == ".xu" &&
+        (n < 8 || s[end - 8:end] != "_test.xu") &&
+        (tests || n <= 5 || s[start:start + 5] != "test.")
 }
 
-fn ends_with(s &string, suffix string) bool {
-    if s.len < suffix.len {
-        << false
-    }
-    << s[s.len - suffix.len:s.len] == suffix
+pub fn is_source_name(name &string) bool {
+    << is_source_span(name, 0, name.len, false)
 }
 
-fn is_source_name(name &string) bool {
-    << name.len > 3 && name[0] != 46 && ends_with(name, ".xu") &&
-        !ends_with(name, "_test.xu") && !(name.len > 5 && name[0:5] == "test.")
-}
-
-// List production sources in byte order for both imports and CLI directories.
 pub fn collect_sources(dir &string, out_files $&[]string) bool {
-    listing := os.read_dir(dir + "") >>> (err) {
-        << false
-    }
+    << append_sources(dir, false, out_files) >>> (err) { << false }
+}
+
+// Keep filenames intact, including embedded newlines. The byte order is
+// shared by directory builds, imports and test input expansion.
+pub fn append_sources(dir &string, tests bool, out_files $&[]string) bool {
+    listing := os.read_dir_nul(dir) >>>
     $names := []string{}
     $start := 0
-    $i := 0
-    while i <= listing.len {
-        if i == listing.len || listing[i] == 10 {
-            if i > start {
-                nm := listing[start:i]
-                if is_source_name(&nm) && !os.is_dir(dir + "/" + nm) {
-                    $j := names.len
-                    names.push(nm + "")
-                    while j > 0 {
-                        prev := j - 1
-                        if !bytes_less(&names[j], &names[prev]) {
-                            <-
-                        }
-                        tmp := names[j - 1] + ""
-                        names[j - 1] = names[j] + ""
-                        names[j] = tmp
-                        j -= 1
-                    }
-                }
-            }
-            start = i + 1
+    for i in 0:listing.len {
+        if listing[i] != 0 { -> }
+        if is_source_span(&listing, start, i, tests) {
+            names.push(listing[start:i])
         }
-        i += 1
+        start = i + 1
     }
-    if names.len == 0 {
-        << false
-    }
+    sort.strings($&names)
+    before := out_files.len
     for k in 0:names.len {
-        out_files.push(dir + "/" + names[k])
+        path := *dir + "/" + names[k]
+        if !os.is_dir(~path) { out_files.push(path) }
     }
-    << true
+    << out_files.len > before
 }

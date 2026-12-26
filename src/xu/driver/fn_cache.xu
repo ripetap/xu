@@ -242,7 +242,7 @@ fn fc_try_read_exe_hash(
     if meta_raw.len == 0 {
         << ""
     }
-    lines := fc_split_lines(&meta_raw)
+    lines := fc_split(&meta_raw, 10)
     if lines.len == 5 &&
        lines[0] == *real_exe &&
        lines[1] == *sz_s &&
@@ -454,11 +454,11 @@ fn fn_cache_env_sig(
        "_f" + str(feat) + "_p" + str(opt_flags)
 }
 
-fn fc_split_lines(s &string) []string {
+fn fc_split(s &string, sep int) []string {
     $out := []string{}
     $start := 0
     for i in 0:s.len {
-        if ((*s)[i] & 255) == 10 {
+        if ((*s)[i] & 255) == sep {
             if i > start {
                 out.push(s[start:i] + "")
             }
@@ -472,11 +472,11 @@ fn fc_split_lines(s &string) []string {
 }
 
 fn fn_cache_prune_old_dirs(root &string, keep_sig &string) {
-    listing := os.read_dir(root + "") >>> (err) {
+    listing := os.read_dir_nul(root) >>> (err) {
         _ := err
         <<
     }
-    names := fc_split_lines(&listing)
+    names := fc_split(&listing, 0)
     if names.len <= FN_CACHE_MAX_DIRS {
         <<
     }

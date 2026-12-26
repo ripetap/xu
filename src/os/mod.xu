@@ -723,11 +723,17 @@ fn split_nul(s &string) []string {
     << split_byte(s, 0)
 }
 
-fn read_dir_names(path0 string) []string {
-    p := path0 + ""
-    res := core.host_read_dir_nul(&p)
+// Return the directory entries separated and terminated by NUL. Unlike
+// read_dir, this retains embedded newlines without a string per entry.
+pub fn read_dir_nul(path &string) string {
+    $res := core.host_read_dir_nul(path)
     if res.err.len > 0 { >> errors.new(res.err) }
-    << split_nul(&res.data)
+    << core.string_take($&res.data)
+}
+
+fn read_dir_names(path0 string) []string {
+    data := read_dir_nul(&path0) >>>
+    << split_nul(&data)
 }
 
 fn join_path(dir string, name string) string {

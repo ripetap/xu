@@ -126,6 +126,7 @@
       ]
     },
     "stdlib_modules": [
+      "cmp",
       "compress/flate",
       "container/arena",
       "context",
@@ -155,6 +156,7 @@
       "path",
       "path/filepath",
       "runtime/core",
+      "sort",
       "strconv",
       "strings",
       "time",
