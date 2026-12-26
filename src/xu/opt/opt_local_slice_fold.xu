@@ -4,6 +4,10 @@
 
 #xu/rtabi
 
+const CSL_EARLY = 0
+const CSL_LATE = 1
+const CSL_FINAL = 2
+
 fn csf_ext_const(v int, nw int) int {
     if nw == 1 { << v & 255 }
     if nw == -1 {
@@ -630,6 +634,15 @@ fn csl_analyze_caller_and_collect(
 }
 
 pub fn opt_const_slice_ref_len_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]bool, fn_hit &[]bool) []bool {
+    no_cache := []bool{}
+    $no_facts := []CalleeFacts{}
+    << opt_const_slice_ref_len_prop_cached(u, skip_fns, skip_entries, fn_hit, &no_cache, $&no_facts, CSL_EARLY)
+}
+
+fn opt_const_slice_ref_len_prop_cached(
+    u $&mir.Mir, skip_fns &[]bool, skip_entries &[]bool, fn_hit &[]bool,
+    cacheable &[]bool, facts $&[]CalleeFacts, phase int
+) []bool {
     nf := u.fns.len
     $changed := []bool{}
     $ro_mask := []int{}
@@ -642,14 +655,15 @@ pub fn opt_const_slice_ref_len_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entri
         active_fn.push(act)
         if act { n_active += 1 }
     }
-    if nf < 2 || n_active == 0 { << changed }
+    if nf < 2 || (n_active == 0 && facts.len != nf) { << changed }
     $csl_ht := []int{}
     $csl_ht_mask := 0
     $fn_escaped := []bool{}
     local_build_fn_index(u, skip_entries, $&csl_ht, $&csl_ht_mask, $&fn_escaped)
     $need_ro := []bool{}
     for fi in 0:nf {
-        need_ro.push(active_fn[fi] && !fn_escaped[fi])
+        save := facts.len == nf && fi < cacheable.len && cacheable[fi] && !(fi < fn_hit.len && fn_hit[fi])
+        need_ro.push((active_fn[fi] && !fn_escaped[fi]) || save)
     }
     for ci in 0:nf {
         if ci < skip_fns.len && skip_fns[ci] { -> }
@@ -685,7 +699,20 @@ pub fn opt_const_slice_ref_len_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entri
             len_ld_head.push(-1)
         }
         $mask := 0
-        csl_analyze_callee_ro_params(&u.fns[fi], p_base, $&mask, $&len_ld_head, $&len_ld_ii, $&len_ld_next)
+        if facts.len == nf && fi < fn_hit.len && fn_hit[fi] {
+            // The cached body itself cannot be rewritten. Only its callers
+            // consume the proven length-preserving parameter mask.
+            if phase == CSL_EARLY { mask = facts[fi].len_early }
+            if phase == CSL_LATE { mask = facts[fi].len_late }
+            if phase == CSL_FINAL { mask = facts[fi].len_final }
+        } else {
+            csl_analyze_callee_ro_params(&u.fns[fi], p_base, $&mask, $&len_ld_head, $&len_ld_ii, $&len_ld_next)
+            if facts.len == nf && fi < cacheable.len && cacheable[fi] {
+                if phase == CSL_EARLY { facts[fi].len_early = mask }
+                if phase == CSL_LATE { facts[fi].len_late = mask }
+                if phase == CSL_FINAL { facts[fi].len_final = mask }
+            }
+        }
         ro_mask[fi] = mask
         if active_fn[fi] && !fn_escaped[fi] && mask != 0 {
             $any_ld := false

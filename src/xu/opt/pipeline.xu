@@ -445,19 +445,20 @@ pub fn pm_run_pre_inline(
     fn_in_cache_closure &[]bool,
     fn_hit &[]bool,
     fn_cache_hits int,
-    fn_gvn_s0 $&[]GvnFnSummary,
     fn_gvn_s1 $&[]GvnFnSummary,
     fn_gvn_s2 $&[]GvnFnSummary
 ) bool {
     $pt := pm_pt_pre(pm.cfg.timings_detail)
     $pt0 := pm_pt_t0(&pt)
     if pm.cfg.do_gvn {
-        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s0)
+        // All original bodies are available here. Recompute the initial
+        // effects together, before a cache hit can change the call graph.
+        initial := []GvnFnSummary{}
+        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, &initial)
         pm_invalidate_par_gvn_pool(pm)
         for sfi in 0:mir_unit.fns.len {
-            if sfi < fn_cacheable.len && fn_cacheable[sfi] && !(sfi < fn_hit.len && fn_hit[sfi]) && sfi < fn_gvn_s0.len {
+            if sfi < fn_cacheable.len && fn_cacheable[sfi] && !(sfi < fn_hit.len && fn_hit[sfi]) && sfi < fn_gvn_s1.len {
                 s0 := gvn_extract_fn_summary(&pm.gvn_w, &mir_unit.fns[sfi].label)
-                fn_gvn_s0[sfi] = gvn_clone_fn_summary(&s0)
                 fn_gvn_s1[sfi] = gvn_clone_fn_summary(&s0)
                 fn_gvn_s2[sfi] = ~s0
             }
@@ -567,7 +568,8 @@ pub fn pm_run_mid_pipeline(
     fn_cacheable &[]bool,
     fn_in_cache_closure &[]bool,
     fn_hit &[]bool,
-    fn_gvn_s2 $&[]GvnFnSummary
+    fn_gvn_s2 $&[]GvnFnSummary,
+    fn_ipa $&[]CalleeFacts
 ) bool {
     vec_ok := pm.cfg.use_ra && pm.cfg.opt64 && !pm.cfg.no_sse
     $tm0 := 0
@@ -667,7 +669,7 @@ pub fn pm_run_mid_pipeline(
     mem_copy_lbl := rtabi.CORE_PREFIX + "mem_copy"
     has_mc := mir_has_fn(mir_unit, &mem_copy_lbl)
     if pm.cfg.opt64 && pm.cfg.do_clone_elide {
-        ro_arg_ch := opt_elide_ro_str_arg_clones_unit(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+        ro_arg_ch := opt_elide_ro_str_arg_clones_cached(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit, fn_cacheable, fn_ipa)
         pm_ps_u($&pm.stats, PS_RO_STR_ARG_CLONES, &ro_arg_ch, fn_hit)
         $hls_ch := []bool{}
         if pm.cfg.do_slice_reuse {
@@ -809,7 +811,7 @@ pub fn pm_run_mid_pipeline(
             }
             imm_ch := opt_imm_ref_const_prop_ex(mir_unit, fn_in_cache_closure, inl_skip_entries)
             pm_ps_u($&pm.stats, PS_IMM_REF_CONST_PROP, &imm_ch, fn_hit)
-            csl_len_ch := opt_const_slice_ref_len_prop_ex(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+            csl_len_ch := opt_const_slice_ref_len_prop_cached(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit, fn_cacheable, fn_ipa, CSL_EARLY)
             pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &csl_len_ch, fn_hit)
             pm_run_changed_imm_cleanup_par(pm, mir_unit, fn_hit, &imm_ch, &csl_len_ch, vec_ok)
             pm_pt_step($&pt, PT_MID_IMM_REF_PROP, $&pt0)
@@ -909,7 +911,7 @@ pub fn pm_run_mid_pipeline(
         pm_run_mid_arena_par(pm, mir_unit, fn_hit, can_bss_unit)
         pm_pt_step($&pt, PT_MID_ARENA_LOOP, $&pt0)
         if pm.cfg.do_imm_ref_const {
-            csl_late := opt_const_slice_ref_len_prop_ex(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+            csl_late := opt_const_slice_ref_len_prop_cached(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit, fn_cacheable, fn_ipa, CSL_LATE)
             pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &csl_late, fn_hit)
             pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &csl_late)
         }
@@ -923,7 +925,7 @@ pub fn pm_run_mid_pipeline(
         late_swar_ch := pm_run_mid_late_swar_par(pm, mir_unit, fn_hit, vec_ok, can_spb_res, can_bss_unit)
         pm_pt_step($&pt, PT_MID_LATE_SWAR_DOM, $&pt0)
         if late_swar_ch && pm.cfg.do_imm_ref_const {
-            csl_end := opt_const_slice_ref_len_prop_ex(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+            csl_end := opt_const_slice_ref_len_prop_cached(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit, fn_cacheable, fn_ipa, CSL_FINAL)
             pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &csl_end, fn_hit)
             pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &csl_end)
         }

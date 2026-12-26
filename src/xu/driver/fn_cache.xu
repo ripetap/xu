@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 8
+const XUFC_FORMAT_VERSION = 9
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -32,7 +32,7 @@ struct CachedFn {
     code_bytes []u8
     relocs []mc.Reloc
     wins []codegen.WinUnwindEntry
-    gvn_s0 opt.GvnFnSummary
+    ipa opt.CalleeFacts
     gvn_s1 opt.GvnFnSummary
     gvn_s2 opt.GvnFnSummary
 }
@@ -97,7 +97,7 @@ fn empty_cached_fn() CachedFn {
         code_bytes: []u8{},
         relocs: []mc.Reloc{},
         wins: []codegen.WinUnwindEntry{},
-        gvn_s0: opt.gvn_empty_fn_summary(),
+        ipa: opt.empty_callee_facts(),
         gvn_s1: opt.gvn_empty_fn_summary(),
         gvn_s2: opt.gvn_empty_fn_summary()
     }
@@ -119,7 +119,7 @@ fn clone_cached_fn(c &CachedFn) CachedFn {
         code_bytes: bytes,
         relocs: relocs,
         wins: fc_clone_win_unwinds(&c.wins),
-        gvn_s0: opt.gvn_clone_fn_summary(&c.gvn_s0),
+        ipa: c.ipa,
         gvn_s1: opt.gvn_clone_fn_summary(&c.gvn_s1),
         gvn_s2: opt.gvn_clone_fn_summary(&c.gvn_s2)
     }
@@ -842,11 +842,51 @@ fn fc_cb_checksum64(buf &mc.CodeBuffer) int {
     << (h0 << 32) | (h1 & 0xffffffff)
 }
 
+// A hit skips the transformations that establish these facts. Store only
+// nonempty groups, with the same parameter limits as the producing passes.
+fn fc_emit_callee_facts(buf $&mc.CodeBuffer, facts &opt.CalleeFacts) {
+    $flags := 0
+    if facts.mut_known { flags = flags | 1 }
+    if facts.len_early != 0 || facts.len_late != 0 || facts.len_final != 0 { flags = flags | 2 }
+    buf.emit_u8(flags)
+    if facts.mut_known {
+        buf.emit_u64_le(facts.read_str)
+        buf.emit_u64_le(facts.mut_mask)
+    }
+    if (flags & 2) != 0 {
+        buf.emit_u32_le(facts.len_early)
+        buf.emit_u32_le(facts.len_late)
+        buf.emit_u32_le(facts.len_final)
+    }
+}
+
+fn fc_read_callee_facts(raw &string, pos $&int, ok $&bool) opt.CalleeFacts {
+    $facts := opt.empty_callee_facts()
+    flags := fc_read_u8(raw, pos)
+    if flags < 0 || flags > 3 {
+        *ok = false
+        << facts
+    }
+    if (flags & 1) != 0 {
+        facts.mut_known = true
+        facts.read_str = fc_read_i64_le(raw, pos, ok)
+        facts.mut_mask = fc_read_i64_le(raw, pos, ok)
+        if (facts.read_str >> 60) != 0 || (facts.mut_mask >> 60) != 0 { *ok = false }
+    }
+    if (flags & 2) != 0 {
+        facts.len_early = fc_read_u32_le(raw, pos)
+        facts.len_late = fc_read_u32_le(raw, pos)
+        facts.len_final = fc_read_u32_le(raw, pos)
+        if facts.len_early < 0 || facts.len_late < 0 || facts.len_final < 0 { *ok = false }
+    }
+    << facts
+}
+
 fn fc_read_gvn_summary(raw &string, pos $&int, ok $&bool) opt.GvnFnSummary {
     flags := fc_read_u8(raw, pos)
     noesc := fc_read_i64_le(raw, pos, ok)
     wlen := fc_read_u16_le(raw, pos)
-    if flags < 0 || wlen < 0 || wlen > 256 || !(*ok) {
+    if flags < 0 || flags > 3 || wlen < 0 || wlen > 256 || !(*ok) {
         *ok = false
         << opt.gvn_empty_fn_summary()
     }
@@ -908,7 +948,7 @@ fn fc_read_cached_fn(raw &string, pos $&int, ok $&bool) CachedFn {
         }
         relocs.push(mc.reloc_new(roff, rsym, rk, radd))
     }
-    s0 := fc_read_gvn_summary(raw, pos, ok)
+    ipa := fc_read_callee_facts(raw, pos, ok)
     s1 := fc_read_gvn_summary(raw, pos, ok)
     s2 := fc_read_gvn_summary(raw, pos, ok)
     wins := fc_read_win_unwinds(raw, pos, ok)
@@ -924,7 +964,7 @@ fn fc_read_cached_fn(raw &string, pos $&int, ok $&bool) CachedFn {
         code_bytes: ~bytes,
         relocs: ~relocs,
         wins: ~wins,
-        gvn_s0: ~s0,
+        ipa: ipa,
         gvn_s1: ~s1,
         gvn_s2: ~s2
     }
@@ -1181,7 +1221,7 @@ fn fn_cache_flush_dirty(st $&FnCacheState) {
                 buf.emit_u64_le(r.addend)
                 fc_emit_str16($&buf, &r.symbol_name)
             }
-            fc_emit_gvn_summary($&buf, &e.gvn_s0)
+            fc_emit_callee_facts($&buf, &e.ipa)
             fc_emit_gvn_summary($&buf, &e.gvn_s1)
             fc_emit_gvn_summary($&buf, &e.gvn_s2)
             fc_emit_win_unwinds($&buf, &e.wins)
@@ -1205,7 +1245,7 @@ fn fn_cache_extract(
     fn_syms &mc.SymbolTable,
     fn_relocs &[]mc.Reloc,
     fn_wins &[]codegen.WinUnwindEntry,
-    gvn_s0 &opt.GvnFnSummary,
+    ipa opt.CalleeFacts,
     gvn_s1 &opt.GvnFnSummary,
     gvn_s2 &opt.GvnFnSummary
 ) CachedFn {
@@ -1234,7 +1274,7 @@ fn fn_cache_extract(
         code_bytes: bytes,
         relocs: ext_relocs,
         wins: fc_clone_win_unwinds(fn_wins),
-        gvn_s0: opt.gvn_clone_fn_summary(gvn_s0),
+        ipa: ipa,
         gvn_s1: opt.gvn_clone_fn_summary(gvn_s1),
         gvn_s2: opt.gvn_clone_fn_summary(gvn_s2)
     }

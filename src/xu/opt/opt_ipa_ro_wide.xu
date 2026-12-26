@@ -409,7 +409,8 @@ pub fn opt_elide_ro_wide_param_copies_unit(
 
     $mut_ok := []bool{}
     $mut_mask := []int{}
-    sr_compute_callee_mut_masks(u, &label_idx, skip_entries, $&mut_ok, $&mut_mask)
+    no_facts := []CalleeFacts{}
+    sr_compute_callee_mut_masks(u, &label_idx, skip_entries, fn_hit, &no_facts, $&mut_ok, $&mut_mask)
 
     $analyzable := []bool{}
     $ro_mask := []int{}
