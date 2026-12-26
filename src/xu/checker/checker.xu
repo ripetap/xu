@@ -849,6 +849,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
         qual := import_default_qualifier(p.imp_path[i] + "", p.imp_alias[i] + "")
         existing := pair_int_sym_get(&c.sym_pool, &c.alias_map, p.imp_file[i], &qual)
         if existing >= 0 {
+            c.set_cur_file(&*p, p.imp_file[i])
             c.fail_at(1, 1, "duplicate import alias '" + qual + "'")
             ->
         }
@@ -866,6 +867,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
     n_imps2 := c.imp_path.len
     for i in 0:n_imps2 {
         if !c.module_exists(c.imp_path[i]) {
+            c.set_cur_file(&*p, c.imp_file[i])
             c.fail_at(1, 1, "module '" + c.imp_path[i] + "' not found in compilation inputs")
         }
     }
