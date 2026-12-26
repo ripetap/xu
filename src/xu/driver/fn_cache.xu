@@ -103,26 +103,19 @@ fn empty_cached_fn() CachedFn {
     }
 }
 
-fn clone_cached_fn(c &CachedFn) CachedFn {
-    $bytes := c.code_bytes[0:c.code_bytes.len]
-    $relocs := []mc.Reloc{}
-    for i in 0:c.relocs.len {
-        r := &c.relocs[i]
-        relocs.push(mc.reloc_new(r.offset, r.symbol_name + "", r.kind, r.addend))
-    }
-    << CachedFn{
-        label: c.label + "",
-        hash_hi: c.hash_hi,
-        hash_lo: c.hash_lo,
-        align_bytes: c.align_bytes,
-        entry_off: c.entry_off,
-        code_bytes: bytes,
-        relocs: relocs,
-        wins: fc_clone_win_unwinds(&c.wins),
-        ipa: c.ipa,
-        gvn_s1: opt.gvn_clone_fn_summary(&c.gvn_s1),
-        gvn_s2: opt.gvn_clone_fn_summary(&c.gvn_s2)
-    }
+// Cache buckets own the machine code and relocations for the whole build.
+// A hit retains indices, never a pointer into a growing slice. Buckets and
+// entries are append-only during lookup. Emission updates only missed labels.
+struct FnCacheRef {
+    bucket int
+    slot int
+}
+
+// Only call for slots selected by fn_hit. A borrow ends before the next put.
+fn fn_cache_entry(st &FnCacheState, ref FnCacheRef) &CachedFn {
+    bi := ref.bucket
+    ei := ref.slot
+    << &st.buckets[bi].entries[ei]
 }
 
 fn empty_fn_cache_state() FnCacheState {
@@ -614,15 +607,17 @@ fn fn_calls_rt_specialized_hook(mf &mir.MFn) bool {
 }
 
 fn fn_cache_build_dfe_overrides(
+    st &FnCacheState,
     fn_hit &[]bool,
-    fn_cached &[]CachedFn,
+    fn_cached &[]FnCacheRef,
     ov_start $&[]int,
     ov_len $&[]int,
     ov_syms $&[]string
 ) {
     for fi in 0:fn_hit.len {
         if fn_hit[fi] && fi < fn_cached.len {
-            rlist := &fn_cached[fi].relocs
+            entry := fn_cache_entry(st, fn_cached[fi])
+            rlist := &entry.relocs
             ov_start.push(ov_syms.len)
             ov_len.push(rlist.len)
             for ri in 0:rlist.len {
@@ -1052,13 +1047,11 @@ fn fc_load_bucket_file(path &string, pkg string) FnCacheBucket {
 
     $ok := true
     for _ in 0:n_entries {
-        if !ok { <- }
         entry := fc_read_cached_fn(&raw, $&pos, $&ok)
-        if ok {
-            e_idx := bucket.entries.len
-            ds.strmap_put($&bucket.entry_idx, entry.label + "", e_idx)
-            bucket.entries.push(~entry)
-        }
+        if !ok { <- }
+        e_idx := bucket.entries.len
+        ds.strmap_put($&bucket.entry_idx, entry.label + "", e_idx)
+        bucket.entries.push(entry)
     }
     if !ok {
         bucket.entries = []CachedFn{}
@@ -1090,38 +1083,32 @@ fn fn_cache_get_bucket(st $&FnCacheState, pkg &string) int {
     << new_idx
 }
 
-fn fn_cache_lookup(st $&FnCacheState, pkg &string, label &string, h_hi int, h_lo int, found $&bool) CachedFn {
-    *found = false
-    if !st.enabled || pkg.len == 0 { << empty_cached_fn() }
+fn fn_cache_lookup(st $&FnCacheState, pkg &string, label &string, h_hi int, h_lo int) FnCacheRef {
+    if !st.enabled || pkg.len == 0 { << FnCacheRef{bucket: -1, slot: -1} }
     bi := fn_cache_get_bucket(st, pkg)
     b := &st.buckets[bi]
     ei := b.entry_idx.lookup(label)
     if ei >= 0 && ei < b.entries.len {
         e := &b.entries[ei]
         if e.hash_hi == h_hi && e.hash_lo == h_lo && e.label == *label {
-            *found = true
-            << clone_cached_fn(e)
+            << FnCacheRef{bucket: bi, slot: ei}
         }
     }
-    << empty_cached_fn()
+    << FnCacheRef{bucket: -1, slot: -1}
 }
 
-fn fn_cache_put(st $&FnCacheState, pkg &string, entry &CachedFn) {
+fn fn_cache_put(st $&FnCacheState, pkg &string, entry CachedFn) {
     if !st.enabled || pkg.len == 0 { << }
     bi := fn_cache_get_bucket(st, pkg)
     b := $&st.buckets[bi]
-    ei := b.entry_idx.lookup(&entry.label)
-    if ei >= 0 && ei < b.entries.len {
-        b.entries[ei] = clone_cached_fn(entry)
-        b.dirty = true
-        <<
+    $ei := b.entry_idx.lookup(&entry.label)
+    if ei < 0 || ei >= b.entries.len {
+        if b.entries.len >= FN_CACHE_MAX_ENTRIES { << }
+        ei = b.entries.len
+        ds.strmap_put($&b.entry_idx, entry.label + "", ei)
+        b.entries.push(empty_cached_fn())
     }
-    if b.entries.len >= FN_CACHE_MAX_ENTRIES {
-        <<
-    }
-    new_idx := b.entries.len
-    ds.strmap_put($&b.entry_idx, entry.label + "", new_idx)
-    b.entries.push(clone_cached_fn(entry))
+    b.entries[ei] = entry
     b.dirty = true
 }
 
@@ -1420,7 +1407,7 @@ fn fn_cache_plan_unit(
     fn_pkg $&[]string,
     fn_hash_hi $&[]int,
     fn_hash_lo $&[]int,
-    fn_cached $&[]CachedFn
+    fn_cached $&[]FnCacheRef
 ) {
     nf := mir_unit.fns.len
     stdlib_prefix := host_slashes(stdlib_root()) + "/"
@@ -1462,7 +1449,7 @@ fn fn_cache_plan_unit(
         fn_hit.push(false)
         fn_hash_hi.push(0)
         fn_hash_lo.push(0)
-        fn_cached.push(empty_cached_fn())
+        fn_cached.push(FnCacheRef{bucket: -1, slot: -1})
         $hi := 0
         $lo := 0
         if st.enabled && in_dom {
@@ -1514,11 +1501,10 @@ fn fn_cache_plan_unit(
         if !fn_cacheable[fi] { -> }
         h_hi := fn_hash_hi[fi]
         h_lo := fn_hash_lo[fi]
-        $found := false
-        cf := fn_cache_lookup(st, &fn_pkg[fi], &mir_unit.fns[fi].label, h_hi, h_lo, $&found)
-        if found {
+        cf := fn_cache_lookup(st, &fn_pkg[fi], &mir_unit.fns[fi].label, h_hi, h_lo)
+        if cf.bucket >= 0 {
             fn_hit[fi] = true
-            fn_cached[fi] = ~cf
+            fn_cached[fi] = cf
             st.hits += 1
         } else {
             st.misses += 1

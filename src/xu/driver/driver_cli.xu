@@ -1745,7 +1745,7 @@ struct DfeArrays {
     fn_pkg []string
     fn_hash_hi []int
     fn_hash_lo []int
-    fn_cached []CachedFn
+    fn_cached []FnCacheRef
     fn_ipa []opt.CalleeFacts
     fn_gvn_s1 []opt.GvnFnSummary
     fn_gvn_s2 []opt.GvnFnSummary
@@ -1852,13 +1852,13 @@ fn driver_scan_stub_relocs(
     }
 }
 
-fn run_dfe_pass(mir_unit $&mir.Mir, tp &types.TypedProgram, wasm_exports &[]string, wasm_roots &[]int, tgt_os int, tgt_arch int, arrs $&DfeArrays, specialize_rt bool, simplify_on_specialize bool, keep_all_rom bool, keep_mir_synthesized bool, extra_cache_roots &[]string, strip_backtrace bool) {
+fn run_dfe_pass(mir_unit $&mir.Mir, tp &types.TypedProgram, wasm_exports &[]string, wasm_roots &[]int, tgt_os int, tgt_arch int, arrs $&DfeArrays, fn_cache &FnCacheState, specialize_rt bool, simplify_on_specialize bool, keep_all_rom bool, keep_mir_synthesized bool, extra_cache_roots &[]string, strip_backtrace bool) {
     dfe_roots := collect_dfe_roots(tp, wasm_exports, wasm_roots, tgt_os, tgt_arch, keep_mir_synthesized, extra_cache_roots)
     $ov_start := []int{}
     $ov_len := []int{}
     $ov_syms := []string{}
     if arrs.fn_hit.len == mir_unit.fns.len && arrs.fn_cached.len == mir_unit.fns.len {
-        fn_cache_build_dfe_overrides(&arrs.fn_hit, &arrs.fn_cached, $&ov_start, $&ov_len, $&ov_syms)
+        fn_cache_build_dfe_overrides(fn_cache, &arrs.fn_hit, &arrs.fn_cached, $&ov_start, $&ov_len, $&ov_syms)
     }
     skip_cg_inl := (!keep_mir_synthesized || arrs.cg_fast_mode) && arrs.cg_inlined_entries.len == mir_unit.fns.len
     caller_inl_bits := driver_build_caller_inline_bits(mir_unit, tgt_arch, skip_cg_inl, arrs.cg_has_popcnt, arrs.cg_no_sse, &arrs.fn_hit)
@@ -1902,13 +1902,14 @@ fn run_dfe_pass(mir_unit $&mir.Mir, tp &types.TypedProgram, wasm_exports &[]stri
             arrs.fn_hash_lo = dfe_compact_ints(&arrs.fn_hash_lo, &keep_fns)
         }
         if arrs.fn_cached.len == keep_fns.len {
-            $kept_cached := []CachedFn{}
+            $kept_cached := []FnCacheRef{}
+            kept_cached.reserve(mir_unit.fns.len)
             for kfi in 0:keep_fns.len {
                 if keep_fns[kfi] {
-                    kept_cached.push(~arrs.fn_cached[kfi])
+                    kept_cached.push(arrs.fn_cached[kfi])
                 }
             }
-            arrs.fn_cached = ~kept_cached
+            arrs.fn_cached = kept_cached
         }
         if arrs.fn_ipa.len == keep_fns.len {
             $kept_ipa := []opt.CalleeFacts{}
