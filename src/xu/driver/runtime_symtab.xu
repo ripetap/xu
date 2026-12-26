@@ -1,0 +1,285 @@
+@xu/driver
+
+#xu/mc
+#xu/mir
+
+// XUSYMTB2 uses a one-byte prefix index, a one-byte suffix length and
+// four bytes of metadata per prefix. Index zero denotes the empty prefix.
+struct SymPrefix {
+    key string
+    parent int
+    slot int
+    count int
+    uses int
+    gain int
+    id int
+    pinned bool
+}
+
+fn symtab_prefix(key string, parent int, slot int) SymPrefix {
+    << SymPrefix{key: ~key, parent: parent, slot: slot, count: 0, uses: 0, gain: 0, id: 0, pinned: false}
+}
+
+// The old table's tie-breaks keep prefix indices deterministic even when
+// enough candidates share a score to straddle the 255-entry limit.
+fn symtab_prefix_order(keys $&[]SymPrefix, slots &[]int) []int {
+    // Keep at most 255 entries by gain, then length and original hash
+    // slot. Sort integer indices, never the owned prefix strings.
+    $top := []int{}
+    top.reserve(255)
+    $eligible := 0
+    for slot in 0:slots.len {
+        k := slots[slot]
+        if keys[k].uses < 2 { -> }
+        eligible += 1
+        gain := (keys[k].uses - 1) * keys[k].key.len - 4
+        keys[k].gain = gain
+        $j := top.len
+        if j < 255 { top.push(k) }
+        while j > 0 {
+            p := top[j - 1]
+            if keys[p].gain > gain || (keys[p].gain == gain && keys[p].key.len >= keys[k].key.len) { <- }
+            if j < 255 { top[j] = p }
+            j -= 1
+        }
+        if j < 255 { top[j] = k }
+    }
+    for i in 0:top.len {
+        k := top[i]
+        $j := i
+        while j > 0 {
+            p := top[j - 1]
+            if keys[p].key.len > keys[k].key.len { <- }
+            if keys[p].key.len == keys[k].key.len && (eligible > 255 || keys[p].slot < keys[k].slot) { <- }
+            top[j] = p
+            j -= 1
+        }
+        top[j] = k
+        keys[k].id = 1 // selected, before assigning the final indices
+        keys[k].uses = 0
+    }
+    << ~top
+}
+
+// Intern each prefix once. Remember the longest match for each name and
+// link each prefix to its next shorter match instead of scanning all
+// candidate strings for every name.
+fn symtab_prefixes(names &[]string, ids $&[]int) []string {
+    $slots := []int{}
+    slots.resize_zero(8192)
+    $keys := []SymPrefix{}
+    keys.push(symtab_prefix("", 0, 0))
+    ids.reserve(names.len)
+    for i in 0:names.len {
+        nm := &names[i]
+        $h := 2166136261
+        $lim := nm.len
+        if lim > 80 { lim = 80 }
+        $last := 0
+        for ci in 0:lim {
+            b := nm[ci] & 255
+            h = ((h ^ b) * 16777619) & 2147483647
+            if b != 95 || ci < 4 || nm.len - (ci + 1) > 255 { -> }
+            cand := nm[0:ci + 1]
+            $slot := h & 8191
+            for _ in 0:16 {
+                if slots[slot] == 0 {
+                    slots[slot] = keys.len
+                    keys.push(symtab_prefix(cand + "", last, slot))
+                }
+                k := slots[slot]
+                if keys[k].key == cand {
+                    // Long names may have skipped a shorter prefix whose
+                    // suffix would not fit. Keep the fullest chain.
+                    if keys[last].key.len > keys[keys[k].parent].key.len {
+                        keys[k].parent = last
+                    }
+                    keys[k].count += 1
+                    if nm.len > 255 { keys[k].pinned = true }
+                    last = k
+                    <-
+                }
+                slot = (slot + 1) & 8191
+            }
+        }
+        ids.push(last)
+    }
+
+    // Initially attribute each name to the longest repeated prefix.
+    for i in 0:names.len {
+        $k := ids[i]
+        while k != 0 && keys[k].count < 2 { k = keys[k].parent }
+        if k != 0 && names[i].len - keys[k].key.len <= 255 {
+            keys[k].uses += 1
+        }
+    }
+    if keys.len == 1 { << []string{} }
+    top := symtab_prefix_order($&keys, &slots)
+    // Recount only the prefixes that fit in the table.
+    for i in 0:names.len {
+        $k := ids[i]
+        while k != 0 && keys[k].id == 0 { k = keys[k].parent }
+        if names[i].len - keys[k].key.len > 255 { k = 0 }
+        ids[i] = k
+        keys[k].uses += 1
+    }
+    // Longest first: a shorter prefix may already encode most of the
+    // bytes. Drop a child only when replacing every use with its parent
+    // pays for the extra suffix bytes. Preserve full long-name matches.
+    for i in 0:top.len {
+        k := top[i]
+        $p := keys[k].parent
+        while p != 0 && keys[p].id == 0 { p = keys[p].parent }
+        n := keys[k].key.len
+        if !keys[k].pinned && keys[k].uses * (n - keys[p].key.len) <= n + 4 {
+            keys[k].id = 0
+            keys[p].uses += keys[k].uses
+        }
+    }
+    $prefixes := []string{}
+    for i in 0:top.len {
+        k := top[i]
+        if keys[k].id == 0 { -> }
+        prefixes.push(keys[k].key + "")
+        keys[k].id = prefixes.len
+    }
+    for i in 0:names.len {
+        $k := ids[i]
+        while k != 0 && keys[k].id == 0 { k = keys[k].parent }
+        ids[i] = keys[k].id
+    }
+    << ~prefixes
+}
+
+fn emit_runtime_symtab(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, m &mir.Mir, emit_order &[]int) {
+    $start_off := syms.lookup_offset("__xu_start")
+    if start_off < 0 {
+        start_off = 0
+    }
+    $starts := []int{}
+    $ends := []int{}
+    $names := []string{}
+    for pos in 0:emit_order.len {
+        fi := emit_order[pos]
+        beg := syms.lookup_offset(m.fns[fi].label)
+        if beg < 0 { -> }
+        $end := cb.len()
+        if pos + 1 < emit_order.len {
+            next_beg := syms.lookup_offset(m.fns[emit_order[pos + 1]].label)
+            if next_beg > beg {
+                end = next_beg
+            }
+        } else if start_off > beg {
+            end = start_off
+        }
+        if end <= beg { -> }
+        $nm := m.fns[fi].label + ""
+        if str_starts_with(&nm, "_xu_") && nm.len > 4 {
+            nm = nm[4:nm.len]
+        }
+        starts.push(beg - start_off)
+        ends.push(end - start_off)
+        names.push(nm)
+    }
+    // Insertion sort ascending by start offset.
+    for i in 1:starts.len {
+        $j := i
+        while j > 0 && starts[j - 1] > starts[j] {
+            ts := starts[j]
+            te := ends[j]
+            tn := names[j] + ""
+            starts[j] = starts[j - 1]
+            ends[j] = ends[j - 1]
+            names[j] = names[j - 1] + ""
+            starts[j - 1] = ts
+            ends[j - 1] = te
+            names[j - 1] = tn
+            j -= 1
+        }
+    }
+    $r_starts := []int{}
+    $r_fn_idx := []int{}
+    $end_sentinel := 0
+    if starts.len > 0 {
+        for i in 0:starts.len {
+            if r_starts.len > 0 && starts[i] == r_starts[r_starts.len - 1] {
+                r_fn_idx[r_fn_idx.len - 1] = i
+            } else {
+                r_starts.push(starts[i])
+                r_fn_idx.push(i)
+            }
+            if i + 1 < starts.len && ends[i] < starts[i + 1] {
+                r_starts.push(ends[i])
+                r_fn_idx.push(-1)
+            }
+        }
+        end_sentinel = ends[starts.len - 1]
+    }
+    $fn_pidx := []int{}
+    sel_pfxs := symtab_prefixes(&names, $&fn_pidx)
+    n_ranges := r_starts.len
+    n_pfx := sel_pfxs.len
+    pool_base := 16 + n_pfx * 4 + (n_ranges + 1) * 8
+    $pool_cur := pool_base
+    $pfx_meta := []int{}
+    for pi in 0:n_pfx {
+        plen := sel_pfxs[pi].len
+        if pool_cur > 16777215 {
+            eprintln("backtrace symbol table: prefix offset exceeds 24 bits")
+            <<< 1
+        }
+        pfx_meta.push((pool_cur & 16777215) | ((plen & 255) << 24))
+        pool_cur += plen
+    }
+    $fn_name_off := []int{}
+    fn_name_off.reserve(names.len + 1)
+    for i in 0:names.len {
+        $sstart := 0
+        if fn_pidx[i] != 0 { sstart = sel_pfxs[fn_pidx[i] - 1].len }
+        $slen := names[i].len - sstart
+        if slen > 255 { slen = 255 }
+        fn_name_off.push(pool_cur)
+        pool_cur += 2 + slen
+    }
+    fn_name_off.push(pool_cur)
+    while cb.len() % 8 != 0 {
+        cb.emit_u8(0)
+    }
+    syms.define_label("__xu_symtab", cb.len())
+    // "XUSYMTB2" = 0x585553594D544232
+    cb.emit_u64_le(6365084691032531506)
+    cb.emit_u32_le(n_ranges & 4294967295)
+    cb.emit_u32_le(n_pfx & 4294967295)
+    for pi in 0:n_pfx {
+        cb.emit_u32_le(pfx_meta[pi] & 4294967295)
+    }
+    for ri in 0:n_ranges {
+        cb.emit_u32_le(r_starts[ri] & 4294967295)
+        fidx := r_fn_idx[ri]
+        if fidx >= 0 {
+            cb.emit_u32_le(fn_name_off[fidx] & 4294967295)
+        } else {
+            cb.emit_u32_le(0)
+        }
+    }
+    cb.emit_u32_le(end_sentinel & 4294967295)
+    cb.emit_u32_le(0)
+    for pi in 0:n_pfx {
+        for ci in 0:sel_pfxs[pi].len {
+            cb.emit_u8(sel_pfxs[pi][ci])
+        }
+    }
+    for i in 0:names.len {
+        cb.emit_u8(fn_pidx[i])
+        $st := 0
+        if fn_pidx[i] != 0 { st = sel_pfxs[fn_pidx[i] - 1].len }
+        sl := fn_name_off[i + 1] - fn_name_off[i] - 2
+        cb.emit_u8(sl)
+        for ci in 0:sl {
+            cb.emit_u8(names[i][st + ci])
+        }
+    }
+    while cb.len() % 8 != 0 {
+        cb.emit_u8(0)
+    }
+}
