@@ -632,6 +632,8 @@ fn (c $&Checker) wrap_throwable_hosted_builtin(p &ast.Program, n int, ok_ty int,
     if types.is_throw_type(c.env.cur_throw_ty) {
         c.set_ncall(n, -83)
         c.set_nconst(n, builtin_ncall)
+        // The propagation wrapper hides the actual runtime dependency.
+        c.lazy_note_call(builtin_ncall)
         c.set_ntype(n, ok_ty)
         << ok_ty
     }

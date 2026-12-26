@@ -187,6 +187,9 @@ fn (c $&Checker) set_ntype(i int, v int) {
 fn (c $&Checker) set_ncall(i int, v int) {
     e := $&c.env
     typeenv.checker_set_i($&e.ncall, i, v)
+    c.lazy_note_call(v)
+}
+fn (c $&Checker) lazy_note_call(v int) {
     if !c.lazy.active {
         <<
     }
