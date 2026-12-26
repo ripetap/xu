@@ -1192,6 +1192,11 @@ fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int,
     if diag_format == 1 {
         $perr := SoftParseErr{has_err: false, file: "", line: 0, col: 0, msg: ""}
         load_unit_cfg_soft(files, count, code, false, -1, cfgs, $&p, $&native, $&perr) >>> (err) {
+            if err is ModuleProblem {
+                issue := err as ModuleProblem
+                println(format_single_diag_json(&"XU001", &issue.file, 1, 1, &issue.detail))
+                << 1
+            }
             emsg := err.msg()
             ef := ""
             println(format_single_diag_json(&"XU001", &ef, 0, 0, &emsg))

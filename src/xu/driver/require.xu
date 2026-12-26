@@ -275,7 +275,7 @@ fn find_local_dependency(imp &string, deps &[]LocalDependency, paths $&[]string)
                 declared = true
                 if !dep.single_file {
                     rel := imp[prefix.len:imp.len]
-                    pkgmgr.resolve_package_files(&rel, &dep.path, paths)
+                    resolve_local_package(imp, &rel, &dep.path, paths) >>>
                 }
             }
         }

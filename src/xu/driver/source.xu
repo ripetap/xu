@@ -40,7 +40,7 @@ fn (e NoMatchingSources) msg() string {
 }
 
 fn source_diagnostic(err errors.Error, command string) string {
-    if err is NoMatchingSources { << err.msg() }
+    if err is NoMatchingSources || err is ModuleProblem { << err.msg() }
     << "xu " + command + ": " + err.msg()
 }
 
@@ -96,40 +96,51 @@ fn stdlib_root() string {
     << abs_path(&fallback)
 }
 
-fn read_project_module(dir &string, required bool, is_root bool, requirements $&ProjectRequirements) string {
-    path := dir + "/xu.xun"
-    if !required {
-        os.stat(~path) >>> (err) { << "" }
-    }
-    body := os.read(~path) >>> (err) {
-        >> errors.new(path + ": " + err.msg())
+fn read_project_manifest(path &string) xun.Doc {
+    body := os.read(*path + "") >>> (err) {
+        >> errors.new(*path + ": " + err.msg())
     }
     doc := xun.parse(&body)
     if !doc.ok() {
-        >> errors.new(path + ":" + str(doc.error_line()) + ": " + doc.error())
+        >> errors.new(*path + ":" + str(doc.error_line()) + ": " + doc.error())
     }
     root := doc.root()
     module_name := doc.as_str(doc.get(root, "module"))
     if !modulepath.valid_module(&module_name) {
-        >> errors.new(path + ": expected a valid xu.xun 'module'")
+        >> errors.new(*path + ": expected a valid xu.xun 'module'")
     }
     version_node := doc.get(root, "version")
     version := doc.as_str(version_node)
     if version_node >= 0 {
         tagged := "v" + version
         if !semver.valid(&tagged) {
-            >> errors.new(path + ": invalid xu.xun 'version'")
+            >> errors.new(*path + ": invalid xu.xun 'version'")
         }
     }
     if modulepath.is_external(&module_name) && !modulepath.version_matches(&module_name, &version) {
-        >> errors.new(path + ": external module version must match its major path")
+        >> errors.new(*path + ": external module version must match its major path")
     }
+    for i in 0:doc.count(root) {
+        key := doc.key(doc.at(root, i))
+        if key != "module" && key != "version" && key != "xu" && key != "profile" &&
+           key != "require" && key != "native" && key != "deny_caps" && key != "allow_caps" {
+            >> errors.new(*path + ": unknown xu.xun key '" + key + "'")
+        }
+    }
+    << doc
+}
+
+fn read_project_module(dir &string, required bool, is_root bool, requirements $&ProjectRequirements) string {
+    path := dir + "/xu.xun"
+    if !required {
+        os.stat(~path) >>> (err) { << "" }
+    }
+    doc := read_project_manifest(&path) >>>
+    root := doc.root()
+    module_name := doc.as_str(doc.get(root, "module"))
     for i in 0:doc.count(root) {
         node := doc.at(root, i)
         key := doc.key(node)
-        if key == "module" || key == "version" || key == "xu" || key == "profile" {
-            ->
-        }
         if key == "require" {
             read_local_requirements(&doc, node, dir, &path, $&requirements.local) >>>
             ->
@@ -146,7 +157,6 @@ fn read_project_module(dir &string, required bool, is_root bool, requirements $&
             read_manifest_allow_caps(&doc, node, &path, is_root, requirements) >>>
             ->
         }
-        >> errors.new(path + ": unknown xu.xun key '" + key + "'")
     }
     << module_name
 }
@@ -206,7 +216,7 @@ fn add_input_roots(roots $&[]SourceRoot, dir &string, directory_input bool, requ
 fn queue_source(name &string, work $&[]SourceInput, seen $&ds.StrMap) {
     path := abs_path(name)
     if seen.lookup(&path) < 0 {
-        seen.put(~path, 1)
+        seen.put(~path, work.len)
         work.push(SourceInput{path: path, name: ~name, pkg_name: "", pkg_paths: []string{}, is_user_pkg: false})
     }
 }
@@ -332,7 +342,7 @@ fn queue_stdlib_pkg(pkg_name &string, paths &[]string, work $&[]SourceInput, see
     $copied := []string{}
     for i in 0:paths.len {
         ap := abs_path(&paths[i])
-        seen.put(~ap, 1)
+        seen.put(~ap, work.len)
         copied.push(paths[i] + "")
     }
     if copied.len > 0 {
@@ -362,12 +372,12 @@ fn find_import(imp &string, stdlib &string, roots &[]SourceRoot, deps &[]LocalDe
             prefix := module_name + "/"
             if str_starts_with(imp, prefix + "") {
                 rel := imp[prefix.len:imp.len]
-                if pkgmgr.resolve_package_files(&rel, &dir, paths) {
+                if resolve_local_package(imp, &rel, &dir, paths) >>> {
                     << true
                 }
             }
         }
-        if !external && pkgmgr.resolve_package_files(imp, &dir, paths) {
+        if !external && resolve_local_package(imp, imp, &dir, paths) >>> {
             << true
         }
     }
@@ -738,6 +748,7 @@ fn load_unit_cfg_override(files &[]string, count int, code int, link_core bool, 
 
 fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, ov_path &string, ov_text &string, has_ov bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, soft bool, perr $&SoftParseErr, force_runtime bool, parse_ns_out $&int) int {
     $work := []SourceInput{}
+    $groups := []SourceGroup{}
     $roots := []SourceRoot{}
     $requirements := ProjectRequirements{local: []LocalRequirement{}, native_imports: ds.new_strmap(), native_paths: []string{}, cap_policy: risks.cap_policy_empty()}
     $seen_files := ds.new_strmap()
@@ -772,6 +783,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
     }
 
     // Runtime and import files must not mask an entirely filtered input set.
+    group_cli_inputs(&work, $&groups)
     input_end := work.len
     initial_files := program.file_names.len
     dependencies := resolve_local_dependencies($&requirements) >>>
@@ -875,12 +887,16 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
         }
     }
 
+    $modules := []string{}
+    $first_files := []int{}
     $i := 0
     while i < work.len {
+        first_files.push(program.file_names.len)
+        modules.push("")
         if work[i].pkg_name.len > 0 {
             $pkg_imports := []string{}
             if work[i].is_user_pkg {
-                load_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports, parse_ns_out)
+                load_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports, parse_ns_out, $&modules[i]) >>>
             } else {
                 load_stdlib_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports)
             }
@@ -913,11 +929,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                     $paths := []string{}
                     found := find_import(&imp, &stdlib, &roots, &dependencies, $&paths) >>>
                     if found {
-                        if allow_user_cache {
-                            queue_user_pkg(&imp, &paths, $&work, $&seen_files)
-                        } else {
-                            queue_files(&paths, $&work, $&seen_files)
-                        }
+                        queue_import_package(&imp, &paths, allow_user_cache, $&work, $&seen_files, $&groups)
                     }
                 }
             }
@@ -941,6 +953,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                 } else {
                     program.merge_from(&parsed.prog)
                 }
+                modules[i] = parsed.module_id + ""
                 program.file_names.push(~input.name)
                 from_core := dh_is_core_or_uiabi_file(&input.path)
                 allow_doc_imp := !dh_has_subpath(&input.path, "/runtime/mod.xu")
@@ -971,11 +984,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                         $paths := []string{}
                         found := find_import(&imp, &stdlib, &roots, &dependencies, $&paths) >>>
                         if found {
-                            if allow_user_cache {
-                                queue_user_pkg(&imp, &paths, $&work, $&seen_files)
-                            } else {
-                                queue_files(&paths, $&work, $&seen_files)
-                            }
+                            queue_import_package(&imp, &paths, allow_user_cache, $&work, $&seen_files, $&groups)
                         }
                     }
                 }
@@ -1000,6 +1009,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
             }
         }
     }
+    check_source_groups(&groups, &modules, &first_files, program) >>>
     if xacp_port >= 0 {
         insert_xacp_startup(program, xacp_port)
     }

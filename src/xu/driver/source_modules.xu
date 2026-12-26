@@ -1,0 +1,129 @@
+@xu/driver
+
+#os
+#path/filepath
+#xu/ast
+#xu/ds
+#xu/pkgmgr
+
+// Keep import requests separate from file discovery. A source may already
+// be queued (or even parsed) as an explicit input under a different spelling.
+struct SourceGroup {
+    expected string
+    slots []int
+}
+
+struct ModuleProblem {
+    file string
+    detail string
+}
+
+fn (e ModuleProblem) msg() string {
+    base := host_slashes(cwd()) + "/"
+    if str_starts_with(&e.file, base + "") {
+        << e.file[base.len:e.file.len] + ": " + e.detail
+    }
+    << e.file + ": " + e.detail
+}
+
+// Group explicit files by directory, including packages also named as
+// individual inputs. Cached packages have already grouped their members.
+fn group_cli_inputs(work &[]SourceInput, groups $&[]SourceGroup) {
+    if work.len < 2 { << }
+    $dirs := ds.new_strmap()
+    for i in 0:work.len {
+        $dir := ""
+        if work[i].is_user_pkg {
+            path := abs_path(&work[i].pkg_paths[0])
+            dir = filepath.dir(&path)
+        } else {
+            dir = filepath.dir(&work[i].path)
+        }
+        $idx := dirs.lookup(&dir)
+        if idx < 0 {
+            idx = groups.len
+            dirs.put(~dir, idx)
+            groups.push(SourceGroup{expected: "", slots: []int{}})
+        }
+        groups[idx].slots.push(i)
+    }
+}
+
+fn queue_import_package(imp &string, paths &[]string, cached bool, work $&[]SourceInput, seen $&ds.StrMap, groups $&[]SourceGroup) {
+    start := work.len
+    if cached {
+        queue_user_pkg(imp, paths, work, seen)
+    } else {
+        queue_files(paths, work, seen)
+    }
+    $slots := []int{}
+    if work.len - start == paths.len || (work.len > start && work[start].is_user_pkg) {
+        for i in start:work.len { slots.push(i) }
+    } else {
+        // Some members were already loaded under another spelling.
+        for i in 0:paths.len {
+            ap := abs_path(&paths[i])
+            idx := seen.lookup(&ap)
+            if idx >= 0 && (slots.len == 0 || slots[slots.len - 1] != idx) {
+                slots.push(idx)
+            }
+        }
+    }
+    groups.push(SourceGroup{expected: *imp + "", slots: ~slots})
+}
+
+fn conflicting_module(path &string, first &string, other &string) ModuleProblem {
+    << ModuleProblem{file: *path + "", detail: "module '" + *other + "' conflicts with module '" + *first + "' in the same directory"}
+}
+
+fn check_pkg_member(pkg &ast.Program, file &ast.Program, path &string) int {
+    if pkg.mod_ids.len > 0 && file.mod_ids.len > 0 && pkg.mod_ids[0] != file.mod_ids[0] {
+        >> conflicting_module(path, &pkg.mod_ids[0], &file.mod_ids[0])
+    }
+    << 0
+}
+
+// Each active slot represents one source or a verified single-module
+// package. Files excluded by target or config tags have no declaration.
+fn check_source_groups(groups &[]SourceGroup, modules &[]string, first_files &[]int, program &ast.Program) int {
+    for gi in 0:groups.len {
+        group := &groups[gi]
+        $first := -1
+        for j in 0:group.slots.len {
+            slot := group.slots[j]
+            if modules[slot].len == 0 { -> }
+            if first < 0 {
+                first = slot
+            } else if modules[slot] != modules[first] {
+                fid := first_files[slot]
+                >> conflicting_module(&program.file_names[fid], &modules[first], &modules[slot])
+            }
+        }
+        if first < 0 || group.expected.len == 0 || modules[first] == group.expected { -> }
+        fid := first_files[first]
+        path := &program.file_names[fid]
+        dir := filepath.dir(path)
+        name := filepath.base(&dir)
+        actual := &modules[first]
+        if *actual == "main" && name != "main" {
+            >> ModuleProblem{file: *path + "", detail: "module 'main' does not match directory '" + name + "'"}
+        }
+        >> ModuleProblem{file: *path + "", detail: "module '" + *actual + "' does not match import '" + group.expected + "'"}
+    }
+    << 0
+}
+
+// The root and declared dependencies establish the dependency graph.
+// A nested manifest may identify a subpackage, but must not trigger
+// resolution of a second graph while inspecting its name.
+fn resolve_local_package(imp &string, rel &string, root &string, paths $&[]string) bool {
+    if !pkgmgr.resolve_package_files(rel, root, paths) { << false }
+    path := *root + "/" + *rel + "/xu.xun"
+    os.stat(~path) >>> (err) { << true }
+    doc := read_project_manifest(&path) >>>
+    module_id := doc.as_str(doc.get(doc.root(), "module"))
+    if module_id != *imp {
+        >> ModuleProblem{file: ~path, detail: "module '" + module_id + "' does not match import '" + *imp + "'"}
+    }
+    << true
+}
