@@ -699,14 +699,8 @@ fn (c $&Checker) induct_push(var_lid int, arr_lid int) {
 
 fn (c $&Checker) induct_pop() {
     if c.induct_var.len == 0 { << }
-    $nv := []int{}
-    $na := []int{}
-    for i in 0:c.induct_var.len - 1 {
-        nv.push(c.induct_var[i])
-        na.push(c.induct_arr[i])
-    }
-    c.induct_var = nv
-    c.induct_arr = na
+    c.induct_var.resize_zero(c.induct_var.len - 1)
+    c.induct_arr.resize_zero(c.induct_arr.len - 1)
 }
 
 // Try to open induction for `for var in start -< end` body. Returns 1 if pushed.

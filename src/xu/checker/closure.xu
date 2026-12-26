@@ -1,5 +1,6 @@
 @xu/checker
 
+core #runtime/core
 #xu/ast
 #xu/typeenv
 #xu/types
@@ -7,12 +8,6 @@
 fn copy_ints(dst $&[]int, src &[]int) {
     for i in 0:src.len {
         dst.push(src[i])
-    }
-}
-
-fn copy_strs(dst $&[]string, src &[]string) {
-    for i in 0:src.len {
-        dst.push(~src[i])
     }
 }
 
@@ -325,87 +320,12 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     c.closure_seq += 1
     seq := c.closure_seq
     label := "_xu_closure_" + str(seq)
-    // Save outer function local state.
-    $ol_name := []string{}
-    $ol_name_id := []int{}
-    $ol_head := []int{}
-    $ol_prev := []int{}
-    $ol_type := []int{}
-    $ol_mut := []int{}
-    $ol_active := []int{}
-    $ol_moved := []int{}
-    $ol_fcons := []int{}
-    $ol_path := []int{}
-    $ol_view := []int{}
-    $ol_origin := []int{}
-    $ol_aref := []int{}
-    $ol_life := []string{}
-    $ol_refok := []int{}
-    $ol_const := []int{}
-    $ol_const_ok := []int{}
-    $ol_ub := []int{}
-    $ol_ub_ok := []int{}
-    $ol_length := []int{}
-    $ol_length_ok := []int{}
-    $ol_nz := []int{}
-    $ol_nz_ok := []int{}
-    $ol_fnz_recv := []int{}
-    $ol_fnz_name := []string{}
-    $ol_alias := []int{}
-    $ol_marks := []int{}
-    $ol_barriers := []int{}
-    $ol_pend_ids := []int{}
-    $ol_pend_nodes := []int{}
-    $ol_pend_marks := []int{}
-    copy_strs($&ol_name, &c.env.lname)
-    copy_ints($&ol_name_id, &c.lname_id)
-    copy_ints($&ol_type, &c.env.ltype)
-    copy_ints($&ol_mut, &c.env.lmut)
-    copy_ints($&ol_active, &c.env.lactive)
-    copy_ints($&ol_moved, &c.lmoved)
-    copy_ints($&ol_fcons, &c.lfcons)
-    copy_ints($&ol_view, &c.env.lview)
-    copy_ints($&ol_origin, &c.lorigin)
-    copy_ints($&ol_aref, &c.env.laref)
-    copy_strs($&ol_life, &c.llife)
-    copy_ints($&ol_refok, &c.lrefok)
-    copy_ints($&ol_const, &c.lconst)
-    copy_ints($&ol_const_ok, &c.lconst_ok)
-    copy_ints($&ol_ub, &c.lub)
-    copy_ints($&ol_ub_ok, &c.lub_ok)
-    copy_ints($&ol_length, &c.llength)
-    copy_ints($&ol_length_ok, &c.llength_ok)
-    copy_ints($&ol_nz, &c.lnz)
-    copy_ints($&ol_nz_ok, &c.lnz_ok)
-    copy_ints($&ol_alias, &c.calias)
-    copy_ints($&ol_fnz_recv, &c.fnz_recv)
-    copy_strs($&ol_fnz_name, &c.fnz_name)
-    copy_ints($&ol_path, &c.lfpath)
-    copy_ints($&ol_marks, &c.marks)
-    copy_ints($&ol_barriers, &c.barriers)
-    copy_ints($&ol_pend_ids, &c.pend_ids)
-    copy_ints($&ol_pend_nodes, &c.pend_nodes)
-    copy_ints($&ol_pend_marks, &c.pend_marks)
-    copy_ints($&ol_head, &c.lhead)
-    copy_ints($&ol_prev, &c.lprev)
     saved_ret := c.env.cur_ret
     saved_ret_life := ~c.env.cur_ret_life
     saved_fn := c.env.cur_fn
     saved_rebind := c.rebind
     saved_loop := c.loop_depth
     saved_xu_sd := c.xu_scope_depth
-    $saved_xu_bd := []int{}
-    copy_ints($&saved_xu_bd, &c.xu_scope_body_depth)
-    $saved_lsd := []int{}
-    copy_ints($&saved_lsd, &c.lscope_depth)
-    $saved_ct_nm := []string{}
-    for si2 in 0:c.ct_var_name.len { saved_ct_nm.push(c.ct_var_name[si2] + "") }
-    $saved_ct_kd := []int{}
-    copy_ints($&saved_ct_kd, &c.ct_var_kind)
-    $saved_ct_si := []int{}
-    copy_ints($&saved_ct_si, &c.ct_var_si)
-    $saved_ct_vl := []int{}
-    copy_ints($&saved_ct_vl, &c.ct_var_val)
     saved_ct_up := c.ct_unroll_parent
     saved_ct_ld := c.ct_loop_depth
     saved_ct_rld := c.ct_rt_loop_depth
@@ -509,58 +429,63 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     c.set_fn_may_throw(fid, 0)
     c.set_fn_throw_ty(fid, 0)
 
-    // Save outer capture remapping (M111 nested).
-    $oc_active := c.cap_active
-    $oc_names := []string{}
-    $oc_fields := []int{}
-    $oc_tys := []int{}
-    for i in 0:c.cap_names.len {
-        oc_names.push(c.cap_names[i])
-        oc_fields.push(c.cap_fields[i])
-        oc_tys.push(c.cap_tys[i])
-    }
-
-    // Check body in fresh locals.
-    c.env.lname = []string{}
-    c.lname_id = []int{}
-    c.lhead = []int{}
-    c.lprev = []int{}
-    c.env.ltype = []int{}
-    c.env.lmut = []int{}
-    c.env.lactive = []int{}
-    c.lmoved = []int{}
-    c.lfcons = []int{}
-    c.lfpath = []int{}
-    c.env.lview = []int{}
-    c.lorigin = []int{}
-    c.env.laref = []int{}
-    c.llife = []string{}
-    c.lrefok = []int{}
-    c.lconst = []int{}
-    c.lconst_ok = []int{}
-    c.lub = []int{}
-    c.lub_ok = []int{}
-    c.llength = []int{}
-    c.llength_ok = []int{}
-    c.lnz = []int{}
-    c.lnz_ok = []int{}
-    c.fnz_recv = []int{}
-    c.fnz_name = []string{}
-    c.calias = []int{}
-    c.marks = []int{}
-    c.barriers = []int{}
-    c.pend_ids = []int{}
-    c.pend_nodes = []int{}
-    c.pend_marks = []int{}
+    // Each closure has its own local IDs. Move the outer tables aside
+    // until the closure body (including nested closures) is checked.
+    oc_active := c.cap_active
+    ol_while := c.cur_while
+    ol_bs_ok := c.bs_ok
+    c.cur_while = -1
+    c.bs_ok = 0
+    $ol_head := []int{}
+    ol_head.reserve(c.lname_id.len)
+    for i in 0:c.lname_id.len { ol_head.push(c.lhead[c.lname_id[i]]) }
+    c.reset_local_heads()
+    ol_name := core.slice_take($&c.env.lname)
+    ol_name_id := core.slice_take($&c.lname_id)
+    ol_prev := core.slice_take($&c.lprev)
+    ol_decl := core.slice_take($&c.ldecl)
+    ol_type := core.slice_take($&c.env.ltype)
+    ol_mut := core.slice_take($&c.env.lmut)
+    ol_active := core.slice_take($&c.env.lactive)
+    ol_moved := core.slice_take($&c.lmoved)
+    ol_fcons := core.slice_take($&c.lfcons)
+    ol_path := core.slice_take($&c.lfpath)
+    ol_view := core.slice_take($&c.env.lview)
+    ol_origin := core.slice_take($&c.lorigin)
+    ol_aref := core.slice_take($&c.env.laref)
+    ol_life := core.slice_take($&c.llife)
+    ol_refok := core.slice_take($&c.lrefok)
+    ol_const := core.slice_take($&c.lconst)
+    ol_const_ok := core.slice_take($&c.lconst_ok)
+    ol_ub := core.slice_take($&c.lub)
+    ol_ub_ok := core.slice_take($&c.lub_ok)
+    ol_length := core.slice_take($&c.llength)
+    ol_length_ok := core.slice_take($&c.llength_ok)
+    ol_nz := core.slice_take($&c.lnz)
+    ol_nz_ok := core.slice_take($&c.lnz_ok)
+    ol_fnz_recv := core.slice_take($&c.fnz_recv)
+    ol_fnz_name := core.slice_take($&c.fnz_name)
+    ol_alias := core.slice_take($&c.calias)
+    ol_len_of := core.slice_take($&c.int_len_of)
+    ol_induct_var := core.slice_take($&c.induct_var)
+    ol_induct_arr := core.slice_take($&c.induct_arr)
+    ol_marks := core.slice_take($&c.marks)
+    ol_barriers := core.slice_take($&c.barriers)
+    ol_pend_ids := core.slice_take($&c.pend_ids)
+    ol_pend_nodes := core.slice_take($&c.pend_nodes)
+    ol_pend_marks := core.slice_take($&c.pend_marks)
+    saved_xu_bd := core.slice_take($&c.xu_scope_body_depth)
+    saved_lsd := core.slice_take($&c.lscope_depth)
+    saved_ct_nm := core.slice_take($&c.ct_var_name)
+    saved_ct_kd := core.slice_take($&c.ct_var_kind)
+    saved_ct_si := core.slice_take($&c.ct_var_si)
+    saved_ct_vl := core.slice_take($&c.ct_var_val)
+    oc_names := core.slice_take($&c.cap_names)
+    oc_fields := core.slice_take($&c.cap_fields)
+    oc_tys := core.slice_take($&c.cap_tys)
     c.rebind = -1
     c.loop_depth = 0
     c.xu_scope_depth = 0
-    c.xu_scope_body_depth = []int{}
-    c.lscope_depth = []int{}
-    c.ct_var_name = []string{}
-    c.ct_var_kind = []int{}
-    c.ct_var_si = []int{}
-    c.ct_var_val = []int{}
     c.ct_unroll_parent = -1
     c.ct_loop_depth = 0
     c.ct_rt_loop_depth = 0
@@ -578,9 +503,6 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     c.env.in_irq = 0
     c.env.fn_err_base = c.env.error_count
     c.push_scope(0)
-    c.cap_names = []string{}
-    c.cap_fields = []int{}
-    c.cap_tys = []int{}
     if env_sty >= 0 {
         c.cap_active = 1
         _ := c.add_local("_env", c.make_ref_type(false, env_sty), false)
@@ -597,6 +519,7 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     $pi := 0
     while prm >= 0 {
         pid := c.add_local(p.nodes[prm].sval, param_tys[pi], false)
+        typeenv.checker_set_i($&c.ldecl, pid, prm)
         if types.is_ref_type(param_tys[pi]) {
             typeenv.checker_set_i($&c.lorigin, pid, pid)
             pty := p.nodes[prm].a
@@ -639,10 +562,12 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     }
 
     // Restore outer locals and capture remapping; apply capture moves.
+    c.reset_local_heads()
+    for i in 0:ol_name_id.len { c.lhead[ol_name_id[i]] = ol_head[i] }
     c.env.lname = ol_name
     c.lname_id = ol_name_id
-    c.lhead = ol_head
     c.lprev = ol_prev
+    c.ldecl = ol_decl
     c.env.ltype = ol_type
     c.env.lmut = ol_mut
     c.env.lactive = ol_active
@@ -665,6 +590,11 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     c.fnz_recv = ol_fnz_recv
     c.fnz_name = ol_fnz_name
     c.calias = ol_alias
+    c.int_len_of = ol_len_of
+    c.induct_var = ol_induct_var
+    c.induct_arr = ol_induct_arr
+    c.cur_while = ol_while
+    c.bs_ok = ol_bs_ok
     c.marks = ol_marks
     c.barriers = ol_barriers
     c.pend_ids = ol_pend_ids

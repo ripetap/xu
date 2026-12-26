@@ -1355,47 +1355,62 @@ fn (c $&Checker) resolve_tap_hook(p &ast.Program, d int, spec string, role strin
     << c.env.fns[hfi].label + ""
 }
 
+// Name IDs are program-wide. Keep the direct lookup table and reset
+// only entries touched by the previous function, including inactive or
+// shadowed locals and partial state left by an error.
+fn (c $&Checker) reset_local_heads() {
+    for i in 0:c.lname_id.len {
+        nid := c.lname_id[i]
+        if nid >= 0 && nid < c.lhead.len { c.lhead[nid] = -1 }
+    }
+}
+
 fn (c $&Checker) check_fn(p &ast.Program, d int, fidx int) {
+    c.reset_local_heads()
+    c.int_len_of.resize_zero(0)
+    c.induct_var.resize_zero(0)
+    c.induct_arr.resize_zero(0)
+    c.cur_while = -1
+    c.bs_ok = 0
     c.env.lname = []string{}
-    c.lname_id = []int{}
-    c.lhead = []int{}
-    c.lprev = []int{}
-    c.env.ltype = []int{}
-    c.env.lmut = []int{}
-    c.env.lactive = []int{}
-    c.lmoved = []int{}
-    c.lfcons = []int{}
-    c.lfpath = []int{}
-    c.ldecl = []int{}
-    c.aj_off = []int{}
-    c.aj_fc = []int{}
-    c.aj_union = []int{}
-    c.aj_path = []int{}
-    c.aj_path_u = []int{}
-    c.aj_ob_off = []int{}
-    c.aj_ob_cons = []int{}
-    c.aj_ob_live = []int{}
-    c.env.lview = []int{}
-    c.lorigin = []int{}
-    c.env.laref = []int{}
+    c.lname_id.resize_zero(0)
+    c.lprev.resize_zero(0)
+    c.env.ltype.resize_zero(0)
+    c.env.lmut.resize_zero(0)
+    c.env.lactive.resize_zero(0)
+    c.lmoved.resize_zero(0)
+    c.lfcons.resize_zero(0)
+    c.lfpath.resize_zero(0)
+    c.ldecl.resize_zero(0)
+    c.aj_off.resize_zero(0)
+    c.aj_fc.resize_zero(0)
+    c.aj_union.resize_zero(0)
+    c.aj_path.resize_zero(0)
+    c.aj_path_u.resize_zero(0)
+    c.aj_ob_off.resize_zero(0)
+    c.aj_ob_cons.resize_zero(0)
+    c.aj_ob_live.resize_zero(0)
+    c.env.lview.resize_zero(0)
+    c.lorigin.resize_zero(0)
+    c.env.laref.resize_zero(0)
     c.llife = []string{}
-    c.lrefok = []int{}
-    c.lconst = []int{}
-    c.lconst_ok = []int{}
-    c.lub = []int{}
-    c.lub_ok = []int{}
-    c.llength = []int{}
-    c.llength_ok = []int{}
-    c.lnz = []int{}
-    c.lnz_ok = []int{}
+    c.lrefok.resize_zero(0)
+    c.lconst.resize_zero(0)
+    c.lconst_ok.resize_zero(0)
+    c.lub.resize_zero(0)
+    c.lub_ok.resize_zero(0)
+    c.llength.resize_zero(0)
+    c.llength_ok.resize_zero(0)
+    c.lnz.resize_zero(0)
+    c.lnz_ok.resize_zero(0)
     c.fnz_recv = []int{}
     c.fnz_name = []string{}
-    c.calias = []int{}
-    c.marks = []int{}
-    c.barriers = []int{}
+    c.calias.resize_zero(0)
+    c.marks.resize_zero(0)
+    c.barriers.resize_zero(0)
     c.xu_scope_depth = 0
     c.xu_scope_body_depth = []int{}
-    c.lscope_depth = []int{}
+    c.lscope_depth.resize_zero(0)
     c.ct_var_name = []string{}
     c.ct_var_kind = []int{}
     c.ct_var_si = []int{}

@@ -144,24 +144,12 @@ fn (c $&Checker) pop_scope(p &ast.Program, barrier bool, term bool) {
         }
         c.set_lactive(i, 0)
     }
-    // pop the mark (no truncate in Xu: rewrite a shortened copy)
-    $ms := []int{}
-    for i in 0:c.marks.len - 1 {
-        ms.push(c.marks[i])
-    }
-    c.marks = ms
+    // Shrink the stacks in place, retaining capacity for sibling scopes.
+    c.marks.resize_zero(c.marks.len - 1)
     if barrier {
-        $bs := []int{}
-        for i in 0:c.barriers.len - 1 {
-            bs.push(c.barriers[i])
-        }
-        c.barriers = bs
+        c.barriers.resize_zero(c.barriers.len - 1)
         pm := c.pend_marks[c.pend_marks.len - 1]
-        $pms := []int{}
-        for i in 0:c.pend_marks.len - 1 {
-            pms.push(c.pend_marks[i])
-        }
-        c.pend_marks = pms
+        c.pend_marks.resize_zero(c.pend_marks.len - 1)
         if c.pend_ids.len > pm {
             if term {
                 for i in pm:c.pend_ids.len {
@@ -172,16 +160,8 @@ fn (c $&Checker) pop_scope(p &ast.Program, barrier bool, term bool) {
                     c.fail_node(p, c.pend_nodes[pm], "cannot move '" + c.env.lname[c.pend_ids[pm]] + "' out of a conditional or loop scope")
                 }
             }
-            $pi := []int{}
-            $pn := []int{}
-            for i in 0:c.pend_ids.len {
-                if i < pm {
-                    pi.push(c.pend_ids[i])
-                    pn.push(c.pend_nodes[i])
-                }
-            }
-            c.pend_ids = pi
-            c.pend_nodes = pn
+            c.pend_ids.resize_zero(pm)
+            c.pend_nodes.resize_zero(pm)
         }
     }
 }
@@ -565,19 +545,9 @@ fn (c $&Checker) as_join_finish(p &ast.Program, n int, snap &[]int, join_cons []
                 }
             }
         }
-        $ob_c := []int{}
-        $ob_l := []int{}
-        for i in 0:ob_off {
-            ob_c.push(c.aj_ob_cons[i])
-            ob_l.push(c.aj_ob_live[i])
-        }
-        c.aj_ob_cons = ob_c
-        c.aj_ob_live = ob_l
-        $ob_offs := []int{}
-        for i in 0:c.aj_ob_off.len - 1 {
-            ob_offs.push(c.aj_ob_off[i])
-        }
-        c.aj_ob_off = ob_offs
+        c.aj_ob_cons.resize_zero(ob_off)
+        c.aj_ob_live.resize_zero(ob_off)
+        c.aj_ob_off.resize_zero(c.aj_ob_off.len - 1)
     }
     c.as_join_restore(snap)
     for j in 0:join_cons.len {
@@ -612,28 +582,11 @@ fn (c $&Checker) as_join_finish(p &ast.Program, n int, snap &[]int, join_cons []
             }
         }
     }
-    $fc := []int{}
-    $un := []int{}
-    $pth := []int{}
-    $pthu := []int{}
-    poff := off * 4
-    for i in 0:off {
-        fc.push(c.aj_fc[i])
-        un.push(c.aj_union[i])
-    }
-    for i in 0:poff {
-        pth.push(c.aj_path[i])
-        pthu.push(c.aj_path_u[i])
-    }
-    c.aj_fc = fc
-    c.aj_union = un
-    c.aj_path = pth
-    c.aj_path_u = pthu
-    $offs := []int{}
-    for i in 0:c.aj_off.len - 1 {
-        offs.push(c.aj_off[i])
-    }
-    c.aj_off = offs
+    c.aj_fc.resize_zero(off)
+    c.aj_union.resize_zero(off)
+    c.aj_path.resize_zero(off * 4)
+    c.aj_path_u.resize_zero(off * 4)
+    c.aj_off.resize_zero(c.aj_off.len - 1)
 }
 
 fn (c $&Checker) loop_as_enter() {
@@ -920,43 +873,16 @@ fn (c $&Checker) loop_as_finish(p &ast.Program, loop_n int) {
             }
         }
     }
-    $snap := []int{}
-    $brk := []int{}
-    $bak := []int{}
-    $fc := []int{}
-    $fc_brk := []int{}
-    $fc_bak := []int{}
-    $pth := []int{}
-    $pth_brk := []int{}
-    $pth_bak := []int{}
-    poff := off * 4
-    for i in 0:off {
-        snap.push(c.las_snap[i])
-        brk.push(c.las_brk[i])
-        bak.push(c.las_back[i])
-        fc.push(c.las_fc[i])
-        fc_brk.push(c.las_fc_brk[i])
-        fc_bak.push(c.las_fc_back[i])
-    }
-    for i in 0:poff {
-        pth.push(c.las_path[i])
-        pth_brk.push(c.las_path_brk[i])
-        pth_bak.push(c.las_path_back[i])
-    }
-    c.las_snap = snap
-    c.las_brk = brk
-    c.las_back = bak
-    c.las_fc = fc
-    c.las_fc_brk = fc_brk
-    c.las_fc_back = fc_bak
-    c.las_path = pth
-    c.las_path_brk = pth_brk
-    c.las_path_back = pth_bak
-    $offs := []int{}
-    for i in 0:c.las_off.len - 1 {
-        offs.push(c.las_off[i])
-    }
-    c.las_off = offs
+    c.las_snap.resize_zero(off)
+    c.las_brk.resize_zero(off)
+    c.las_back.resize_zero(off)
+    c.las_fc.resize_zero(off)
+    c.las_fc_brk.resize_zero(off)
+    c.las_fc_back.resize_zero(off)
+    c.las_path.resize_zero(off * 4)
+    c.las_path_brk.resize_zero(off * 4)
+    c.las_path_back.resize_zero(off * 4)
+    c.las_off.resize_zero(c.las_off.len - 1)
 }
 
 fn (c $&Checker) add_local(name string, ty int, mutable bool) int {
