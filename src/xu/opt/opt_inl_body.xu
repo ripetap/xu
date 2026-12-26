@@ -411,6 +411,15 @@ fn inl_caller(unit $&mir.Mir, fi int, li &mir.LabelIndex, size &[]int, single_sz
                 eff_sz = raw_sz
                 if raw_sz >= 0 && !is_const_dead {
                     nconst := inl_const_argc(&unit.fns[fi], ii)
+                    // Small single-use bodies are recorded in single_lp_sz.
+                    // Give them the size-mode budget of larger unique callees.
+                    // Recursive peeling still needs a standalone body.
+                    // In loops require a constant argument. With --size also
+                    // allow callees that need no extra local slots.
+                    if opt_size >= 1 && size[gi] >= 0 && single_lp_sz[gi] >= 0 &&
+                       !is_self_peel[gi] && !has_cold[gi] {
+                        is_sc = !in_lp || nconst > 0 || (opt_size == 1 && g_slots <= unit.fns[gi].nparams)
+                    }
                     if nconst > 0 && eff_sz > nconst * 4 {
                         eff_sz = eff_sz - nconst * 4
                         if eff_sz < 4 { eff_sz = 4 }
@@ -535,7 +544,9 @@ fn inl_caller(unit $&mir.Mir, fi int, li &mir.LabelIndex, size &[]int, single_sz
             if take {
                 $max_tot_sz := 1150
                 $eff_caller_sz := caller_sz
-                if is_sc && (in_lp || caller_self_rec) && single_lp_sz[gi] >= 0 {
+                // Do not extend the hot-loop caller budget to small size-mode sites.
+                if is_sc && (opt_size == 0 || size[gi] < 0) &&
+                   (in_lp || caller_self_rec) && single_lp_sz[gi] >= 0 {
                     max_tot_sz = 4500
                 } else if is_sc {
                     if eff_sz > INL_SINGLE_INSTRS {
