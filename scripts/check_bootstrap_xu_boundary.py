@@ -24,9 +24,22 @@ from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "BOUNDARY.json"
-MODULE_IMPORT_RE = re.compile(
-    r"^\s*#([A-Za-z_][A-Za-z0-9_./-]*)\s*(?:$|//)", re.MULTILINE
+
+# Match one header item at a time. Like the parser, stop at the first
+# declaration so quoted text in function bodies cannot create dependencies.
+_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_PATH = r"[A-Za-z0-9_][A-Za-z0-9_./~-]*"
+_TAG = rf"!?[ \t]*{_IDENT}(?:[ \t]*\([ \t]*{_IDENT}[ \t]*\))?"
+MODULE_HEADER_RE = re.compile(
+    r"\s*(?:"
+    rf'@[ \t]*(?:"{_PATH}"|{_IDENT}(?:[ \t]*/[ \t]*{_IDENT})*)'
+    rf"|\$[ \t]*{_TAG}(?:[ \t]+{_TAG})*"
+    rf'|(?:{_IDENT}[ \t]*)?#(?P<module>{_PATH}|[ \t]*"{_PATH}")'
+    rf"(?:[ \t]+as[ \t]+{_IDENT})?"
+    r")"
 )
+
+
 class BoundaryCheck:
     def __init__(
         self, root: Path, manifest_path: Path, *, strict_freeze: bool = False, ci: bool = False
@@ -1229,39 +1242,14 @@ class BoundaryCheck:
         except (OSError, UnicodeDecodeError) as exc:
             self.error(f"source manifest: cannot read {path}: {exc}")
             return []
-        # Comments are removed before matching so documentation examples such
-        # as ``// #foo`` cannot accidentally enlarge the closure.  Strings are
-        # retained by the common stripper; import directives are line-start
-        # syntax and therefore cannot occur inside a string literal.
         source = self.strip_source_comments(text)
-        # A multiline/backtick string can contain a line beginning with '#'.
-        # Mask string bodies before applying the line-oriented import grammar;
-        # quoted data is not a dependency edge.
-        masked: list[str] = []
-        state = "normal"
-        i = 0
-        while i < len(source):
-            ch = source[i]
-            if state == "normal":
-                if ch in ('"', "`"):
-                    state = ch
-                    masked.append(" ")
-                else:
-                    masked.append(ch)
-                i += 1
-                continue
-            if ch == "\\" and state == '"' and i + 1 < len(source):
-                masked.extend((" ", "\n" if source[i + 1] == "\n" else " "))
-                i += 2
-                continue
-            if ch == state:
-                state = "normal"
-                masked.append(" ")
-            else:
-                masked.append("\n" if ch == "\n" else " ")
-            i += 1
-        source = "".join(masked)
-        return sorted({match.group(1) for match in MODULE_IMPORT_RE.finditer(source)})
+        modules: set[str] = set()
+        offset = 0
+        while match := MODULE_HEADER_RE.match(source, offset):
+            if match["module"] is not None:
+                modules.add(match["module"].strip().strip('"'))
+            offset = match.end()
+        return sorted(modules)
 
     def resolve_stdlib_module(self, module: str, root: Path) -> list[Path]:
         """Resolve a Xu module using the same directory/file convention as the driver."""
