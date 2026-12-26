@@ -6,6 +6,7 @@ core #runtime/core
 #xu/ast
 #xu/target
 #xu/mc
+#xu/ds
 #xu/obj
 #xu/codegen
 #xu/mir
@@ -191,7 +192,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         << 1
     }
     if emit_object && dwarf && !baremetal_obj {
-        eprintln("xu build: DWARF is only available with --emit-obj on freestanding targets")
+        eprintln("xu build: DWARF with --emit-obj requires x64-none, arm64-none or riscv64-none")
         << 1
     }
     eopts := load_env_options()
@@ -279,6 +280,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     }
 
     $cb := mc.code_buffer_new()
+    $thumb_ro_off := 0
+    $thumb_data_off := 0
     $syms := mc.symbol_table_new()
     $relocs := []mc.Reloc{}
 
@@ -431,6 +434,18 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     if lower_errors > 0 {
         println("error: " + str(lower_errors) + " construct(s) cannot be lowered yet")
         <<< 1
+    }
+    // Save explicit static exports before releasing the FFI declarations.
+    $thumb_globals := ds.empty_strmap()
+    $thumb_weak := ds.empty_strmap()
+    if embedded_obj && emit_object && tgt_arch == target.ARCH_THUMB {
+        for i in 0:p.ffi_nodes.len {
+            fi := p.ffi_nodes[i]
+            attr := &p.nodes[fi]
+            if (attr.ival & ast.FFI_BSS) != 0 && (attr.ival & ast.FFI_EXPORT) != 0 {
+                thumb_globals.put(attr.sval + "", i)
+            }
+        }
     }
     p.release_after_check()
     tp.release_after_lower()
@@ -1050,6 +1065,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             codegen.emit_rv32_runtime_stubs($&cb, $&syms, $&relocs, "_xu_main")
         }
     } else if tgt_arch == target.ARCH_THUMB {
+        $thumb_literals := []codegen.PendingStr{}
         if !emit_object && tgt_os != target.OS_XUOS {
             codegen.emit_thumb_vectors($&cb, $&relocs)
         }
@@ -1057,17 +1073,34 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             opt_i := emit_order[idx]
             fn_rows.push(line_rows.len)
             fn_start_off := cb.len()
-            codegen.isel_fn_thumb_base(&mir_unit.fns[opt_i], $&cb, $&syms, $&relocs, $&line_rows)
+            if !emit_object && tgt_os == target.OS_NONE {
+                codegen.isel_fn_thumb_base_deferred(&mir_unit.fns[opt_i], $&cb, $&syms, $&relocs, $&line_rows, $&thumb_literals)
+            } else {
+                codegen.isel_fn_thumb_base(&mir_unit.fns[opt_i], $&cb, $&syms, $&relocs, $&line_rows)
+                // A weak definition can be replaced even for calls and
+                // addresses in the same object. Leave those for the linker.
+                if emit_object && mir_unit.fns[opt_i].is_weak && mir_unit.fns[opt_i].is_exported {
+                    thumb_weak.put(mir_unit.fns[opt_i].label + "", opt_i)
+                }
+            }
             if need_size_info && opt_i < fn_byte_sizes.len {
                 fn_byte_sizes[opt_i] = cb.len() - fn_start_off
             }
         }
         if emit_object {
-            codegen.emit_thumb_object_runtime($&cb, $&syms)
+            if !append_thumb_object_runtime($&cb, $&syms, &thumb_globals) { << 1 }
         } else if tgt_os == target.OS_XUOS {
             codegen.emit_thumb_xuos_stubs($&cb, $&syms, $&relocs, "_xu_main")
         } else {
             codegen.emit_thumb_runtime_stubs($&cb, $&syms, $&relocs, "_xu_main")
+            // Retain the vector table at address zero. Literal pool relocations
+            // use image offsets, independent of the ELF headers before the image.
+            if thumb_literals.len > 0 {
+                cb.align_to(8, 0)
+            }
+            thumb_ro_off = cb.len()
+            codegen.patch_pending_strs_thumb($&cb, &thumb_literals)
+            thumb_data_off = cb.len()
         }
     } else if tgt_arch == target.ARCH_XTENSA {
         if !emit_object {
@@ -1397,32 +1430,25 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             bss_code_vaddr = obj.ELF32_RISCV_VIRT_CODE_BASE
         }
         data_vaddr_base = bss_code_vaddr
+        // Keep relocation lookups indexed by the original section, even
+        // when Thumb groups read-only globals with the literal pool.
+        sec_bases.resize_zero(edata.secs.len)
+        if tgt_arch == target.ARCH_THUMB {
+            if thumb_ro_off == cb.len() {
+                cb.align_to(8, 0)
+                thumb_ro_off = cb.len()
+            }
+            for si in 0:edata.secs.len {
+                if !edata.secs[si].writable {
+                    sec_bases[si] = emit_bare_section($&cb, $&syms, &edata, si, bss_code_vaddr)
+                }
+            }
+            cb.align_to(8, 0)
+            thumb_data_off = cb.len()
+        }
         for si in 0:edata.secs.len {
-            al_mask := edata.secs[si].max_align - 1
-            if al_mask > 0 {
-                while ((bss_code_vaddr + cb.len()) & al_mask) != 0 {
-                    cb.emit_u8(0)
-                }
-            }
-            sec_base := cb.len()
-            sec_bases.push(sec_base)
-            for di in 0:edata.syms.len {
-                if edata.syms[di].sec_idx == si {
-                    syms.define_label(edata.syms[di].name + "", sec_base + edata.syms[di].off)
-                }
-            }
-            if edata.secs[si].is_nobits {
-                for zi in 0:edata.secs[si].total_size {
-                    cb.emit_u8(0)
-                }
-            } else {
-                cb.emit_int_bytes(&edata.secs[si].bytes)
-                $rem := edata.secs[si].total_size - edata.secs[si].bytes.len
-                while rem > 0 {
-                    cb.emit_u8(0)
-                    rem -= 1
-                }
-            }
+            if tgt_arch == target.ARCH_THUMB && !edata.secs[si].writable { -> }
+            sec_bases[si] = emit_bare_section($&cb, $&syms, &edata, si, bss_code_vaddr)
         }
     }
     if tgt_os == target.OS_NONE && !emit_object && tgt_arch == target.ARCH_RISCV32 {
@@ -1449,7 +1475,9 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     $ri := 0
     while ri < relocs.len {
         rk := relocs[ri].kind
-        if embedded_obj && emit_object && (rk == mc.RELOC_ABS32 || rk == mc.RELOC_RISCV_HI20 || rk == mc.RELOC_RISCV_LO12_I) {
+        if embedded_obj && emit_object && (rk == mc.RELOC_ABS32 || rk == mc.RELOC_RISCV_HI20 || rk == mc.RELOC_RISCV_LO12_I ||
+           (thumb_weak.n > 0 && (rk == mc.RELOC_THUMB_CALL || rk == mc.RELOC_THUMB_JUMP || rk == mc.RELOC_THUMB_PCREL) &&
+            thumb_weak.lookup(&relocs[ri].symbol_name) >= 0)) {
             object_imports.push(~relocs[ri])
             ri += 1
             ->
@@ -1457,7 +1485,9 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         target_off := syms.lookup_offset(relocs[ri].symbol_name)
         if target_off >= 0 {
             apply_code_reloc($&cb, &relocs[ri], target_off)
-        } else if embedded_obj && emit_object && (rk == mc.RELOC_RISCV_CALL || rk == mc.RELOC_THUMB_CALL) && relocs[ri].symbol_name.len > 0 {
+        } else if embedded_obj && emit_object &&
+                  (rk == mc.RELOC_RISCV_CALL || rk == mc.RELOC_THUMB_CALL || rk == mc.RELOC_THUMB_JUMP || rk == mc.RELOC_THUMB_PCREL) &&
+                  relocs[ri].symbol_name.len > 0 {
             object_imports.push(~relocs[ri])
         } else if baremetal_obj && emit_object && relocs[ri].symbol_name.len > 0 {
             object_imports.push(~relocs[ri])
@@ -1506,7 +1536,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         }
     }
     if embedded_obj && emit_object {
-        emb_rc := emit_embedded_elf32_obj(&cb, &syms, &edata, &mir_unit, &object_imports, tgt_arch, tgt_spec.chip, actual_out)
+        emb_rc := emit_embedded_elf32_obj(&cb, &syms, &edata, &mir_unit, &object_imports, &thumb_globals, tgt_arch, tgt_spec.chip, actual_out)
         if emb_rc == 0 && need_size_info {
             $emb_sz := cb.len()
             info := os.stat(actual_out + "") >>> (err) {
@@ -1819,7 +1849,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             bin_buf = obj.elf32_write_riscv32_executable(&cb.bytes, entry_off)
         } else if tgt_arch == target.ARCH_THUMB {
             // MPS2 AN386: the image (vector table first) runs from address 0
-            bin_buf = obj.elf32_write_executable(&cb.bytes, obj.ELF_MACHINE_ARM32, entry_off, 0, obj.EF_ARM_EABI_VER5)
+            bin_buf = obj.elf32_write_thumb_image(&cb.bytes, entry_off, thumb_ro_off, thumb_data_off)
         } else {
             $esyms := obj.elf_syms_empty()
             if !eff_strip || dwarf || is_debug {

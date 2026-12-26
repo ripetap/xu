@@ -18,12 +18,14 @@ pub const EF_RISCV_FLOAT_ABI_SINGLE = 2 // EF_RISCV_FLOAT_ABI_SINGLE (ilp32f, ES
 pub const EF_ARM_EABI_VER5 = 83886080    // 0x05000000
 
 pub const R_XTENSA_32 = 1
+pub const R_ARM_ABS32 = 2
 pub const R_ARM_THM_CALL = 10
+pub const R_ARM_THM_JUMP24 = 30
 pub const R_RISCV_CALL_PLT = 19
 pub const R_RISCV_HI20 = 26
 pub const R_RISCV_LO12_I = 27
-pub const R_ARM_THM_MOVW_PREL_NC = 45
-pub const R_ARM_THM_MOVT_PREL = 46
+pub const R_ARM_THM_MOVW_PREL_NC = 49
+pub const R_ARM_THM_MOVT_PREL = 50
 
 // Memory base addresses for embedded architectures
 pub const ELF32_ESP32_CODE_BASE = 1074593824       // 0x400D0020 (IROM flash execution)
@@ -47,10 +49,8 @@ fn elf32_put_u16_le(cb $&mc.CodeBuffer, v int) {
 }
 
 fn elf32_put_u32_le(cb $&mc.CodeBuffer, v int) {
-    cb.emit_u8(v & 255)
-    cb.emit_u8((v / 256) & 255)
-    cb.emit_u8((v / 65536) & 255)
-    cb.emit_u8((v / 16777216) & 255)
+    // RELA addends can be negative. Emit the low word, not signed quotients.
+    cb.emit_u32_le(v)
 }
 
 fn elf32_shdr(cb $&mc.CodeBuffer, name int, typ int, flags int, addr int, off int, size int, link int, info int, align int, entsize int) {
@@ -67,6 +67,31 @@ fn elf32_shdr(cb $&mc.CodeBuffer, name int, typ int, flags int, addr int, off in
 }
 
 pub fn elf32_write_executable(text_bytes &[]u8, machine int, entry_offset int, code_base int, flags int) mc.CodeBuffer {
+    << elf32_image(text_bytes, machine, entry_offset, code_base, flags, text_bytes.len, text_bytes.len, 7)
+}
+
+pub fn elf32_write_thumb_image(image &[]u8, entry_offset int, ro_off int, data_off int) mc.CodeBuffer {
+    if ro_off <= 0 || data_off < ro_off || data_off > image.len ||
+       (ro_off < data_off && (ro_off & 7) != 0) || (data_off < image.len && (data_off & 7) != 0) {
+        eprintln("invalid Thumb image section boundaries")
+        <<< 1
+    }
+    << elf32_image(image, ELF_MACHINE_ARM32, entry_offset, 0, EF_ARM_EABI_VER5, ro_off, data_off, 5)
+}
+
+fn elf32_load(cb $&mc.CodeBuffer, file_off int, addr int, size int, permissions int) {
+    elf32_put_u32_le(cb, 1) // PT_LOAD
+    elf32_put_u32_le(cb, file_off)
+    elf32_put_u32_le(cb, addr)
+    elf32_put_u32_le(cb, addr)
+    elf32_put_u32_le(cb, size)
+    elf32_put_u32_le(cb, size)
+    elf32_put_u32_le(cb, permissions)
+    elf32_put_u32_le(cb, 16)
+}
+
+fn elf32_image(text_bytes &[]u8, machine int, entry_offset int, code_base int, flags int,
+               code_size int, data_off int, code_flags int) mc.CodeBuffer {
     $cb := mc.code_buffer_new()
 
     // 1. ELF Identification (16 bytes)
@@ -82,9 +107,19 @@ pub fn elf32_write_executable(text_bytes &[]u8, machine int, entry_offset int, c
         elf32_put_u8($&cb, 0) // ABI version + padding
     }
 
-    // Layout: Elf32_Ehdr (52) + 2 Elf32_Phdr (64) = 116 -> aligned to 16 = 128.
-    aligned_code_off := 128
-    code_size := text_bytes.len
+    // The loadable image is contiguous even when its permissions change.
+    // Each non-empty region needs a program header and a section header.
+    ro_size := data_off - code_size
+    data_size := text_bytes.len - data_off
+    $names := []string{}
+    names.push("")
+    names.push(".text")
+    if ro_size > 0 { names.push(".rodata") }
+    if data_size > 0 { names.push(".data") }
+    phnum := names.len // loadable regions plus PT_GNU_STACK
+    names.push(".note.gnu.build-id")
+    names.push(".shstrtab")
+    aligned_code_off := (52 + 32 * phnum + 15) & -16
 
     // 2. ELF32 File Header (36 bytes remainder -> total 52 bytes)
     elf32_put_u16_le($&cb, 2)            // e_type = ET_EXEC (executable)
@@ -100,20 +135,19 @@ pub fn elf32_write_executable(text_bytes &[]u8, machine int, entry_offset int, c
     elf32_put_u32_le($&cb, flags)        // e_flags (e.g. EF_XTENSA / EF_ARM_EABI)
     elf32_put_u16_le($&cb, 52)           // e_ehsize = 52 bytes
     elf32_put_u16_le($&cb, 32)           // e_phentsize = 32 bytes (Elf32_Phdr size)
-    elf32_put_u16_le($&cb, 2)            // e_phnum = 2 (PT_LOAD + PT_GNU_STACK)
+    elf32_put_u16_le($&cb, phnum)        // e_phnum
     elf32_put_u16_le($&cb, 40)           // e_shentsize = 40 bytes
-    elf32_put_u16_le($&cb, 4)            // e_shnum = 4 (NULL, .text, .note.gnu.build-id, .shstrtab)
-    elf32_put_u16_le($&cb, 3)            // e_shstrndx = 3 (.shstrtab)
+    elf32_put_u16_le($&cb, names.len)    // e_shnum
+    elf32_put_u16_le($&cb, names.len - 1) // e_shstrndx
 
-    // 3. Program Headers: PT_LOAD + non-executable PT_GNU_STACK
-    elf32_put_u32_le($&cb, 1)            // p_type = PT_LOAD
-    elf32_put_u32_le($&cb, aligned_code_off) // p_offset
-    elf32_put_u32_le($&cb, code_base)    // p_vaddr
-    elf32_put_u32_le($&cb, code_base)    // p_paddr
-    elf32_put_u32_le($&cb, code_size)    // p_filesz
-    elf32_put_u32_le($&cb, code_size)    // p_memsz
-    elf32_put_u32_le($&cb, 7)            // p_flags = PF_R | PF_W | PF_X
-    elf32_put_u32_le($&cb, 16)           // p_align
+    // 3. Program headers. File and virtual offsets stay congruent mod 16.
+    elf32_load($&cb, aligned_code_off, code_base, code_size, code_flags)
+    if ro_size > 0 {
+        elf32_load($&cb, aligned_code_off + code_size, code_base + code_size, ro_size, 4) // R
+    }
+    if data_size > 0 {
+        elf32_load($&cb, aligned_code_off + data_off, code_base + data_off, data_size, 6) // RW
+    }
 
     elf32_put_u32_le($&cb, PT_GNU_STACK) // p_type = PT_GNU_STACK
     elf32_put_u32_le($&cb, 0)            // p_offset
@@ -139,12 +173,11 @@ pub fn elf32_write_executable(text_bytes &[]u8, machine int, entry_offset int, c
     elf_emit_build_id($&cb, text_bytes)
 
     // 6. Section header string table and Section Header Table
-    sec_names := ["", ".text", ".note.gnu.build-id", ".shstrtab"]
     $name_off := []int{}
     shstr_off := cb.len()
-    for i in 0:sec_names.len {
+    for i in 0:names.len {
         name_off.push(cb.len() - shstr_off)
-        elf_cstr($&cb, &sec_names[i])
+        elf_cstr($&cb, &names[i])
     }
     shstr_size := cb.len() - shstr_off
     while cb.len() % 4 != 0 {
@@ -155,8 +188,17 @@ pub fn elf32_write_executable(text_bytes &[]u8, machine int, entry_offset int, c
 
     elf32_shdr($&cb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)                                     // [0] SHT_NULL
     elf32_shdr($&cb, name_off[1], 1, 6, code_base, aligned_code_off, code_size, 0, 0, 4, 0) // [1] .text
-    elf32_shdr($&cb, name_off[2], 7, 0, 0, note_off, ELF_BUILD_ID_SIZE, 0, 0, 4, 0)    // [2] .note.gnu.build-id
-    elf32_shdr($&cb, name_off[3], 3, 0, 0, shstr_off, shstr_size, 0, 0, 1, 0)          // [3] .shstrtab
+    $idx := 2
+    if ro_size > 0 {
+        elf32_shdr($&cb, name_off[idx], 1, 2, code_base + code_size, aligned_code_off + code_size, ro_size, 0, 0, 8, 0)
+        idx += 1
+    }
+    if data_size > 0 {
+        elf32_shdr($&cb, name_off[idx], 1, 3, code_base + data_off, aligned_code_off + data_off, data_size, 0, 0, 8, 0)
+        idx += 1
+    }
+    elf32_shdr($&cb, name_off[idx], 7, 0, 0, note_off, ELF_BUILD_ID_SIZE, 0, 0, 4, 0)
+    elf32_shdr($&cb, name_off[idx + 1], 3, 0, 0, shstr_off, shstr_size, 0, 0, 1, 0)
 
     << cb
 }
@@ -262,22 +304,35 @@ fn elf32_add_str(st $&mc.CodeBuffer, s &string) int {
     << off
 }
 
-fn elf32_data_lookup(data_syms &ElfSyms, nm &string) int {
-    for i in 0:data_syms.names.len {
-        if data_syms.names[i] == nm + "" {
-            << data_syms.offs[i]
-        }
-    }
-    << -1
-}
-
 // Standard ELF32 ET_REL (.o) writer for embedded toolchains (ESP-IDF Xtensa, ESP32-C3/P4, Thumb).
 pub fn elf32_write_relocatable(text_bytes &[]u8, data_bytes &[]int, machine int, flags int, syms &mc.SymbolTable, data_syms &ElfSyms, export_code &[]string, export_data &[]string, relocs &[]mc.Reloc) mc.CodeBuffer {
     empty_bss := elf_syms_empty()
     << elf32_write_relocatable_bss(text_bytes, data_bytes, 0, machine, flags, syms, data_syms, &empty_bss, export_code, export_data, relocs)
 }
 
+pub struct Elf32ObjectLayout {
+    pub text_align int
+    pub data_align int
+    pub bss_align int
+    pub code_weak []bool
+    pub data_sizes []int
+}
+
+pub fn elf32_object_layout() Elf32ObjectLayout {
+    << Elf32ObjectLayout{text_align: 4, data_align: 16, bss_align: 16, code_weak: []bool{}, data_sizes: []int{}}
+}
+
 pub fn elf32_write_relocatable_bss(text_bytes &[]u8, data_bytes &[]int, bss_size int, machine int, flags int, syms &mc.SymbolTable, data_syms &ElfSyms, bss_syms &ElfSyms, export_code &[]string, export_data &[]string, relocs &[]mc.Reloc) mc.CodeBuffer {
+    layout := elf32_object_layout()
+    << elf32_write_relocatable_layout(text_bytes, data_bytes, bss_size, machine, flags, syms, data_syms,
+                                       bss_syms, export_code, &layout, export_data, relocs)
+}
+
+pub fn elf32_write_relocatable_layout(
+    text_bytes &[]u8, data_bytes &[]int, bss_size int, machine int, flags int, syms &mc.SymbolTable,
+    data_syms &ElfSyms, bss_syms &ElfSyms, export_code &[]string, layout &Elf32ObjectLayout,
+    export_data &[]string, relocs &[]mc.Reloc
+) mc.CodeBuffer {
     $strtab := mc.code_buffer_new()
     elf32_put_u8($&strtab, 0)
 
@@ -288,33 +343,65 @@ pub fn elf32_write_relocatable_bss(text_bytes &[]u8, data_bytes &[]int, bss_size
     elf32_put_sym($&symtab, 0, 0, 0, 3, 3) // [3] .bss section symbol
     first_global := 4
     $nsym := 4
+    // Keep a single index for data, BSS and linker-resolved symbols. Reverse
+    // insertion preserves the first definition when names overlap.
+    bss_start := data_syms.names.len
+    symbol_start := bss_start + bss_syms.names.len
+    $locations := mc.symbol_table_new()
+    for i in 0:bss_syms.names.len {
+        bi := bss_syms.names.len - i - 1
+        locations.define_label(bss_syms.names[bi] + "", bss_start + bi)
+    }
+    for i in 0:data_syms.names.len {
+        di := data_syms.names.len - i - 1
+        locations.define_label(data_syms.names[di] + "", di)
+    }
 
     for i in 0:export_code.len {
         off := syms.lookup_offset(export_code[i])
         if off >= 0 {
             nm_off := elf32_add_str($&strtab, &export_code[i])
-            elf32_put_sym($&symtab, nm_off, off, 0, 0x12, 1) // STB_GLOBAL | STT_FUNC
+            $value := off
+            if machine == ELF_MACHINE_ARM32 { value = value | 1 } // AAELF32 Thumb STT_FUNC
+            $info := 0x12 // STB_GLOBAL | STT_FUNC
+            if i < layout.code_weak.len && layout.code_weak[i] {
+                info = 0x22
+                locations.define_label(export_code[i] + "", symbol_start + nsym)
+            }
+            elf32_put_sym($&symtab, nm_off, value, 0, info, 1)
             nsym += 1
         }
     }
+    first_object := nsym
     for i in 0:export_data.len {
-        off := elf32_data_lookup(data_syms, &export_data[i])
-        if off >= 0 {
-            nm_off := elf32_add_str($&strtab, &export_data[i])
-            elf32_put_sym($&symtab, nm_off, off, 4, 0x11, 2) // STB_GLOBAL | STT_OBJECT (.data)
-            nsym += 1
+        idx := locations.lookup_offset(export_data[i])
+        if idx < 0 || idx >= symbol_start { -> }
+        $sec := 2
+        $weak := false
+        $off := 0
+        if idx < bss_start {
+            off = data_syms.offs[idx]
+            if idx < data_syms.weak.len { weak = data_syms.weak[idx] }
         } else {
-            boff := elf32_data_lookup(bss_syms, &export_data[i])
-            if boff >= 0 {
-                nm_off := elf32_add_str($&strtab, &export_data[i])
-                elf32_put_sym($&symtab, nm_off, boff, 4, 0x11, 3) // STB_GLOBAL | STT_OBJECT (.bss)
-                nsym += 1
+            sec = 3
+            bi := idx - bss_start
+            off = bss_syms.offs[bi]
+            if bi < bss_syms.weak.len { weak = bss_syms.weak[bi] }
+        }
+        nm_off := elf32_add_str($&strtab, &export_data[i])
+        $size := 4
+        $info := 0x11 // STB_GLOBAL | STT_OBJECT
+        if i < layout.data_sizes.len {
+            size = layout.data_sizes[i]
+            if weak {
+                info = 0x21
+                locations.define_label(export_data[i] + "", symbol_start + nsym)
             }
         }
+        elf32_put_sym($&symtab, nm_off, off, size, info, sec)
+        nsym += 1
     }
 
-    $und_names := []string{}
-    $und_idx := []int{}
     $rela := mc.code_buffer_new()
     for ri in 0:relocs.len {
         r := &relocs[ri]
@@ -323,52 +410,61 @@ pub fn elf32_write_relocatable_bss(text_bytes &[]u8, data_bytes &[]int, bss_size
         else if r.kind == mc.RELOC_RISCV_LO12_I { rtype = R_RISCV_LO12_I }
         else if r.kind == mc.RELOC_RISCV_CALL { rtype = R_RISCV_CALL_PLT }
         else if r.kind == mc.RELOC_THUMB_CALL { rtype = R_ARM_THM_CALL }
+        else if r.kind == mc.RELOC_THUMB_JUMP { rtype = R_ARM_THM_JUMP24 }
+        else if r.kind == mc.RELOC_ABS32 && machine == ELF_MACHINE_ARM32 { rtype = R_ARM_ABS32 }
 
         $sym := 0
         $addend := r.addend
+        idx := locations.lookup_offset(r.symbol_name)
         if r.symbol_name == ".text" {
             sym = 1
         } else if r.symbol_name == ".data" {
             sym = 2
         } else if r.symbol_name == ".bss" {
             sym = 3
+        } else if idx >= symbol_start {
+            sym = idx - symbol_start
+        } else if idx >= bss_start {
+            sym = 3
+            addend += bss_syms.offs[idx - bss_start]
+        } else if idx >= 0 {
+            sym = 2
+            addend += data_syms.offs[idx]
         } else {
-            doff := elf32_data_lookup(data_syms, &r.symbol_name)
-            if doff >= 0 {
-                sym = 2
-                addend = doff + r.addend
+            coff := syms.lookup_offset(r.symbol_name)
+            if coff >= 0 {
+                sym = 1
+                addend += coff
             } else {
-                boff := elf32_data_lookup(bss_syms, &r.symbol_name)
-                if boff >= 0 {
-                    sym = 3
-                    addend = boff + r.addend
-                } else {
-                    coff := syms.lookup_offset(r.symbol_name)
-                    if coff >= 0 {
-                        sym = 1
-                        addend = coff + r.addend
-                    } else {
-                        for ui in 0:und_names.len {
-                            if und_names[ui] == r.symbol_name {
-                                sym = und_idx[ui]
-                                <-
-                            }
-                        }
-                        if sym == 0 {
-                            nm_off := elf32_add_str($&strtab, &r.symbol_name)
-                            elf32_put_sym($&symtab, nm_off, 0, 0, 0x10, 0) // STB_GLOBAL | SHN_UNDEF
-                            und_names.push(r.symbol_name + "")
-                            und_idx.push(nsym)
-                            sym = nsym
-                            nsym += 1
-                        }
-                    }
-                }
+                nm_off := elf32_add_str($&strtab, &r.symbol_name)
+                elf32_put_sym($&symtab, nm_off, 0, 0, 0x10, 0) // STB_GLOBAL | SHN_UNDEF
+                locations.define_label(r.symbol_name + "", symbol_start + nsym)
+                sym = nsym
+                nsym += 1
             }
         }
-        elf32_put_u32_le($&rela, r.offset)
-        elf32_put_u32_le($&rela, (sym << 8) | rtype)
-        elf32_put_u32_le($&rela, addend)
+        if r.kind == mc.RELOC_THUMB_CALL || r.kind == mc.RELOC_THUMB_JUMP {
+            // Both B.W and BL read PC as the address of the instruction + 4.
+            addend -= 4
+        }
+        if r.kind == mc.RELOC_THUMB_PCREL {
+            // The Thumb bit for a function address comes from the linked
+            // STT_FUNC symbol. Local image fixups use an untagged code offset
+            // and carry that bit in the addend instead.
+            if sym >= first_global && sym < first_object && r.addend == 1 { addend = 0 }
+            // MOVW and MOVT are four bytes apart. Each relocation subtracts
+            // its own place, but the ADD reads PC at the first place + 12.
+            elf32_put_u32_le($&rela, r.offset)
+            elf32_put_u32_le($&rela, (sym << 8) | R_ARM_THM_MOVW_PREL_NC)
+            elf32_put_u32_le($&rela, addend - 12)
+            elf32_put_u32_le($&rela, r.offset + 4)
+            elf32_put_u32_le($&rela, (sym << 8) | R_ARM_THM_MOVT_PREL)
+            elf32_put_u32_le($&rela, addend - 8)
+        } else {
+            elf32_put_u32_le($&rela, r.offset)
+            elf32_put_u32_le($&rela, (sym << 8) | rtype)
+            elf32_put_u32_le($&rela, addend)
+        }
     }
 
     $cb := mc.code_buffer_new()
@@ -396,11 +492,11 @@ pub fn elf32_write_relocatable_bss(text_bytes &[]u8, data_bytes &[]int, bss_size
     elf32_put_u16_le($&cb, 9)       // e_shnum
     elf32_put_u16_le($&cb, 8)       // e_shstrndx = .shstrtab
 
-    while cb.len() % 4 != 0 { elf32_put_u8($&cb, 0) }
+    cb.align_to(layout.text_align, 0)
     text_off := cb.len()
     cb.emit_bytes(text_bytes)
 
-    while cb.len() % 16 != 0 { elf32_put_u8($&cb, 0) }
+    cb.align_to(layout.data_align, 0)
     data_off := cb.len()
     cb.emit_int_bytes(data_bytes)
     bss_off := cb.len()
@@ -429,9 +525,9 @@ pub fn elf32_write_relocatable_bss(text_bytes &[]u8, data_bytes &[]int, bss_size
     cb.patch_u32_le(shoff_at, shoff)
 
     elf32_shdr($&cb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)                                                  // [0] NULL
-    elf32_shdr($&cb, name_off[1], 1, 6, 0, text_off, text_bytes.len, 0, 0, 4, 0)                     // [1] .text
-    elf32_shdr($&cb, name_off[2], 1, 3, 0, data_off, data_bytes.len, 0, 0, 16, 0)                    // [2] .data
-    elf32_shdr($&cb, name_off[3], 8, 3, 0, bss_off, bss_size, 0, 0, 16, 0)                           // [3] .bss (SHT_NOBITS)
+    elf32_shdr($&cb, name_off[1], 1, 6, 0, text_off, text_bytes.len, 0, 0, layout.text_align, 0) // [1] .text
+    elf32_shdr($&cb, name_off[2], 1, 3, 0, data_off, data_bytes.len, 0, 0, layout.data_align, 0) // [2] .data
+    elf32_shdr($&cb, name_off[3], 8, 3, 0, bss_off, bss_size, 0, 0, layout.bss_align, 0)         // [3] .bss (SHT_NOBITS)
     elf32_shdr($&cb, name_off[4], 4, 64, 0, rela_off, rela.bytes.len, 5, 1, 4, 12)                   // [4] .rela.text
     elf32_shdr($&cb, name_off[5], 2, 0, 0, sym_off, symtab.bytes.len, 6, first_global, 4, 16)        // [5] .symtab
     elf32_shdr($&cb, name_off[6], 3, 0, 0, str_off, strtab.bytes.len, 0, 0, 1, 0)                    // [6] .strtab

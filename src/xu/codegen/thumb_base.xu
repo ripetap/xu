@@ -381,12 +381,13 @@ fn th_st_pair(cb $&mc.CodeBuffer, lo int, hi int, rn int, off int) {
 
 fn th_call(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, label string) {
     relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_THUMB_CALL, 0))
-    t32(cb, 0)
+    // External RELA fixups replace immediate bits and preserve the BL opcode.
+    t32(cb, mc.thumb_b_word(0, true))
 }
 
 fn th_jump(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, label string) {
     relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_THUMB_JUMP, 0))
-    t32(cb, 0)
+    t32(cb, mc.thumb_b_word(0, false))
 }
 
 // rd = address of label (+ addend) via movw/movt/add rd, pc.
