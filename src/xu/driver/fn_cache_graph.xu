@@ -1,0 +1,186 @@
+@xu/driver
+
+#xu/ds
+#xu/mir
+
+// Direct dependencies in instruction order, and the reachable components
+// in callee-first order. A negative component denotes an out-of-domain or
+// unvisited function. No traversal index is part of the on-disk cache key.
+struct FnCacheGraph {
+    edge_start []int
+    edge_to []int
+    component []int
+    group_start []int
+    members []int
+}
+
+fn fc_dependency_graph(unit &mir.Mir, labels &ds.StrMap, domain &[]bool, eligible &[]bool) FnCacheGraph {
+    nf := unit.fns.len
+    $g := FnCacheGraph{
+        edge_start: []int{}, edge_to: []int{}, component: []int{},
+        group_start: []int{}, members: []int{}
+    }
+    g.edge_start.reserve(nf + 1)
+    g.component.reserve(nf)
+    for fi in 0:nf {
+        g.component.push(-1)
+        g.edge_start.push(g.edge_to.len)
+        if !domain[fi] { -> }
+        f := &unit.fns[fi]
+        for ii in 0:f.instrs.len {
+            k := f.instrs[ii].kind
+            if k == mir.MI_CALL || k == mir.MI_LOAD_FN_ADDR {
+                dst := labels.lookup(mir.mfn_sval_ref(f, f.instrs[ii].sym))
+                if dst >= 0 { g.edge_to.push(dst) }
+            }
+        }
+    }
+    g.edge_start.push(g.edge_to.len)
+
+    // Iterative Tarjan traversal. Visit only closures of potential cache
+    // roots. An edge leaving the domain stays in the graph for invalidation.
+    $disc := []int{}
+    $low := []int{}
+    $next_edge := []int{}
+    $dfs := []int{}
+    $pending := []int{}
+    disc.resize_zero(nf)
+    low.resize_zero(nf)
+    next_edge.resize_zero(nf)
+    dfs.resize_zero(nf)
+    pending.resize_zero(nf)
+    $clock := 0
+    $top := 0
+    for root in 0:nf {
+        if !eligible[root] || !domain[root] || disc[root] != 0 { -> }
+        dfs[0] = root
+        $depth := 1
+        while depth > 0 {
+            u := dfs[depth - 1]
+            if disc[u] == 0 {
+                clock += 1
+                disc[u] = clock
+                low[u] = clock
+                next_edge[u] = g.edge_start[u]
+                pending[top] = u
+                top += 1
+            }
+            ei := next_edge[u]
+            if ei < g.edge_start[u + 1] {
+                next_edge[u] = ei + 1
+                v := g.edge_to[ei]
+                if !domain[v] { -> }
+                if disc[v] == 0 {
+                    dfs[depth] = v
+                    depth += 1
+                } else if g.component[v] < 0 && disc[v] < low[u] {
+                    low[u] = disc[v]
+                }
+                ->
+            }
+            depth -= 1
+            if depth > 0 {
+                parent := dfs[depth - 1]
+                if low[u] < low[parent] { low[parent] = low[u] }
+            }
+            if low[u] != disc[u] { -> }
+            id := g.group_start.len
+            g.group_start.push(g.members.len)
+            if pending[top - 1] == u {
+                top -= 1
+                g.component[u] = id
+                g.members.push(u)
+            } else {
+                // A recursive group must hash identically regardless of
+                // which caller first reached it or how files were ordered.
+                $cycle := []int{}
+                while top > 0 {
+                    top -= 1
+                    v := pending[top]
+                    g.component[v] = id
+                    cycle.push(v)
+                    if v == u { <- }
+                }
+                fc_sort_fns_by_label(unit, $&cycle)
+                for i in 0:cycle.len { g.members.push(cycle[i]) }
+            }
+        }
+    }
+    g.group_start.push(g.members.len)
+    << g
+}
+
+// A component's key depends on its members and the already computed keys
+// of its callees. All members of a recursive group invalidate together.
+fn fc_plan_dependencies(
+    g &FnCacheGraph, unit &mir.Mir, eligible &[]bool,
+    native_entries &[]bool, inl_skip_entries &[]bool,
+    self_hi &[]int, self_lo &[]int,
+    cacheable $&[]bool, in_closure $&[]bool,
+    hash_hi $&[]int, hash_lo $&[]int
+) {
+    groups := g.group_start.len - 1
+    $valid := []bool{}
+    $needed := []bool{}
+    $digest_hi := []int{}
+    $digest_lo := []int{}
+    for id in 0:groups {
+        $ok := true
+        $has_root := false
+        $h0 := 0x811c9dc5
+        $h1 := 0x9e3779b1
+        $h2 := 0x517cc1b7
+        $h3 := 0x243f6a88
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, g.group_start[id + 1] - g.group_start[id])
+        for mi in g.group_start[id]:g.group_start[id + 1] {
+            u := g.members[mi]
+            if eligible[u] { has_root = true }
+            native := u < native_entries.len && native_entries[u]
+            skip := u < inl_skip_entries.len && inl_skip_entries[u]
+            flags := fc_bool_int(native) | (fc_bool_int(skip) << 1) | (fc_bool_int(eligible[u]) << 2)
+            fc_mix_int($&h0, $&h1, $&h2, $&h3, self_hi[u])
+            fc_mix_int($&h0, $&h1, $&h2, $&h3, self_lo[u])
+            fc_mix_int($&h0, $&h1, $&h2, $&h3, flags)
+            fc_mix_int($&h0, $&h1, $&h2, $&h3, g.edge_start[u + 1] - g.edge_start[u])
+            for ei in g.edge_start[u]:g.edge_start[u + 1] {
+                v := g.edge_to[ei]
+                child := g.component[v]
+                if child < 0 || child > id || (child < id && !valid[child]) {
+                    ok = false
+                    <-
+                }
+                fc_mix_str($&h0, $&h1, $&h2, $&h3, &unit.fns[v].label)
+                fc_mix_int($&h0, $&h1, $&h2, $&h3, fc_bool_int(child != id))
+                if child != id {
+                    fc_mix_int($&h0, $&h1, $&h2, $&h3, digest_hi[child])
+                    fc_mix_int($&h0, $&h1, $&h2, $&h3, digest_lo[child])
+                }
+            }
+            if !ok { <- }
+        }
+        valid.push(ok)
+        needed.push(ok && has_root)
+        digest_hi.push((h0 << 32) | (h1 & 0xffffffff))
+        digest_lo.push((h2 << 32) | (h3 & 0xffffffff))
+    }
+
+    // Mark only closures of valid roots, now in caller-first order. Keys
+    // are looked up by package and function label as well as this digest.
+    $id := groups
+    while id > 0 {
+        id -= 1
+        if !needed[id] { -> }
+        for mi in g.group_start[id]:g.group_start[id + 1] {
+            u := g.members[mi]
+            in_closure[u] = true
+            if eligible[u] {
+                cacheable[u] = true
+                hash_hi[u] = digest_hi[id]
+                hash_lo[u] = digest_lo[id]
+            }
+            for ei in g.edge_start[u]:g.edge_start[u + 1] {
+                needed[g.component[g.edge_to[ei]]] = true
+            }
+        }
+    }
+}

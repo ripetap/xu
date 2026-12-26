@@ -1467,67 +1467,13 @@ fn fn_cache_plan_unit(
         }
     }
 
-    // Check transitive closure of each eligible function stays inside cache domain
-    // and compute transitive MIR hash over all reachable MIR callees.
-    $visit_ver := []int{}
-    for _ in 0:nf { visit_ver.push(0) }
-    $cur_ver := 0
+    graph := fc_dependency_graph(mir_unit, &lbl_idx, &in_domain, &eligible)
+    fc_plan_dependencies(&graph, mir_unit, &eligible, native_entries, inl_skip_entries,
+                         &self_hi, &self_lo, fn_cacheable, fn_in_cache_closure, fn_hash_hi, fn_hash_lo)
     for fi in 0:nf {
-        if !eligible[fi] { -> }
-        cur_ver += 1
-        $q := []int{}
-        q.push(fi)
-        visit_ver[fi] = cur_ver
-        $qh := 0
-        $closure_ok := true
-        while qh < q.len && closure_ok {
-            cur := q[qh]
-            qh += 1
-            mf := &mir_unit.fns[cur]
-            for ii in 0:mf.instrs.len {
-                ik := mf.instrs[ii].kind
-                if ik == mir.MI_CALL || ik == mir.MI_LOAD_FN_ADDR {
-                    ci := lbl_idx.lookup(mir.mfn_sval_ref(mf, mf.instrs[ii].sym))
-                    if ci >= 0 {
-                        if !in_domain[ci] {
-                            closure_ok = false
-                            <-
-                        }
-                        if visit_ver[ci] != cur_ver {
-                            visit_ver[ci] = cur_ver
-                            q.push(ci)
-                        }
-                    }
-                }
-            }
-        }
-        if !closure_ok { -> }
-        fn_cacheable[fi] = true
-        for qi_m in 0:q.len {
-            fn_in_cache_closure[q[qi_m]] = true
-        }
-        // Sort reachable functions by label (merge sort) for order-independent hashing.
-        fc_sort_fns_by_label(mir_unit, $&q)
-        $h0 := 0x811c9dc5
-        $h1 := 0x9e3779b1
-        $h2 := 0x517cc1b7
-        $h3 := 0x243f6a88
-        fc_mix_int($&h0, $&h1, $&h2, $&h3, self_hi[fi])
-        fc_mix_int($&h0, $&h1, $&h2, $&h3, self_lo[fi])
-        for qi in 0:q.len {
-            ri := q[qi]
-            fc_mix_str($&h0, $&h1, $&h2, $&h3, &mir_unit.fns[ri].label)
-            fc_mix_int($&h0, $&h1, $&h2, $&h3, self_hi[ri])
-            fc_mix_int($&h0, $&h1, $&h2, $&h3, self_lo[ri])
-            is_n := ri < native_entries.len && native_entries[ri]
-            is_is := ri < inl_skip_entries.len && inl_skip_entries[ri]
-            fc_mix_int($&h0, $&h1, $&h2, $&h3, fc_bool_int(is_n) | (fc_bool_int(is_is) << 1) | (fc_bool_int(eligible[ri]) << 2))
-        }
-        h_hi := (h0 << 32) | (h1 & 0xffffffff)
-        h_lo := (h2 << 32) | (h3 & 0xffffffff)
-        fn_hash_hi[fi] = h_hi
-        fn_hash_lo[fi] = h_lo
-
+        if !fn_cacheable[fi] { -> }
+        h_hi := fn_hash_hi[fi]
+        h_lo := fn_hash_lo[fi]
         $found := false
         cf := fn_cache_lookup(st, &fn_pkg[fi], &mir_unit.fns[fi].label, h_hi, h_lo, $&found)
         if found {
