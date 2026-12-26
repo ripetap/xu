@@ -860,7 +860,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
         if work[i].pkg_name.len > 0 {
             $pkg_imports := []string{}
             if work[i].is_user_pkg {
-                load_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, true, os_name, arch_name, cfgs, program, $&pkg_imports, parse_ns_out)
+                load_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports, parse_ns_out)
             } else {
                 load_stdlib_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports)
             }

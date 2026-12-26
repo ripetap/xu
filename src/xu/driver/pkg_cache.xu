@@ -22,6 +22,7 @@ struct ParParseJob {
 
 struct ParParseOut {
     idx int
+    source_sum int
     matched bool
     has_err bool
     err_file string
@@ -118,78 +119,56 @@ fn pc_clone_strs(xs &[]string) []string {
     << out
 }
 
+fn par_parse_one(job &ParParseJob) ParParseOut {
+    $out := ParParseOut{
+        idx: job.idx,
+        source_sum: 0,
+        matched: false,
+        has_err: false,
+        err_file: "",
+        err_line: 0,
+        err_col: 0,
+        err_msg: "",
+        prog: ast.new_program(),
+        file_name: "",
+        imports: []string{}
+    }
+    src := os.read(job.abs_path + "") >>> (err) {
+        out.has_err = true
+        out.err_file = job.orig_name + ""
+        out.err_line = 1
+        out.err_col = 1
+        out.err_msg = err.msg()
+        << out
+    }
+    out.source_sum = ac_buf_checksum64(&src, src.len)
+    if precheck_compile_tags_skip(&src, &job.os_name, &job.arch_name, &job.cfgs) {
+        << out
+    }
+    $perr := SoftParseErr{has_err: false, file: "", line: 0, col: 0, msg: ""}
+    $parsed := parse_source_text_soft(src, &job.orig_name, $&perr)
+    if perr.has_err {
+        out.has_err = true
+        out.err_file = ~perr.file
+        out.err_line = perr.line
+        out.err_col = perr.col
+        out.err_msg = ~perr.msg
+        << out
+    }
+    if parser.compile_tags_match_cfg(&parsed.compile_tags, job.os_name + "", job.arch_name + "", &job.cfgs) {
+        out.matched = true
+        out.prog = ~parsed.prog
+        out.file_name = job.orig_name + ""
+        out.imports = ~parsed.imports
+    }
+    << out
+}
+
 fn par_parse_worker(batch_in ParParseJobBatch, out_ch chan ParParseOutBatch) {
-    $batch := batch_in
     $res := []ParParseOut{}
-    for ji in 0:batch.items.len {
-        job := &batch.items[ji]
-        if precheck_file_tags_skip(&job.abs_path, &job.os_name, &job.arch_name, &job.cfgs) {
-            res.push(ParParseOut{
-                idx: job.idx,
-                matched: false,
-                has_err: false,
-                err_file: "",
-                err_line: 0,
-                err_col: 0,
-                err_msg: "",
-                prog: ast.new_program(),
-                file_name: "",
-                imports: []string{}
-            })
-            ->
-        }
-        inp := SourceInput{
-            path: job.abs_path + "",
-            name: job.orig_name + "",
-            pkg_name: "",
-            pkg_paths: []string{},
-            is_user_pkg: false
-        }
-        $perr := SoftParseErr{has_err: false, file: "", line: 0, col: 0, msg: ""}
-        $parsed := parse_source_soft(&inp, $&perr)
-        if perr.has_err {
-            res.push(ParParseOut{
-                idx: job.idx,
-                matched: false,
-                has_err: true,
-                err_file: ~perr.file,
-                err_line: perr.line,
-                err_col: perr.col,
-                err_msg: ~perr.msg,
-                prog: ast.new_program(),
-                file_name: "",
-                imports: []string{}
-            })
-            ->
-        }
-        matched := parser.compile_tags_match_cfg(&parsed.compile_tags, job.os_name + "", job.arch_name + "", &job.cfgs)
-        if !matched {
-            res.push(ParParseOut{
-                idx: job.idx,
-                matched: false,
-                has_err: false,
-                err_file: "",
-                err_line: 0,
-                err_col: 0,
-                err_msg: "",
-                prog: ast.new_program(),
-                file_name: "",
-                imports: []string{}
-            })
-            ->
-        }
-        res.push(ParParseOut{
-            idx: job.idx,
-            matched: true,
-            has_err: false,
-            err_file: "",
-            err_line: 0,
-            err_col: 0,
-            err_msg: "",
-            prog: ~parsed.prog,
-            file_name: ~inp.name,
-            imports: ~parsed.imports
-        })
+    res.reserve(batch_in.items.len)
+    for ji in 0:batch_in.items.len {
+        res.push(par_parse_one(&batch_in.items[ji]))
     }
     out_ch <- ParParseOutBatch{items: res}
 }
@@ -200,6 +179,7 @@ fn par_parse_pkg_files(
     arch_name &string,
     cfgs &[]string,
     out_prog $&ast.Program,
+    source_sums $&[]int,
     out_imports $&[]string,
     parse_ns_out $&int
 ) {
@@ -209,21 +189,14 @@ fn par_parse_pkg_files(
     $seen_imp := ds.new_strmap()
     if env_flag("XU_NO_PAR_PARSE") || n < PAR_PARSE_MIN_FILES {
         for pi in 0:n {
-            ap := abs_path(&pkg_paths[pi])
-            if precheck_file_tags_skip(&ap, os_name, arch_name, cfgs) {
+            src := ac_read_source(&pkg_paths[pi], source_sums)
+            if precheck_compile_tags_skip(&src, os_name, arch_name, cfgs) {
                 ->
             }
-            inp := SourceInput{
-                path: ap,
-                name: pkg_paths[pi] + "",
-                pkg_name: "",
-                pkg_paths: []string{},
-                is_user_pkg: false
-            }
-            parsed := parse_source(&inp)
+            parsed := parse_source_text(src, &pkg_paths[pi])
             if parser.compile_tags_match_cfg(&parsed.compile_tags, *os_name + "", *arch_name + "", cfgs) {
                 out_prog.merge_from(&parsed.prog)
-                out_prog.file_names.push(~inp.name)
+                out_prog.file_names.push(pkg_paths[pi] + "")
                 for j in 0:parsed.imports.len {
                     imp := parsed.imports[j] + ""
                     if seen_imp.lookup(&imp) < 0 {
@@ -291,6 +264,7 @@ fn par_parse_pkg_files(
             eprintln(pfx + str(o.err_line) + ":" + str(o.err_col) + ": error: " + o.err_msg)
             <<< 1
         }
+        source_sums.push(o.source_sum)
         if o.matched {
             out_prog.merge_from(&o.prog)
             out_prog.file_names.push(o.file_name + "")
@@ -312,7 +286,6 @@ fn load_pkg_cached(
     ast_cache &AstCacheState,
     pkg_name &string,
     pkg_paths &[]string,
-    is_user_pkg bool,
     os_name string,
     arch_name string,
     cfgs &[]string,
@@ -320,20 +293,23 @@ fn load_pkg_cached(
     out_imports $&[]string,
     parse_ns_out $&int
 ) {
-    if ast_cache_try_load_ex(ast_cache, !is_user_pkg, pkg_name, pkg_paths, program, out_imports) {
+    if ast_cache_try_load(ast_cache, false, pkg_name, pkg_paths, program, out_imports) {
         <<
     }
     $pkg_p := ast.new_program()
-    par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, out_imports, parse_ns_out)
-    if pkg_paths.len <= AST_CACHE_MAX_FILES && ast_cache_save(ast_cache, pkg_name, pkg_paths, &pkg_p, out_imports) {
+    $source_sums := []int{}
+    source_sums.reserve(pkg_paths.len)
+    par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&source_sums, out_imports, parse_ns_out)
+    if ast_cache_save(ast_cache, pkg_name, pkg_paths, &source_sums, &pkg_p, out_imports) {
         pkg_p.release_after_check()
         pkg_p = ast.new_program()
         $ign_imps := []string{}
-        if ast_cache_try_load_from_dir(&ast_cache.dir, false, pkg_name, pkg_paths, program, $&ign_imps) {
+        if ast_cache_try_load_from_dir(&ast_cache.dir, false, pkg_name, pkg_paths, &source_sums, program, $&ign_imps) {
             <<
         }
         $ign_ns := -1
-        par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&ign_imps, $&ign_ns)
+        source_sums = []int{}
+        par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&source_sums, $&ign_imps, $&ign_ns)
     }
     ac_append_pkg_parser(program, &pkg_p)
 }
