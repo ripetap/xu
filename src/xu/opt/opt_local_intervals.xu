@@ -664,15 +664,16 @@ fn narrow_apply_dom_guards(
     comp_lb &[]int,
     comp_ub &[]int,
     comp_len_ub &[]int,
-    base_ok bool,
+    lower_known bool,
+    upper_known bool,
     io_lb $&int,
     io_ub $&int
 ) bool {
     if use_blk <= 0 || use_blk >= st.dt.idom.len || use_blk >= st.pred_cnt.len {
-        << base_ok
+        << lower_known && upper_known
     }
-    $has_lo := base_ok
-    $has_hi := base_ok
+    $has_lo := lower_known
+    $has_hi := upper_known
     $lo := *io_lb
     $hi := *io_ub
 
@@ -691,7 +692,7 @@ fn narrow_apply_dom_guards(
             }
         }
     }
-    if !base_ok && v_loc >= 0 && v_loc < st.loc_iv_nn.len && st.loc_iv_nn[v_loc] {
+    if !has_lo && v_loc >= 0 && v_loc < st.loc_iv_nn.len && st.loc_iv_nn[v_loc] {
         has_lo = true
         lo = 0
     }
@@ -730,6 +731,8 @@ fn narrow_apply_dom_guards(
                                     e_hi = kv
                                 }
                             }
+                        } else if narrow_sub_const_upper(f, st, sv, $&e_hi) {
+                            e_has_hi = true
                         }
                     } else if f.blocks[pr].tkind == mir.TKIND_BRANCH && f.blocks[pr].tb != f.blocks[pr].tc &&
                               (f.blocks[pr].tb == cur || f.blocks[pr].tc == cur) {
@@ -1556,7 +1559,7 @@ fn narrow_val_def_interval(
                             $dlb := 0
                             $dub := 0
                             $dok := false
-                            if lim_op >= 0 {
+                            if lim_op >= 0 && lim_loc < 0 {
                                 dok = narrow_val_interval(f, st, dblk, lim_op, depth + 1, uf_par, comp_poisoned, comp_w, comp_lb, comp_ub, comp_len_ub, $&dlb, $&dub, $&loc_bot)
                             } else if lim_loc >= 0 && lim_loc < st.loc_iv_st.len {
                                 lst := st.loc_iv_st[lim_loc]
@@ -1564,9 +1567,18 @@ fn narrow_val_def_interval(
                                     dlb = st.loc_iv_lb[lim_loc]
                                     dub = st.loc_iv_ub[lim_loc]
                                     dok = true
-                                } else if lst == 0 && !st.strict_verify {
-                                    loc_bot = true
                                 }
+                                if lim_op >= 0 && (!dok || dlb < dub) {
+                                    // The body can run only if limit >= i >= init.
+                                    // Still require an independent upper bound.
+                                    if !dok { dlb = st.iv_lb[ki] }
+                                    if narrow_apply_dom_guards(f, st, st.def_blk[lim_op], lim_op,
+                                        uf_par, comp_poisoned, comp_lb, comp_ub, comp_len_ub,
+                                        true, dok, $&dlb, $&dub) {
+                                        dok = true
+                                    }
+                                }
+                                if !dok && lst == 0 && !st.strict_verify { loc_bot = true }
                             }
                             if dok && dub <= NARROW_BOUND_LIM {
                                 $iv_hi := dub - 1
@@ -1965,7 +1977,7 @@ fn narrow_val_interval(
             }
         }
     }
-    ok := narrow_apply_dom_guards(f, st, use_blk, v, uf_par, comp_poisoned, comp_lb, comp_ub, comp_len_ub, base_ok, $&lb, $&ub)
+    ok := narrow_apply_dom_guards(f, st, use_blk, v, uf_par, comp_poisoned, comp_lb, comp_ub, comp_len_ub, base_ok, base_ok, $&lb, $&ub)
     if ok {
         *out_lb = lb
         *out_ub = ub

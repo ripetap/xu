@@ -476,6 +476,25 @@ fn narrow_eval_sc_store(
     << true
 }
 
+// A nonnegative constant minus a nonnegative signed operand cannot
+// exceed the constant or underflow. Only the upper endpoint is known.
+fn narrow_sub_const_upper(f &mir.MFn, st &NarrowFnState, v int, out_hi $&int) bool {
+    if v < 0 || v >= st.ndef.len || st.ndef[v] != 1 || st.def_ii[v] < 0 { << false }
+    ii := st.def_ii[v]
+    ins := &f.instrs[ii]
+    if ins.kind != mir.MI_BIN || ins.b != mir.BIN_SUB || mir.mfn_sval_len(f, ins.sym) != 0 { << false }
+    cv := narrow_peel_copy(st, f, ins.c)
+    if cv > -2 { << false }
+    ci := 0 - cv - 2
+    if ci < 0 || ci >= f.consts.len { << false }
+    c := f.consts[ci]
+    if c < 0 || c > NARROW_BOUND_LIM { << false }
+    rhs := narrow_peel_copy(st, f, ins.d)
+    if !narrow_guarded_at_least(f, st, st.def_blk[v], rhs, 0) { << false }
+    *out_hi = c
+    << true
+}
+
 fn narrow_guarded_sub_nn(f &mir.MFn, st &NarrowFnState, bi int, v int) bool {
     if v < 0 || v >= st.ndef.len || st.ndef[v] != 1 { << false }
     vii := st.def_ii[v]
@@ -504,6 +523,10 @@ fn narrow_guarded_sub_nn(f &mir.MFn, st &NarrowFnState, bi int, v int) bool {
         }
     }
     if kv < 0 { << false }
+    << narrow_guarded_at_least(f, st, bi, xv, kv)
+}
+
+fn narrow_guarded_at_least(f &mir.MFn, st &NarrowFnState, bi int, xv int, kv int) bool {
     if xv <= -2 { << f.consts[0 - xv - 2] >= kv }
     if xv < 0 || xv >= st.ndef.len || st.ndef[xv] != 1 { << false }
     $x_loc := -1
@@ -600,23 +623,14 @@ fn narrow_guarded_sub_nn(f &mir.MFn, st &NarrowFnState, bi int, v int) bool {
     << false
 }
 
-fn narrow_is_trivial_nn(f &mir.MFn, st &NarrowFnState, v_in int) bool {
-    v := narrow_peel_copy(st, f, v_in)
-    if v <= -2 { << f.consts[0 - v - 2] >= 0 }
-    if v < 0 || v >= st.ndef.len || st.ndef[v] != 1 { << false }
-    if v < st.val_memo_st.len && st.val_memo_st[v] == 1 && st.val_memo_lb[v] >= 0 { << true }
-    dii := st.def_ii[v]
-    if dii < 0 { << false }
-    ins := &f.instrs[dii]
-    << ins.kind == mir.MI_LOAD_LOCAL && ins.c <= 0 && ins.b >= 0 && ins.b < st.loc_iv_nn.len && st.loc_iv_nn[ins.b]
-}
-
+// Both operands of an addition can be nonnegative while the signed
+// sum wraps. Use the interval proof for arithmetic and the dominating
+// comparison for subtraction of a nonnegative constant.
 fn narrow_is_nn(
     f &mir.MFn,
     st $&NarrowFnState,
     bi int,
     v_in int,
-    depth int,
     uf_par $&[]int,
     comp_poisoned &[]bool,
     comp_w &[]int,
@@ -629,7 +643,7 @@ fn narrow_is_nn(
     if v <= -2 {
         << f.consts[0 - v - 2] >= 0
     }
-    if depth > 4 || v < 0 || v >= st.ndef.len || st.ndef[v] != 1 { << false }
+    if v < 0 || v >= st.ndef.len || st.ndef[v] != 1 { << false }
     if v < st.val_memo_st.len && st.val_memo_st[v] == 1 && st.val_memo_lb[v] >= 0 {
         << true
     }
@@ -637,10 +651,6 @@ fn narrow_is_nn(
     if dii >= 0 {
         ins0 := &f.instrs[dii]
         if ins0.kind == mir.MI_LOAD_LOCAL && ins0.c <= 0 && ins0.b >= 0 && ins0.b < st.loc_iv_nn.len && st.loc_iv_nn[ins0.b] {
-            << true
-        }
-        if ins0.kind == mir.MI_BIN && ins0.b == mir.BIN_ADD &&
-           narrow_is_trivial_nn(f, st, ins0.c) && narrow_is_trivial_nn(f, st, ins0.d) {
             << true
         }
     }
@@ -653,13 +663,6 @@ fn narrow_is_nn(
     if nbot { *saw_bot = true }
     if dii < 0 { << false }
     ins := &f.instrs[dii]
-    if ins.kind == mir.MI_LOAD_LOCAL && ins.c <= 0 && ins.b >= 0 && ins.b < st.loc_iv_nn.len && st.loc_iv_nn[ins.b] {
-        << true
-    }
-    if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD {
-        << narrow_is_nn(f, st, bi, ins.c, depth + 1, uf_par, comp_poisoned, comp_w, comp_lb, comp_ub, comp_len_ub, saw_bot) &&
-           narrow_is_nn(f, st, bi, ins.d, depth + 1, uf_par, comp_poisoned, comp_w, comp_lb, comp_ub, comp_len_ub, saw_bot)
-    }
     if ins.kind == mir.MI_BIN && (ins.b == mir.BIN_SUB || ins.b == mir.BIN_ADD) && narrow_guarded_sub_nn(f, st, bi, v) {
         << true
     }

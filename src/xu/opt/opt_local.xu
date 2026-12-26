@@ -711,6 +711,19 @@ fn narrow_can_reach(f &mir.MFn, src int, dst int, avoid int) bool {
         b := q[qi]
         qi += 1
         tk := f.blocks[b].tkind
+        if tk == mir.TKIND_SWITCH {
+            sw := mir.switch_succs(f, b)
+            for si in 0:sw.len {
+                nx := sw[si]
+                if nx == avoid { -> }
+                if nx == dst { << true }
+                if !vis[nx] {
+                    vis[nx] = true
+                    q.push(nx)
+                }
+            }
+            ->
+        }
         for side in 0:2 {
             $nx := -1
             if tk == mir.TKIND_JUMP {
@@ -770,7 +783,7 @@ fn narrow_only_used_at(f &mir.MFn, v int, only_ii int) bool {
             ii = ins.next
         }
         tk := f.blocks[bi].tkind
-        if (tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN) && f.blocks[bi].ta == v {
+        if (tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN || tk == mir.TKIND_SWITCH) && f.blocks[bi].ta == v {
             << false
         }
     }
@@ -867,6 +880,37 @@ fn narrow_build_loc_stores(f &mir.MFn) NarrowLocStores {
     << NarrowLocStores{off: ~off, cnt: ~cnt, bi: ~bi_arr, ii: ~ii_arr}
 }
 
+// Follow a unique predecessor chain to the last store reaching the
+// loop. An unknown value kills every earlier initialization, including
+// constants in another block. Return -1 when no lower bound is proven.
+fn narrow_iv_init(f &mir.MFn, st &NarrowFnState, in_lp &[]bool,
+                  pre_b int, hdr_b int, loc int, init_hi int, allow_nonconst bool) int {
+    $b := pre_b
+    for _ in 0:5 {
+        if b < 0 || b >= f.blocks.len || in_lp[b] { << -1 }
+        $last := -1
+        $ii := f.blocks[b].head
+        while ii >= 0 {
+            if f.instrs[ii].kind == mir.MI_STORE_LOCAL && f.instrs[ii].a == loc {
+                last = ii
+            }
+            ii = f.instrs[ii].next
+        }
+        if last >= 0 {
+            if !st.dt.dominates(b, hdr_b) { << -1 }
+            rhs := narrow_peel_copy(st, f, f.instrs[last].b)
+            if rhs <= -2 { << f.consts[0 - rhs - 2] }
+            if allow_nonconst && narrow_nonconst_nonneg_init(f, st, in_lp, b, last, loc, init_hi, rhs) {
+                << 0
+            }
+            << -1
+        }
+        if st.pred_cnt[b] != 1 { << -1 }
+        b = st.pred_from[st.pred_head[b]]
+    }
+    << -1
+}
+
 fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
     nl := f.locals.len
     nb := f.blocks.len
@@ -890,36 +934,9 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
         }
     }
 
-    $reach := []bool{}
-    for _ in 0:nb { reach.push(false) }
-    $rq := []int{}
-    reach[0] = true
-    rq.push(0)
-    $rqh := 0
-    while rqh < rq.len {
-        rb := rq[rqh]
-        rqh += 1
-        tk := f.blocks[rb].tkind
-        if tk == mir.TKIND_JUMP {
-            s := f.blocks[rb].ta
-            if s >= 0 && s < nb && !reach[s] {
-                reach[s] = true
-                rq.push(s)
-            }
-        } else if tk == mir.TKIND_BRANCH {
-            sb := f.blocks[rb].tb
-            if sb >= 0 && sb < nb && !reach[sb] {
-                reach[sb] = true
-                rq.push(sb)
-            }
-            sc := f.blocks[rb].tc
-            if sc >= 0 && sc < nb && !reach[sc] {
-                reach[sc] = true
-                rq.push(sc)
-            }
-        }
-    }
-
+    // The dominator walk has already identified all reachable blocks,
+    // including blocks reached only through a switch.
+    dt := dom_tree_build(f)
     $pred_head := []int{}
     $pred_cnt := []int{}
     for _ in 0:nb {
@@ -929,8 +946,20 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
     $pred_from := []int{}
     $pred_next := []int{}
     for b in 0:nb {
-        if !reach[b] { -> }
+        if dt.idom[b] < 0 { -> }
         tk := f.blocks[b].tkind
+        if tk == mir.TKIND_SWITCH {
+            // switch_succs includes the default and deduplicates targets.
+            sw := mir.switch_succs(f, b)
+            for si in 0:sw.len {
+                s := sw[si]
+                pred_next.push(pred_head[s])
+                pred_from.push(b)
+                pred_head[s] = pred_from.len - 1
+                pred_cnt[s] += 1
+            }
+            ->
+        }
         for side in 0:2 {
             $s := -1
             if tk == mir.TKIND_JUMP {
@@ -947,7 +976,6 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
             }
         }
     }
-    dt := dom_tree_build(f)
     st.dt = ~dt
     st.scalar_ok = ~scalar_ok
     st.pred_head = ~pred_head
@@ -1110,33 +1138,8 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
         }
         if !hdr_clean { -> }
 
-        // Walk up unique-predecessor chain from pre_b to find initial constant store to l.
-        $init_c := -1
-        $init_b := -1
-        $cur_p := pre_b
-        for _ in 0:5 {
-            if cur_p < 0 || in_lp[cur_p] { <- }
-            $pii := f.blocks[cur_p].head
-            while pii >= 0 {
-                if f.instrs[pii].kind == mir.MI_STORE_LOCAL && f.instrs[pii].a == l {
-                    rhs := narrow_peel_copy(st, f, f.instrs[pii].b)
-                    if rhs <= -2 {
-                        init_c = f.consts[0 - rhs - 2]
-                        init_b = cur_p
-                    } else if !is_dyn && !is_off_iv && narrow_nonconst_nonneg_init(f, st, &in_lp, cur_p, pii, l, lim, rhs) {
-                        init_c = 0
-                        init_b = cur_p
-                    } else {
-                        init_c = -1
-                        init_b = -1
-                    }
-                }
-                pii = f.instrs[pii].next
-            }
-            if init_b >= 0 || pred_cnt[cur_p] != 1 { <- }
-            cur_p = pred_from[pred_head[cur_p]]
-        }
-        if init_b < 0 || init_c < 0 || !dt.dominates(init_b, hdr_b) { -> }
+        init_c := narrow_iv_init(f, st, &in_lp, pre_b, hdr_b, l, lim, !is_dyn && !is_off_iv)
+        if init_c < 0 { -> }
         if !is_off_iv && !is_dyn {
             if incl {
                 if init_c > lim { -> }
@@ -1350,6 +1353,14 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
                 st.lp_blk_off.push(off_b)
                 st.lp_blk_len.push(lp_blks_q.len)
             }
+            // The header load dominates every iteration of this top-tested
+            // loop. Keep it with the invariant local so range analysis can
+            // use incoming guards to refine the whole-function bound.
+            $body_lim_op := dyn_lim_op
+            if dyn_lim_loc >= 0 && scalar_ok[dyn_lim_loc] && st.def_blk[dc] == hdr_b &&
+               mir.mfn_sval_len(f, cins.sym) == 0 {
+                body_lim_op = dc
+            }
             for lqi in 0:lp_blks_q.len {
                 bi := lp_blks_q[lqi]
                 if bi != hdr_b {
@@ -1357,7 +1368,7 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
                     st.iv_blk.push(bi)
                     st.iv_lb.push(init_c)
                     st.iv_ub.push(iv_top)
-                    st.iv_lim_op.push(dyn_lim_op)
+                    st.iv_lim_op.push(body_lim_op)
                     st.iv_lim_loc.push(dyn_lim_loc)
                     st.iv_incl.push(incl)
                 }
@@ -1531,39 +1542,12 @@ fn narrow_compute_bounded_ivs(f &mir.MFn, st $&NarrowFnState) {
         }
         if st_cnt != 1 || !seen_reload || !latch_ok { -> }
 
-        $init_c := -1
-        $init_b := -1
-        $cur_p := pre_b
-        for _ in 0:5 {
-            if cur_p < 0 || in_lp[cur_p] { <- }
-            $pii := f.blocks[cur_p].head
-            while pii >= 0 {
-                if f.instrs[pii].kind == mir.MI_STORE_LOCAL && f.instrs[pii].a == l {
-                    rhs := narrow_peel_copy(st, f, f.instrs[pii].b)
-                    if rhs <= -2 {
-                        init_c = f.consts[0 - rhs - 2]
-                        init_b = cur_p
-                    } else if !is_dyn && narrow_nonconst_nonneg_init(f, st, &in_lp, cur_p, pii, l, lim, rhs) {
-                        init_c = 0
-                        init_b = cur_p
-                    } else {
-                        init_c = -1
-                        init_b = -1
-                    }
-                }
-                pii = f.instrs[pii].next
-            }
-            if init_b >= 0 || pred_cnt[cur_p] != 1 { <- }
-            cur_p = pred_from[pred_head[cur_p]]
-        }
-        if init_b < 0 || init_c < 0 || !dt.dominates(init_b, hdr_b) { -> }
-        if !is_dyn {
-            if incl {
-                if init_c > lim { -> }
-            } else {
-                if init_c >= lim { -> }
-            }
-        }
+        // The first iteration runs before the latch tests the bound.
+        // Prove the initial value fits the body even when it is C - x.
+        $init_hi := lim
+        if !incl { init_hi -= 1 }
+        init_c := narrow_iv_init(f, st, &in_lp, pre_b, hdr_b, l, init_hi, !is_dyn)
+        if init_c < 0 || (!is_dyn && init_c > init_hi) { -> }
         $dyn_lim_op := -1
         $dyn_lim_loc := -1
         if is_dyn {

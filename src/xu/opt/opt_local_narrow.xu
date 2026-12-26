@@ -1930,7 +1930,7 @@ pub fn opt_narrow_byte_slices_unit_dbg(u $&mir.Mir, skip_fns &[]bool, dbg bool) 
                         }
                     } else {
                         $nbot := false
-                        if !narrow_is_nn(&u.fns[sfi], st, st_bi[idx], st_val[idx], 0, $&uf_par, &comp_poisoned, &comp_w, &comp_lb, &comp_ub, &comp_len_ub, $&nbot) {
+                        if !narrow_is_nn(&u.fns[sfi], st, st_bi[idx], st_val[idx], $&uf_par, &comp_poisoned, &comp_w, &comp_lb, &comp_ub, &comp_len_ub, $&nbot) {
                             if !nbot {
                                 all_nn = false
                                 <-
@@ -2241,7 +2241,7 @@ pub fn opt_narrow_byte_slices_unit_dbg(u $&mir.Mir, skip_fns &[]bool, dbg bool) 
                         }
                     } else {
                         $nbot := false
-                        if !narrow_is_nn(&u.fns[sfi], st, st_bi[idx], st_val[idx], 0, $&uf_par, &comp_poisoned, &comp_w, &comp_lb, &comp_ub, &comp_len_ub, $&nbot) {
+                        if !narrow_is_nn(&u.fns[sfi], st, st_bi[idx], st_val[idx], $&uf_par, &comp_poisoned, &comp_w, &comp_lb, &comp_ub, &comp_len_ub, $&nbot) {
                             ok_nn = false
                             <-
                         }
