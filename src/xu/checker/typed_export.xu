@@ -75,6 +75,7 @@ pub fn cbind_header(c $&Checker, p $&ast.Program, target_code int, native_labels
 }
 
 fn (c $&Checker) export_typed(out $&types.TypedProgram) {
+    out.irq_handlers = ~c.irq_handlers
     out.structs.reserve(c.env.structs.len)
     for i in 0:c.env.structs.len {
         st := &c.env.structs[i]

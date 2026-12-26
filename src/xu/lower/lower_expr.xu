@@ -1476,6 +1476,53 @@ fn parse_wrap_suffix(sval &string, prefix string) int {
     << fi
 }
 
+// Bare-metal stubs exit when main returns. Reserve the same position as
+// the hosted drain, before local drops, without pulling the scheduler
+// into a program that has no reachable task. No pass sees a call until
+// the initial lowering queue has established scheduler reachability.
+fn bare_task_target(os int, arch int) bool {
+    << os == target.OS_NONE && (arch == target.ARCH_THUMB || arch == target.ARCH_RISCV32)
+}
+
+fn (w $&Lw) emit_main_drain() {
+    if bare_task_target(w.tgt_os, w.tgt_arch) {
+        $ins := mir.minstr_new(mir.MI_NOP)
+        ins.sym = mir.mfn_intern_sval_str($&w.f, rtabi.RT_TASK_DRAIN)
+        w.emit(ins)
+    } else if w.tgt_os != target.OS_NONE && w.tgt_os != target.OS_UEFI && w.tgt_os != target.OS_XUOS {
+        $none := []int{}
+        w.call_core("task_drain", &none)
+    }
+}
+
+fn lower_finish_bare_tasks(out $&mir.Mir, by_label &mir.LabelIndex, queued $&[]bool, queue $&[]int) int {
+    $entry := -1
+    $scheduled := false
+    for fi in 0:out.fns.len {
+        if out.fns[fi].label == "_xu_main" { entry = fi }
+        if mir.dfe_is_sched_trigger(&out.fns[fi].label) { scheduled = true }
+    }
+    if !scheduled || entry < 0 { << 0 }
+    name := rtabi.RT_TASK_DRAIN
+    drain := by_label.get(&name)
+    main_fn := $&out.fns[entry]
+    for ii in 0:main_fn.instrs.len {
+        if main_fn.instrs[ii].kind != mir.MI_NOP || !mir.mfn_sval_eq(&*main_fn, main_fn.instrs[ii].sym, name) { -> }
+        if drain < 0 {
+            eprintln("error: missing bare-metal task_drain runtime hook")
+            << 1
+        }
+        result := mir.alloc_temp(main_fn)
+        main_fn.instrs[ii].a = result
+        main_fn.instrs[ii].kind = mir.MI_CALL
+        if !queued[drain] {
+            queued[drain] = true
+            queue.push(drain)
+        }
+    }
+    << 0
+}
+
 pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, defer_rt_hooks bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, out $&mir.Mir) int {
     $core_lut := core_lut_new(tp)
     err_collect_boxes(p, tp)
@@ -1628,6 +1675,7 @@ pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_a
     $need_opt_alloc := false
     $need_opt_find_byte_simd := false
     $mir_helpers_checked := false
+    $bare_tasks := main_fi >= 0 && bare_task_target(tgt_os, tgt_arch)
     $need_coro_tier := false
     $coro_tier_checked := false
     $errs := []int{}
@@ -1831,6 +1879,10 @@ pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_a
                     }
                 }
             }
+        }
+        if qi == queue.len && bare_tasks {
+            bare_tasks = false
+            errs.push(lower_finish_bare_tasks(out, &by_label, $&queued, $&queue))
         }
         if qi == queue.len && !mir_helpers_checked && !debug && (tgt_arch == 0 || tgt_arch == 1) {
             mir_helpers_checked = true

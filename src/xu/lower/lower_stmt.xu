@@ -1369,6 +1369,40 @@ fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int
     << w.finish_call(tp, fi, args)
 }
 
+// Evaluate the selector even if no handler is bound. Constant selectors
+// need at most one call. Dynamic selectors test only occupied slots.
+fn (w $&Lw) lower_raise_irq(p &ast.Program, tp &types.TypedProgram, n int) int {
+    selector := w.lower_expr(p, tp, p.nodes[n].a)
+    slots := &tp.irq_handlers
+    if selector <= -2 {
+        index := w.f.consts[0 - selector - 2]
+        if index >= 0 && index < slots.len && slots[index] >= 0 {
+            w.call_noargs(tp.fns[slots[index]].label + "")
+        }
+        << w.konst(0)
+    }
+    $done := -1
+    for slot in 0:slots.len {
+        fi := slots[slot]
+        if fi < 0 { -> }
+        if done < 0 { done = w.new_block() }
+        value := w.konst(slot)
+        cond := w.bin(mir.BIN_EQ, selector, value)
+        invoke := w.new_block()
+        next := w.new_block()
+        w.branch(cond, invoke, next)
+        w.f.active_bb = invoke
+        w.call_noargs(tp.fns[fi].label + "")
+        w.jump(done)
+        w.f.active_bb = next
+    }
+    if done >= 0 {
+        w.jump(done)
+        w.f.active_bb = done
+    }
+    << w.konst(0)
+}
+
 fn (w $&Lw) lower_call(p &ast.Program, tp &types.TypedProgram, n int) int {
     code := tp.call_of(n)
     if code >= 0 {
@@ -1454,6 +1488,7 @@ fn (w $&Lw) lower_call(p &ast.Program, tp &types.TypedProgram, n int) int {
         w.store_ptr(addr, 0, v, width)
         << w.konst(0)
     }
+    if code == -37 { << w.lower_raise_irq(p, tp, n) }
     if code == -35 || code == -36 {
         addr := w.lower_expr(p, tp, p.nodes[n].a)
         $w_load := 4

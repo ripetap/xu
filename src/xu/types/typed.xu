@@ -129,6 +129,7 @@ pub:
 pub struct TypedProgram {
 pub:
     fns         []TFn
+    irq_handlers []int
     structs     []TStruct
     arrays      []TArray
     throws      []TThrow
@@ -189,6 +190,7 @@ pub fn tp_copy_ints(src &[]int) []int {
 pub fn typed_program_new() TypedProgram {
     << TypedProgram{
         fns: []TFn{},
+        irq_handlers: []int{},
         structs: []TStruct{},
         arrays: []TArray{},
         throws: []TThrow{},

@@ -117,6 +117,7 @@ pub struct Checker {
     inst_snap_lo []int
     // Source fn count after pass 1 (instances append after this).
     n_src_fns int
+    irq_handlers []int
     // Instantiation budget.
     n_fn_inst int
     // Scratch bindings for generic call-site inference (Param index -> type).
@@ -962,6 +963,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
     c.ffi_check_decls(&*p)
     if c.env.error_count > 0 { << }
     c.n_src_fns = c.env.fns.len
+    c.irq_handlers = []int{}
     n_src := c.n_src_fns
     c.lazy.fn_checked = []bool{}
     c.lazy.fn_queued = []bool{}

@@ -260,10 +260,7 @@ fn (w $&Lw) branch(cond int, then_b int, else_b int) {
 
 fn (w $&Lw) ret(v int) {
     if w.open() {
-        if w.f.label == "_xu_main" && w.tgt_os != 3 && w.tgt_os != 5 && w.tgt_os != 6 {
-            $none := []int{}
-            w.call_core("task_drain", &none)
-        }
+        if w.f.label == "_xu_main" { w.emit_main_drain() }
         w.drop_owned_from(0)
         w.drop_temp_from(0)
         if w.tap_exit.len > 0 {
