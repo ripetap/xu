@@ -179,7 +179,7 @@ fn par_parse_pkg_files(
     arch_name &string,
     cfgs &[]string,
     out_prog $&ast.Program,
-    source_sums $&[]int,
+    source_sums $&[]SourceSums,
     out_imports $&[]string,
     parse_ns_out $&int
 ) {
@@ -189,11 +189,13 @@ fn par_parse_pkg_files(
     $seen_imp := ds.new_strmap()
     if env_flag("XU_NO_PAR_PARSE") || n < PAR_PARSE_MIN_FILES {
         for pi in 0:n {
-            src := ac_read_source(&pkg_paths[pi], source_sums)
+            src := ac_read_source(&pkg_paths[pi])
             if precheck_compile_tags_skip(&src, os_name, arch_name, cfgs) {
+                source_sums.push(ac_same_source(ac_buf_checksum64(&src, src.len)))
                 ->
             }
             parsed := parse_source_text(src, &pkg_paths[pi])
+            source_sums.push(ac_same_source(parsed.source_sum))
             if parser.compile_tags_match_cfg(&parsed.compile_tags, *os_name + "", *arch_name + "", cfgs) {
                 out_prog.merge_from(&parsed.prog)
                 out_prog.file_names.push(pkg_paths[pi] + "")
@@ -264,7 +266,7 @@ fn par_parse_pkg_files(
             eprintln(pfx + str(o.err_line) + ":" + str(o.err_col) + ": error: " + o.err_msg)
             <<< 1
         }
-        source_sums.push(o.source_sum)
+        source_sums.push(ac_same_source(o.source_sum))
         if o.matched {
             out_prog.merge_from(&o.prog)
             out_prog.file_names.push(o.file_name + "")
@@ -297,7 +299,7 @@ fn load_pkg_cached(
         <<
     }
     $pkg_p := ast.new_program()
-    $source_sums := []int{}
+    $source_sums := []SourceSums{}
     source_sums.reserve(pkg_paths.len)
     par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&source_sums, out_imports, parse_ns_out)
     if ast_cache_save(ast_cache, pkg_name, pkg_paths, &source_sums, &pkg_p, out_imports) {
@@ -308,7 +310,7 @@ fn load_pkg_cached(
             <<
         }
         $ign_ns := -1
-        source_sums = []int{}
+        source_sums = []SourceSums{}
         par_parse_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&source_sums, $&ign_imps, $&ign_ns)
     }
     ac_append_pkg_parser(program, &pkg_p)

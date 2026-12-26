@@ -12,10 +12,21 @@ const XUPA_MAGIC_0 = 88
 const XUPA_MAGIC_1 = 85
 const XUPA_MAGIC_2 = 80
 const XUPA_MAGIC_3 = 65
-const XUPA_FORMAT_VERSION = 8
+const XUPA_FORMAT_VERSION = 9
 const AST_CACHE_MAX_FILES = 1024
 const AST_CACHE_MAX_STRINGS = 1000000
 const AST_CACHE_MAX_NODES = 4000000
+
+// File-based parsing may transform a source after tag selection. A cache
+// hit must match both the file seen by the loader and the actual lexer input.
+struct SourceSums {
+    raw int
+    parsed int
+}
+
+fn ac_same_source(sum int) SourceSums {
+    << SourceSums{raw: sum, parsed: sum}
+}
 
 struct AstCacheState {
     enabled bool
@@ -238,7 +249,7 @@ fn ast_cache_try_load_from_dir(
     allow_relocated bool,
     pkg_name &string,
     paths &[]string,
-    parsed_sums &[]int,
+    parsed_sums &[]SourceSums,
     program $&ast.Program,
     out_imports $&[]string
 ) bool {
@@ -291,6 +302,7 @@ fn ast_cache_try_load_from_dir(
         m_mtime := fc_read_i64_le(&raw, $&pos, $&ok)
         m_ino := fc_read_i64_le(&raw, $&pos, $&ok)
         m_sum := fc_read_i64_le(&raw, $&pos, $&ok)
+        m_parsed := fc_read_i64_le(&raw, $&pos, $&ok)
         if !ok {
             << false
         }
@@ -308,13 +320,19 @@ fn ast_cache_try_load_from_dir(
         // An in-place edit can preserve all stat fields. On the immediate
         // reload after saving, compare against the exact inputs just parsed.
         if parsed_sums.len > 0 {
-            if m_sum != parsed_sums[si] { << false }
+            if m_sum != parsed_sums[si].raw || m_parsed != parsed_sums[si].parsed { << false }
         } else {
             src := os.read(p_cur + "") >>> (err) {
                 _ := err
                 << false
             }
             if src.len != m_size || ac_buf_checksum64(&src, src.len) != m_sum { << false }
+            // A toolchain transformation and a concurrent edit both make
+            // the lexer see different bytes. Recheck only those files.
+            if m_parsed != m_sum {
+                parsed := ac_parse_file(&paths[si])
+                if parsed.source_sum != m_parsed { << false }
+            }
         }
     }
 
@@ -721,7 +739,7 @@ fn ast_cache_try_load(
     if !st.enabled || pkg_name.len == 0 {
         << false
     }
-    no_parsed_sums := []int{}
+    no_parsed_sums := []SourceSums{}
     if st.dir.len > 0 && ast_cache_try_load_from_dir(&st.dir, false, pkg_name, paths, &no_parsed_sums, program, out_imports) {
         << true
     }
@@ -914,7 +932,7 @@ fn ast_cache_save(
     st &AstCacheState,
     pkg_name &string,
     paths &[]string,
-    source_sums &[]int,
+    source_sums &[]SourceSums,
     pkg_p &ast.Program,
     pkg_imports &[]string
 ) bool {
@@ -1130,7 +1148,8 @@ fn ast_cache_save(
         buf.emit_u64_le(fst.size)
         buf.emit_u64_le(fst.mod_time_ns)
         buf.emit_u64_le(fst.ino)
-        buf.emit_u64_le(source_sums[si])
+        buf.emit_u64_le(source_sums[si].raw)
+        buf.emit_u64_le(source_sums[si].parsed)
     }
 
     // Intern all strings into `strs` first so we can emit the string table before nodes.
@@ -1326,15 +1345,23 @@ fn ac_append_pkg_parser(program $&ast.Program, pkg_p &ast.Program) {
     }
 }
 
-// Checksum each file as it is read for tag selection. User packages also
-// parse this same string. Keep only the checksums until the cache is saved.
-fn ac_read_source(path &string, sums $&[]int) string {
+fn ac_read_source(path &string) string {
     src := os.read(abs_path(path)) >>> (err) {
         eprintln(*path + ": " + err.msg())
         <<< 1
     }
-    sums.push(ac_buf_checksum64(&src, src.len))
     << src
+}
+
+fn ac_parse_file(path &string) parser.Parser {
+    inp := SourceInput{
+        path: abs_path(path),
+        name: *path + "",
+        pkg_name: "",
+        pkg_paths: []string{},
+        is_user_pkg: false
+    }
+    << parse_source(&inp)
 }
 
 fn ac_parse_stdlib_pkg_files(
@@ -1344,22 +1371,19 @@ fn ac_parse_stdlib_pkg_files(
     cfgs &[]string,
     pkg_p $&ast.Program,
     out_imports $&[]string,
-    source_sums $&[]int,
+    source_sums $&[]SourceSums,
     record_imports bool
 ) {
     $seen_imp := ds.new_strmap()
     for pi in 0:pkg_paths.len {
-        src := ac_read_source(&pkg_paths[pi], source_sums)
-        if precheck_compile_tags_skip(&src, os_name, arch_name, cfgs) { -> }
-        // Keep standard library parsing on the toolchain's file entry point.
-        inp := SourceInput{
-            path: abs_path(&pkg_paths[pi]),
-            name: pkg_paths[pi] + "",
-            pkg_name: "",
-            pkg_paths: []string{},
-            is_user_pkg: false
+        src := ac_read_source(&pkg_paths[pi])
+        sum := ac_buf_checksum64(&src, src.len)
+        if precheck_compile_tags_skip(&src, os_name, arch_name, cfgs) {
+            source_sums.push(ac_same_source(sum))
+            ->
         }
-        parsed := parse_source(&inp)
+        parsed := ac_parse_file(&pkg_paths[pi])
+        source_sums.push(SourceSums{raw: sum, parsed: parsed.source_sum})
         if parser.compile_tags_match_cfg(&parsed.compile_tags, *os_name, *arch_name, cfgs) {
             pkg_p.merge_from(&parsed.prog)
             pkg_p.file_names.push(pkg_paths[pi] + "")
@@ -1390,7 +1414,8 @@ fn load_stdlib_pkg_cached(
         <<
     }
     $pkg_p := ast.new_program()
-    $source_sums := []int{}
+    $source_sums := []SourceSums{}
+    source_sums.reserve(pkg_paths.len)
     ac_parse_stdlib_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, out_imports, $&source_sums, true)
     if ast_cache_save(ast_cache, pkg_name, pkg_paths, &source_sums, &pkg_p, out_imports) {
         pkg_p.release_after_check()
@@ -1399,7 +1424,7 @@ fn load_stdlib_pkg_cached(
         if ast_cache_try_load_from_dir(&ast_cache.dir, false, pkg_name, pkg_paths, &source_sums, program, $&ign_imps) {
             <<
         }
-        source_sums = []int{}
+        source_sums = []SourceSums{}
         ac_parse_stdlib_pkg_files(pkg_paths, &os_name, &arch_name, cfgs, $&pkg_p, $&ign_imps, $&source_sums, false)
     }
     ac_append_pkg_parser(program, &pkg_p)

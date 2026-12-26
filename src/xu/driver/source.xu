@@ -687,9 +687,11 @@ fn precheck_file_tags_skip(path &string, os_name &string, arch_name &string, cfg
 }
 
 fn parse_source_text(src string, name &string) parser.Parser {
+    sum := ac_buf_checksum64(&src, src.len)
     $tokens := []token.Token{}
     lexer.lex(src, $&tokens, ~name)
     $parsed := parser.new_parser(tokens)
+    parsed.source_sum = sum
     parsed.file_name = ~name
     parsed.parse_module()
     << parsed

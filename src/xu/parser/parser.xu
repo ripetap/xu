@@ -36,6 +36,8 @@ pub struct Parser {
     pub prog ast.Program
     // Path of THIS parser's own source (parse-stage diagnostics).
     pub file_name string
+    // Checksum of the lexer input when recorded by the source loader.
+    pub source_sum int
     // M9: file module id ("" = legacy global unit) and import paths.
     pub module_id string
     pub compile_tags []string
@@ -63,6 +65,7 @@ pub fn new_parser(tokens []token.Token) Parser {
         no_interp: false,
         prog: prog,
         file_name: "",
+        source_sum: 0,
         module_id: "",
         compile_tags: []string{},
         imports: []string{},
