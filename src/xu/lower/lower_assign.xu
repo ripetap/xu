@@ -1,6 +1,66 @@
 @xu/lower
 
+#xu/ast
 #xu/mir
+#xu/types
+
+struct PlaceOperand {
+    node int
+    value int
+}
+
+fn (w $&Lw) save_place_operand(node int, value int) {
+    arg := PlaceOperand{node: node, value: value}
+    if w.place_arg_count == w.place_args.len {
+        w.place_args.push(arg)
+    } else {
+        w.place_args[w.place_arg_count] = arg
+    }
+    w.place_arg_count += 1
+}
+
+fn (w &Lw) saved_place_operand(node int) int {
+    $i := w.place_arg_count
+    while i > 0 {
+        i -= 1
+        if w.place_args[i].node == node { << w.place_args[i].value }
+    }
+    << -1
+}
+
+fn (w $&Lw) place_operand(p &ast.Program, tp &types.TypedProgram, n int) int {
+    v := w.saved_place_operand(n)
+    // MIR constants also have negative IDs. Only -1 denotes no operand.
+    if v != -1 { << v }
+    << w.lower_expr(p, tp, n)
+}
+
+// Evaluate the left operand's indices and explicit pointer expressions in
+// source order. Resolve the actual slot only after the RHS, which can grow
+// a slice or rehash a map. Never retain an element address across that call.
+fn (w $&Lw) prepare_compound_place(p &ast.Program, tp &types.TypedProgram, n int) {
+    if n < 0 { << }
+    k := p.nodes[n].kind
+    base := p.nodes[n].a
+    if k == ast.NK_FIELD {
+        w.prepare_compound_place(p, tp, base)
+    } else if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
+        w.save_place_operand(base, w.lower_expr(p, tp, base))
+    } else if k == ast.NK_INDEX {
+        bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
+        if types.is_raw_ptr_type(bty) {
+            w.save_place_operand(base, w.lower_expr(p, tp, base))
+        } else {
+            w.prepare_compound_place(p, tp, base)
+        }
+        key := p.nodes[n].b
+        if tp.call_of(n) == -77 || tp.call_of(n) == -78 {
+            w.save_place_operand(key, w.prepare_map_key(p, tp, key, bty))
+        } else {
+            w.save_place_operand(key, w.lower_expr(p, tp, key))
+        }
+    }
+}
 
 // Zero-initialize all deferred temporary drop flags once in the entry block
 // (after argument unpacking) so skipped expression branches never drop garbage.

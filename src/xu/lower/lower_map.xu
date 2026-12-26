@@ -147,6 +147,21 @@ fn (w $&Lw) map_key_int_val(p &ast.Program, tp &types.TypedProgram, n int) int {
     << v
 }
 
+// A borrowed key may itself be a view into storage changed by the RHS.
+// Keep its bytes alive through lookup, including early exits from the RHS.
+fn (w $&Lw) prepare_map_key(p &ast.Program, tp &types.TypedProgram, key int, mt int) int {
+    if map_key_ty(tp, mt) != 3 {
+        << w.map_key_int_val(p, tp, key)
+    }
+    $k := w.base_addr(p, tp, key)
+    if p.nodes[key].kind == ast.NK_STR { << k }
+    if !w.fresh_str(p, tp, key) {
+        k = w.clone_value(tp, k, 3)
+    }
+    w.defer_temp(tp, k, 3)
+    << k
+}
+
 fn (w $&Lw) map_value_at(tp &types.TypedProgram, addr int, vty int) int {
     if is_wide(tp, vty) {
         << addr
@@ -157,6 +172,12 @@ fn (w $&Lw) map_value_at(tp &types.TypedProgram, addr int, vty int) int {
 fn (w $&Lw) map_key_call_on(m int, p &ast.Program, tp &types.TypedProgram, mt int, key int, name string) int {
     kty := map_key_ty(tp, mt)
     if name == "map_val_ptr" || name == "map_has" || name == "map_find_val" {
+        saved := w.saved_place_operand(key)
+        if saved != -1 {
+            args := [m, saved]
+            if kty == 3 { << w.call_core(name + "_str_direct", &args) }
+            << w.call_core(name + "_int_val", &args)
+        }
         if kty == 3 {
             k := w.base_addr(p, tp, key)
             $args := []int{}

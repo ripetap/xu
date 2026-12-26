@@ -946,7 +946,12 @@ fn (w $&Lw) lower_assign(p &ast.Program, tp &types.TypedProgram, s int) {
     target := p.nodes[s].a
     aop := p.nodes[s].ival
     tty := w.place_type(p, tp, target)
+    mark := w.place_arg_count
+    if aop > ast.AS_ASSIGN {
+        w.prepare_compound_place(p, tp, target)
+    }
     w.lower_assign_inner(p, tp, s)
+    w.place_arg_count = mark
     keep_ref := aop == ast.AS_ASSIGN && w.type_contains_ref(tp, tty, 0) && w.expr_is_ref(p, tp, target) && w.expr_is_ref(p, tp, p.nodes[s].b)
     if !keep_ref {
         w.end_temp_scope(tm)
@@ -1098,9 +1103,9 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
         base_n := p.nodes[target].a
         bty := tp.deref(tp.deref(w.place_type(p, tp, base_n)))
         if types.is_raw_ptr_type(bty) {
-            idx := w.lower_expr(p, tp, p.nodes[target].b)
+            idx := w.place_operand(p, tp, p.nodes[target].b)
             $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
-            ptr := w.lower_expr(p, tp, base_n)
+            ptr := w.place_operand(p, tp, base_n)
             esize := tp.size_of(tty)
             $eaddr := ptr
             if esize == 1 {
@@ -1138,7 +1143,7 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
         }
         if tty == 3 && aop == ast.AS_ADD {
             rhs := w.base_addr(p, tp, p.nodes[s].b)
-            idx := w.lower_expr(p, tp, p.nodes[target].b)
+            idx := w.place_operand(p, tp, p.nodes[target].b)
             d := w.array_desc(p, tp, base_n, bty)
             w.bounds_check(idx, w.load_ptr(d, 8, 8))
             elem_a := w.bin(mir.BIN_ADD, w.load_ptr(d, 0, 8), w.bin(mir.BIN_MUL, idx, w.konst(tp.size_of(tty))))
@@ -1151,7 +1156,7 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
         }
         // Evaluate index and RHS before loading destination element address so
         // mutations during RHS evaluation (e.g. slice growth) cannot dangle.
-        idx := w.lower_expr(p, tp, p.nodes[target].b)
+        idx := w.place_operand(p, tp, p.nodes[target].b)
         $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
         d := w.array_desc(p, tp, base_n, bty)
         if bty == 3 {
@@ -1237,7 +1242,7 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
         addr = w.lower_place_addr(p, tp, target)
         target_al = place_align(p, tp, target)
     } else {
-        addr = w.lower_expr(p, tp, p.nodes[target].a)
+        addr = w.place_operand(p, tp, p.nodes[target].a)
         target_al = tp.align_of(tty)
     }
     if is_str_add {

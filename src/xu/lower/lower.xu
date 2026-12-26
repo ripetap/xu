@@ -90,6 +90,9 @@ struct Lw {
     unboxed int
     // node being lowered as the source of its own checker-required clone
     noclone int
+    // Active prefix of the reusable operand stack for compound assignments.
+    place_args []PlaceOperand
+    place_arg_count int
     // String locals that own their buffer (let bindings and by-value
     // params), by checker local id. Other string locals are views.
     lowned []bool
@@ -173,6 +176,8 @@ fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
         okp: -1,
         unboxed: -1,
         noclone: -1,
+        place_args: []PlaceOperand{},
+        place_arg_count: 0,
         lowned: []bool{},
         lmoved: []bool{},
         scope_ids: []int{},
@@ -922,7 +927,7 @@ fn (w $&Lw) lower_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
             }
         }
         if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
-            << w.lower_expr(p, tp, p.nodes[n].a)
+            << w.place_operand(p, tp, p.nodes[n].a)
         }
         if (k == ast.NK_FIELD && tp.call_of(n) != -30 && tp.const_of(n) < 0 && !fnval_owns(p, tp, n)) || k == ast.NK_INDEX {
             if k == ast.NK_FIELD && p.nodes[n].sval == "len" && tp.call_of(n) != -96 {
@@ -1157,8 +1162,8 @@ fn (w $&Lw) lower_place_addr(p &ast.Program, tp &types.TypedProgram, n int) int 
         << w.map_elem_addr(p, tp, n)
     }
     if types.is_raw_ptr_type(bty) {
-        ptr := w.lower_expr(p, tp, base)
-        idx := w.lower_expr(p, tp, p.nodes[n].b)
+        ptr := w.place_operand(p, tp, base)
+        idx := w.place_operand(p, tp, p.nodes[n].b)
         esize := tp.size_of(tp.deref_ptr(bty))
         if esize == 0 {
             << ptr
@@ -1182,7 +1187,7 @@ fn (w $&Lw) lower_place_addr(p &ast.Program, tp &types.TypedProgram, n int) int 
         if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
             w.defer_temp(tp, data, bty)
         }
-        idx := w.lower_expr(p, tp, p.nodes[n].b)
+        idx := w.place_operand(p, tp, p.nodes[n].b)
         w.bounds_check(idx, w.konst(fl))
         esize := tp.size_of(tp.elem_of(bty))
         if esize == 1 {
@@ -1195,7 +1200,7 @@ fn (w $&Lw) lower_place_addr(p &ast.Program, tp &types.TypedProgram, n int) int 
     if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
         w.defer_temp(tp, d, bty)
     }
-    idx := w.lower_expr(p, tp, p.nodes[n].b)
+    idx := w.place_operand(p, tp, p.nodes[n].b)
     n_len := w.load_ptr(d, 8, 8)
     w.bounds_check(idx, n_len)
     data := w.load_ptr(d, 0, 8)
