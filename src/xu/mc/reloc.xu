@@ -61,12 +61,19 @@ pub fn arm64_branch_fits(disp int, conditional bool) bool {
     << disp >= -134217728 && disp < 134217728
 }
 
+pub fn rel32_fits(disp int) bool {
+    << disp >= -2147483648 && disp < 2147483648
+}
+
 pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
     pc := r.offset
+    // Check the site before adding the instruction width. The target may
+    // be in another section, so only the write must lie inside this buffer.
+    if pc < 0 || pc > buf.bytes.len { << false }
     if r.kind == RELOC_ARM64_CALL26 || r.kind == RELOC_ARM64_COND_BR19 {
         conditional := r.kind == RELOC_ARM64_COND_BR19
         disp := target_offset + r.addend - pc
-        if pc < 0 || (pc & 3) != 0 || pc > buf.bytes.len - 4 || !arm64_branch_fits(disp, conditional) {
+        if (pc & 3) != 0 || pc > buf.bytes.len - 4 || !arm64_branch_fits(disp, conditional) {
             << false
         }
         op := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
@@ -78,18 +85,27 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
         << true
     } else if r.kind == RELOC_X64_PC32 || r.kind == RELOC_X64_DATA_PC32 {
         disp := target_offset + r.addend - (pc + 4)
+        if pc > buf.bytes.len - 4 || !rel32_fits(disp) { << false }
         buf.patch_u32_le(pc, disp)
         << true
     } else if r.kind == RELOC_ABS64 {
+        if pc > buf.bytes.len - 8 { << false }
         buf.patch_u64_le(pc, target_offset + r.addend)
         << true
     } else if r.kind == RELOC_ABS32 {
-        buf.patch_u32_le(pc, target_offset + r.addend)
+        if pc > buf.bytes.len - 4 { << false }
+        addr := target_offset + r.addend
+        if addr < -2147483648 || addr > 4294967295 { << false }
+        buf.patch_u32_le(pc, addr)
         << true
     } else if r.kind == RELOC_RISCV_CALL || r.kind == RELOC_RISCV_PCREL {
         if pc + 8 <= buf.bytes.len {
             disp := target_offset + r.addend - pc
+            if (pc & 1) != 0 || (r.kind == RELOC_RISCV_CALL && (disp & 1) != 0) { << false }
+            // AUIPC and the following signed low immediate must recover
+            // the full linear displacement, including carry from bit 11.
             hi := (disp + 0x800) >> 12
+            if hi < -524288 || hi >= 524288 { << false }
             lo := disp - (hi << 12)
             auipc := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
             buf.patch_u32_le(pc, (auipc & 0xfff) | ((hi & 0xfffff) << 12))
@@ -100,7 +116,9 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
     } else if r.kind == RELOC_LOONG_CALL || r.kind == RELOC_LOONG_PCREL {
         if pc + 8 <= buf.bytes.len {
             disp := target_offset + r.addend - pc
+            if (pc & 3) != 0 || (r.kind == RELOC_LOONG_CALL && (disp & 3) != 0) { << false }
             hi := (disp + 0x800) >> 12
+            if hi < -524288 || hi >= 524288 { << false }
             lo := disp - (hi << 12)
             pcadd := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
             buf.patch_u32_le(pc, (pcadd & 0xfe00001f) | ((hi & 0xfffff) << 5))
@@ -113,9 +131,9 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
             << true
         }
     } else if r.kind == RELOC_LOONG_B26 {
-        if pc + 4 <= buf.bytes.len {
+        if (pc & 3) == 0 && pc + 4 <= buf.bytes.len {
             disp := target_offset + r.addend - pc
-            if disp >= -134217728 && disp <= 134217724 {
+            if (disp & 3) == 0 && disp >= -134217728 && disp < 134217728 {
                 w := disp >> 2
                 orig := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
                 bits := ((w & 0xffff) << 10) | ((w >> 16) & 0x3ff)
@@ -125,22 +143,32 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
         }
     } else if r.kind == RELOC_THUMB_CALL || r.kind == RELOC_THUMB_JUMP {
         if pc + 4 <= buf.bytes.len {
-            thumb_patch32(buf, pc, thumb_b_word(target_offset + r.addend - (pc + 4), r.kind == RELOC_THUMB_CALL))
+            disp := target_offset + r.addend - (pc + 4)
+            if ((pc | disp) & 1) != 0 || disp < -16777216 || disp >= 16777216 { << false }
+            thumb_patch32(buf, pc, thumb_b_word(disp, r.kind == RELOC_THUMB_CALL))
             << true
         }
     } else if r.kind == RELOC_XTENSA_CALL || r.kind == RELOC_XTENSA_JUMP {
         if pc + 3 <= buf.bytes.len {
-            $w := 6 | (((target_offset + r.addend - (pc + 4)) & 262143) << 6)
+            // J counts bytes. CALL counts words from an aligned base
+            // and keeps the two window-increment bits of the opcode.
+            $disp := target_offset + r.addend - (pc + 4)
+            $op := 6
             if r.kind == RELOC_XTENSA_CALL {
-                w = 5 | ((((target_offset + r.addend - ((pc & -4) + 4)) >> 2) & 262143) << 6) | (int(buf.bytes[pc]) & 48)
+                disp = target_offset + r.addend - ((pc & -4) + 4)
+                if (disp & 3) != 0 { << false }
+                disp = disp >> 2
+                op = 5 | (int(buf.bytes[pc]) & 48)
             }
+            if disp < -131072 || disp >= 131072 { << false }
+            w := op | ((disp & 262143) << 6)
             buf.patch_u8(pc, w & 255)
             buf.patch_u8(pc + 1, (w >> 8) & 255)
             buf.patch_u8(pc + 2, (w >> 16) & 255)
             << true
         }
     } else if r.kind == RELOC_THUMB_PCREL {
-        if pc + 10 <= buf.bytes.len {
+        if (pc & 1) == 0 && pc + 10 <= buf.bytes.len {
             disp := target_offset + r.addend - (pc + 12)
             thumb_patch32(buf, pc, thumb_mov16_word(0xF2400000, (int(buf.bytes[pc + 3]) & 15), disp & 0xffff))
             thumb_patch32(buf, pc + 4, thumb_mov16_word(0xF2C00000, (int(buf.bytes[pc + 7]) & 15), (disp >> 16) & 0xffff))

@@ -1973,7 +1973,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
             out_strs.push(PendingStr{adr_off: at, bytes: strs[si].bytes + "", align: al, rd: 0})
         } else {
             pos := out_cb.intern_cstr(&strs[si].bytes, al, 0, at)
-            out_cb.patch_u32_le(at, pos - (at + 4))
+            patch_pool_ref(out_cb, at, pos, mc.RELOC_X64_PC32)
         }
     }
 }

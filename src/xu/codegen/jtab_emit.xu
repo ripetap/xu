@@ -113,6 +113,23 @@ fn a64_emit_switch(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, rel
     e32(cb, 0xD61F0000 | (10 << 5))
 }
 
+// Both backends load signed 32-bit offsets relative to the table base.
+// A missing block must never become a jump to code-buffer offset -1.
+fn emit_jtab_entries(cb $&mc.CodeBuffer, f &mir.MFn, syms &mc.SymbolTable, sw int) {
+    tab_off := cb.len()
+    off := f.switch_off[sw]
+    cnt := f.switch_len[sw]
+    for k in 0:cnt {
+        tgt_bi := f.switch_tgts[off + k]
+        tgt_off := syms.lookup_offset(f.label + ".bb" + str(tgt_bi))
+        if tgt_off < 0 || !mc.rel32_fits(tgt_off - tab_off) {
+            eprintln("missing or out-of-range jump table target '" + f.label + ".bb" + str(tgt_bi) + "'")
+            <<< 1
+        }
+        cb.emit_u32_le((tgt_off - tab_off) & 0xffffffff)
+    }
+}
+
 fn a64_emit_jtabs(cb $&mc.CodeBuffer, f &mir.MFn, syms &mc.SymbolTable, jtabs &[]JtabFix) {
     $sw_off_emitted := []int{}
     for _ in 0:f.switch_len.len {
@@ -125,15 +142,8 @@ fn a64_emit_jtabs(cb $&mc.CodeBuffer, f &mir.MFn, syms &mc.SymbolTable, jtabs &[
             while (cb.len() & 3) != 0 {
                 cb.emit_u8(0)
             }
-            tab_off := cb.len()
-            sw_off_emitted[sw] = tab_off
-            off := f.switch_off[sw]
-            cnt := f.switch_len[sw]
-            for k in 0:cnt {
-                tgt_bi := f.switch_tgts[off + k]
-                tgt_off := syms.lookup_offset(f.label + ".bb" + str(tgt_bi))
-                cb.emit_u32_le((tgt_off - tab_off) & 0xffffffff)
-            }
+            sw_off_emitted[sw] = cb.len()
+            emit_jtab_entries(cb, f, syms, sw)
         }
         tab_off := sw_off_emitted[sw]
         a64_patch_pool_addr(cb, jt.fix_off, 10, tab_off)
@@ -179,20 +189,13 @@ fn x64_emit_jtabs(cb $&mc.CodeBuffer, f &mir.MFn, syms &mc.SymbolTable, relocs $
             while (cb.len() & 3) != 0 {
                 xb(cb, 0x90)
             }
-            tab_off := cb.len()
-            sw_off_emitted[sw] = tab_off
-            off := f.switch_off[sw]
-            cnt := f.switch_len[sw]
-            for k in 0:cnt {
-                tgt_bi := f.switch_tgts[off + k]
-                tgt_off := syms.lookup_offset(f.label + ".bb" + str(tgt_bi))
-                cb.emit_u32_le((tgt_off - tab_off) & 0xffffffff)
-            }
+            sw_off_emitted[sw] = cb.len()
+            emit_jtab_entries(cb, f, syms, sw)
         }
         tab_off := sw_off_emitted[sw]
         ri := jt.fix_off
         rel_off := relocs[ri].offset
-        cb.patch_u32_le(rel_off, (tab_off - (rel_off + 4)) & 0xffffffff)
+        patch_pool_ref(cb, rel_off, tab_off, mc.RELOC_X64_PC32)
         relocs[ri].kind = mc.RELOC_NONE
     }
 }

@@ -159,10 +159,20 @@ pub fn patch_pending_strs_arm64(cb $&mc.CodeBuffer, fn_base int, strs &[]Pending
     }
 }
 
+// Local data references have no later linker pass to repair a failed fixup.
+fn patch_pool_ref(cb $&mc.CodeBuffer, at int, target_off int, kind int) {
+    r := mc.reloc_new(at, "", kind, 0)
+    if !mc.apply_reloc(cb, &r, target_off) {
+        eprintln("invalid literal pool or jump table reference (kind " + str(kind) +
+            ", offset " + str(at) + ", target " + str(target_off) + ")")
+        <<< 1
+    }
+}
+
 pub fn patch_pending_strs_x64(cb $&mc.CodeBuffer, fn_base int, strs &[]PendingStr) {
     for si in 0:strs.len {
         at := fn_base + strs[si].adr_off
         pos := cb.intern_cstr(&strs[si].bytes, strs[si].align, 0, at)
-        cb.patch_u32_le(at, pos - (at + 4))
+        patch_pool_ref(cb, at, pos, mc.RELOC_X64_PC32)
     }
 }
