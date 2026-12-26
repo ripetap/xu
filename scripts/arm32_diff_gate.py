@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail-closed ARM32/RV32 differential gate; the host is the output reference.
 
-Corpus programs print DONE immediately before returning from main. Bare-metal
-QEMU parks after main returns, so its timeout is accepted only with that footer.
+Corpus programs print DONE immediately before returning from main. Enable the
+Thumb exit trap. For older stubs that park after main, require that footer on timeout.
 Known failures pin both the result kind and normalized evidence SHA256. Runner
 failures are never eligible. --matrix emits a reproducible Markdown table;
 --check-matrix compares a saved table with the current complete run.
@@ -122,7 +122,7 @@ def qemu_tool(target: str) -> str:
 
 def run_qemu(target: str, exe: Path, timeout: float) -> RunResult:
     command = [qemu_tool(target), "-M"]
-    command += ["mps2-an386", "-nographic"] if target == "thumbv7em-none" else ["virt", "-nographic", "-bios", "none"]
+    command += ["mps2-an386", "-nographic", "-semihosting"] if target == "thumbv7em-none" else ["virt", "-nographic", "-bios", "none"]
     command += ["-kernel", str(exe)]
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

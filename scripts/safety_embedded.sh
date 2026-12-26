@@ -2,7 +2,7 @@
 # Freestanding memory-safety gate (E3/S8):
 #
 #   §1 compile-only: embedded negatives rejected; hosted-only ISR/MMIO mirrors compile
-#   §2 QEMU runtime: chan_xu_basic (10), irq_xu (7) on Thumb + RV32 chan
+#   §2 QEMU runtime: chan_xu_basic (10), irq_xu (7) on Thumb and RV32
 #
 # Skips QEMU lanes cleanly when qemu-system-arm / qemu-system-riscv32 are absent.
 #
@@ -52,15 +52,24 @@ EMBED_NEG="volatile_mmio_outside irq_heap_call"
 for n in $EMBED_NEG; do
     prog="tests/gen1/safety/embedded/${n}.xu"
     [ -f "$prog" ] || fail "missing embedded negative $prog"
+    case "$n" in
+        volatile_mmio_outside) message="address is outside the target MMIO window" ;;
+        irq_heap_call) message="cannot call 'heap' from irq handler" ;;
+    esac
     for target in thumbv7em-none riscv32imac-none; do
         if compile_product "$prog" --target "$target" -o "$tmp/${n}_${target}.elf" \
             >"$tmp/${n}_${target}.out" 2>"$tmp/${n}_${target}.err"; then
             echo "FAIL $n/$target (expected compile error)"
             fail_n=$((fail_n + 1))
-        else
+        elif [ "$?" -eq 1 ] && [ ! -e "$tmp/${n}_${target}.elf" ] &&
+             grep -Fq "$message" "$tmp/${n}_${target}.err"; then
             echo "PASS $n/$target (compile rejected)"
             pass=$((pass + 1))
             compile_n=$((compile_n + 1))
+        else
+            echo "FAIL $n/$target (expected diagnostic: $message)"
+            sed 's/^/  /' "$tmp/${n}_${target}.err"
+            fail_n=$((fail_n + 1))
         fi
     done
 done
@@ -82,81 +91,70 @@ for n in $EMBED_HOSTED_MIRROR; do
     fi
 done
 
-run_qemu_arm() {
-    local elf=$1 want=$2 name=$3
-    out=$(python3 - "$elf" <<'PY'
+# Pass only on the complete UART line and a clean guest exit. Thumb's
+# SYS_EXIT_EXTENDED uses BKPT 0xAB, which needs semihosting on MPS2.
+run_embedded() {
+    local elf=$1 want=$2 name=$3 board=$4
+    shift 4
+    if python3 - "$elf" "$want" "$@" <<'PY'
 import subprocess, sys
-p = subprocess.Popen(["qemu-system-arm","-M","mps2-an386","-nographic","-kernel",sys.argv[1]],
-                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-try: out, _ = p.communicate(timeout=8)
-except subprocess.TimeoutExpired: p.kill(); out, _ = p.communicate()
-print(out.decode("utf-8", "replace"))
+elf, want = sys.argv[1:3]
+command = [*sys.argv[3:], "-nographic", "-kernel", elf]
+try:
+    result = subprocess.run(command, capture_output=True, timeout=8)
+except subprocess.TimeoutExpired:
+    sys.exit("QEMU timed out")
+stdout = result.stdout.replace(b"\r\n", b"\n")
+if result.returncode != 0 or result.stderr.strip() or stdout != (want + "\n").encode():
+    sys.exit(f"QEMU exit {result.returncode}, stdout={stdout[:256]!r}, stderr={result.stderr[:512]!r}")
 PY
-)
-    case "$out" in *"$want"*) echo "PASS $name (thumb/$want)"; pass=$((pass + 1)) ;;
-        *) echo "FAIL $name (thumb missing '$want')"; echo "$out"; fail_n=$((fail_n + 1)) ;;
-    esac
+    then
+        echo "PASS $name ($board/$want)"
+        pass=$((pass + 1))
+    else
+        echo "FAIL $name ($board/$want)"
+        fail_n=$((fail_n + 1))
+    fi
 }
 
-run_qemu_stm32f4() {
-    local elf=$1 want=$2 name=$3
-    out=$(python3 - "$elf" <<'PY'
-import subprocess, sys
-p = subprocess.Popen(["qemu-system-arm","-M","olimex-stm32-h405","-nographic","-kernel",sys.argv[1]],
-                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-try: out, _ = p.communicate(timeout=8)
-except subprocess.TimeoutExpired: p.kill(); out, _ = p.communicate()
-print(out.decode("utf-8", "replace"))
-PY
-)
-    case "$out" in *"$want"*) echo "PASS $name (stm32f4/$want)"; pass=$((pass + 1)) ;;
-        *) echo "FAIL $name (stm32f4 missing '$want')"; echo "$out"; fail_n=$((fail_n + 1)) ;;
-    esac
-}
-
-run_qemu_rv32() {
-    local elf=$1 want=$2 name=$3
-    out=$(python3 - "$elf" <<'PY'
-import subprocess, sys
-p = subprocess.Popen(["qemu-system-riscv32","-M","virt","-nographic","-bios","none","-kernel",sys.argv[1]],
-                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-try: out, _ = p.communicate(timeout=8)
-except subprocess.TimeoutExpired: p.kill(); out, _ = p.communicate()
-print(out.decode("utf-8", "replace"))
-PY
-)
-    case "$out" in *"$want"*) echo "PASS $name (rv32/$want)"; pass=$((pass + 1)) ;;
-        *) echo "FAIL $name (rv32 missing '$want')"; echo "$out"; fail_n=$((fail_n + 1)) ;;
-    esac
+run_pair() {
+    local target=$1 board=$2 name want elf
+    shift 2
+    for name in chan_xu_basic irq_xu; do
+        case "$name" in
+            chan_xu_basic) want=10 ;;
+            irq_xu) want=7 ;;
+        esac
+        elf="$tmp/${name}_${board}.elf"
+        if compile_product "tests/embedded/$name.xu" --target "$target" -o "$elf"; then
+            run_embedded "$elf" "$want" "$name" "$board" "$@"
+        else
+            echo "FAIL $name ($board build)"
+            fail_n=$((fail_n + 1))
+        fi
+    done
 }
 
 if command -v qemu-system-arm >/dev/null 2>&1; then
-    compile_product tests/embedded/chan_xu_basic.xu --target thumbv7em-none -o "$tmp/chan_thumb.elf" \
-        || fail "gen1 thumb chan_xu_basic build"
-    run_qemu_arm "$tmp/chan_thumb.elf" "10" "chan_xu_basic"
-    compile_product tests/embedded/irq_xu.xu --target thumbv7em-none -o "$tmp/irq_thumb.elf" \
-        || fail "gen1 thumb irq_xu build"
-    run_qemu_arm "$tmp/irq_thumb.elf" "7" "irq_xu"
-    if qemu-system-arm -M help 2>&1 | grep -q "olimex-stm32-h405"; then
-        compile_product tests/embedded/stm32f4_smoke.xu --target thumbv7em-none --board stm32f4 -o "$tmp/stm32f4_smoke.elf" \
-            || fail "gen1 thumb stm32f4_smoke build"
-        run_qemu_stm32f4 "$tmp/stm32f4_smoke.elf" "STM32F4_OK" "stm32f4_smoke"
+    run_pair thumbv7em-none thumb qemu-system-arm -M mps2-an386 -semihosting
+    if qemu-system-arm -M help 2>&1 | grep -F "olimex-stm32-h405" >/dev/null; then
+        if compile_product tests/embedded/stm32f4_smoke.xu --target thumbv7em-none --board stm32f4 -o "$tmp/stm32f4_smoke.elf"; then
+            run_embedded "$tmp/stm32f4_smoke.elf" "STM32F4_OK" stm32f4_smoke stm32f4 qemu-system-arm -M olimex-stm32-h405 -semihosting
+        else
+            echo "FAIL stm32f4_smoke (stm32f4 build)"
+            fail_n=$((fail_n + 1))
+        fi
     else
         echo "SKIP stm32f4 (no olimex-stm32-h405 machine in qemu-system-arm)"
         skip=$((skip + 1))
     fi
 else
-    echo "SKIP thumb (no qemu-system-arm)"
-    skip=$((skip + 2))
+    echo "SKIP thumb chan_xu_basic + irq_xu and stm32f4 (no qemu-system-arm)"
+    skip=$((skip + 3))
 fi
 
 if command -v qemu-system-riscv32 >/dev/null 2>&1; then
-    compile_product tests/embedded/chan_xu_basic.xu --target riscv32imac-none -o "$tmp/chan_rv32.elf" \
-        || fail "gen1 rv32 chan_xu_basic build"
-    run_qemu_rv32 "$tmp/chan_rv32.elf" "10" "chan_xu_basic"
-    compile_product tests/embedded/irq_xu.xu --target riscv32imac-none -o "$tmp/irq_rv32.elf" \
-        || fail "gen1 rv32 irq_xu build"
-    run_qemu_rv32 "$tmp/irq_rv32.elf" "7" "irq_xu"
+    run_pair riscv32imac-none rv32 qemu-system-riscv32 -M virt -bios none
 else
     echo "SKIP rv32 chan_xu_basic + irq_xu (no qemu-system-riscv32)"
     skip=$((skip + 2))
