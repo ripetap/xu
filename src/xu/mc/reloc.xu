@@ -53,24 +53,29 @@ pub fn reloc_new(offset int, symbol_name string, kind int, addend int) Reloc {
     }
 }
 
+// B/BL and B.cond encode signed word offsets. Test the byte displacement
+// before scaling it so an unaligned target cannot silently round down.
+pub fn arm64_branch_fits(disp int, conditional bool) bool {
+    if (disp & 3) != 0 { << false }
+    if conditional { << disp >= -1048576 && disp < 1048576 }
+    << disp >= -134217728 && disp < 134217728
+}
+
 pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
     pc := r.offset
-    if r.kind == RELOC_ARM64_CALL26 {
-        disp := (target_offset + r.addend - pc) / 4
-        if pc + 4 <= buf.bytes.len {
-            op := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
-            patched := (op & 0xfc000000) | (disp & 0x03ffffff)
-            buf.patch_u32_le(pc, patched)
-            << true
+    if r.kind == RELOC_ARM64_CALL26 || r.kind == RELOC_ARM64_COND_BR19 {
+        conditional := r.kind == RELOC_ARM64_COND_BR19
+        disp := target_offset + r.addend - pc
+        if pc < 0 || (pc & 3) != 0 || pc > buf.bytes.len - 4 || !arm64_branch_fits(disp, conditional) {
+            << false
         }
-    } else if r.kind == RELOC_ARM64_COND_BR19 {
-        disp := (target_offset + r.addend - pc) / 4
-        if pc + 4 <= buf.bytes.len {
-            op := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
-            patched := (op & 0xff00001f) | ((disp & 0x0007ffff) << 5)
-            buf.patch_u32_le(pc, patched)
-            << true
+        op := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
+        if conditional {
+            buf.patch_u32_le(pc, (op & 0xff00001f) | (((disp >> 2) & 0x7ffff) << 5))
+        } else {
+            buf.patch_u32_le(pc, (op & 0xfc000000) | ((disp >> 2) & 0x3ffffff))
         }
+        << true
     } else if r.kind == RELOC_X64_PC32 || r.kind == RELOC_X64_DATA_PC32 {
         disp := target_offset + r.addend - (pc + 4)
         buf.patch_u32_le(pc, disp)

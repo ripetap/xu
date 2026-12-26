@@ -213,7 +213,7 @@ fn emit_arm64_pseudo_calls_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, reloc
     e32(cb, 0xB1000C1F)
     e32(cb, 0x54000061)
     disp := syms.lookup_offset("__xu_start") - cb.len()
-    e32(cb, 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7ffff) << 5))
+    e32(cb, a64_adr_word(0, disp))
     e32(cb, 0xD65F03C0)
     // cmn x0, #18: address of embedded __xu_symtab (0 when not emitted).
     e32(cb, 0xB100481F)
@@ -441,12 +441,6 @@ pub fn emit_arm64_ffi_thunks(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $
             if !emit_cfi { e32(cb, 0xD503201F) }
         }
     }
-}
-
-// adr rd, target (both code-buffer offsets; target within 1 MiB).
-fn a64_patch_adr_at(cb $&mc.CodeBuffer, at int, rd int, target int) {
-    disp := target - at
-    cb.patch_u32_le(at, 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7FFFF) << 5) | rd)
 }
 
 pub fn emit_arm64_atomic_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {

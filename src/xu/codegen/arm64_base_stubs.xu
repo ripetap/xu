@@ -2694,7 +2694,7 @@ pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.S
         }
     }
     if jtabs.len > 0 { a64_emit_jtabs(cb, f, syms, &jtabs) }
-    // String literal pool, deduplicated within ±1 MB ADR reach and patched above.
+    // Patch string references after deduplicating nearby pool entries.
     for si in 0:strs.len {
         $al := 4
         if si < str_aligns.len && str_aligns[si] == 8 {
@@ -2707,9 +2707,7 @@ pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.S
             out_strs.push(PendingStr{adr_off: at, bytes: strs[si].bytes + "", align: al, rd: srd})
         } else {
             pos := cb.intern_cstr(&strs[si].bytes, al, 1000000, at)
-            disp := pos - at
-            word := 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7ffff) << 5) | srd
-            cb.patch_u32_le(at, word)
+            a64_patch_pool_addr(cb, at, srd, pos)
         }
     }
 }

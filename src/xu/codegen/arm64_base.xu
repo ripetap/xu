@@ -36,9 +36,21 @@ pub const FFI_STATE_LABEL = "__xu_ffi_state"
 // clear of runtime spinlocks (bytes 2048..2431) and closure slots (3072..4607).
 const FFI_OBJ_GOT_OFFSET = rtabi.FFI_OBJ_GOT_OFFSET
 
+fn a64_adr_fits(disp int) bool {
+    << disp >= -1048576 && disp < 1048576
+}
+
+fn a64_adr_word(rd int, disp int) int {
+    if !a64_adr_fits(disp) {
+        eprintln("arm64: ADR displacement out of range")
+        <<< 1
+    }
+    << 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7ffff) << 5) | rd
+}
+
 fn a64_patch_adr(cb $&mc.CodeBuffer, at int, rd int) {
     disp := cb.len() - at
-    cb.patch_u32_le(at, 0x10000000 | ((disp & 3) << 29) | ((disp >> 2) << 5) | rd)
+    cb.patch_u32_le(at, a64_adr_word(rd, disp))
 }
 
 struct A64Frame {

@@ -96,7 +96,7 @@ fn par_codegen_worker(batch_in ParJobBatch, out_ch chan ParOutBatch) {
             if r.kind == mc.RELOC_NONE { -> }
             tgt_off := fn_syms.lookup_offset(r.symbol_name + "")
             if tgt_off >= 0 {
-                mc.apply_reloc($&fn_cb, r, tgt_off)
+                apply_code_reloc($&fn_cb, r, tgt_off)
             } else {
                 ext_relocs.push(mc.reloc_new(r.offset, r.symbol_name + "", r.kind, r.addend))
             }

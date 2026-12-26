@@ -136,9 +136,7 @@ fn a64_emit_jtabs(cb $&mc.CodeBuffer, f &mir.MFn, syms &mc.SymbolTable, jtabs &[
             }
         }
         tab_off := sw_off_emitted[sw]
-        disp := tab_off - jt.fix_off
-        word := 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7ffff) << 5) | 10
-        cb.patch_u32_le(jt.fix_off, word)
+        a64_patch_pool_addr(cb, jt.fix_off, 10, tab_off)
     }
 }
 

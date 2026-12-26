@@ -16,6 +16,17 @@ core #runtime/core
 #xu/checker
 #os
 
+// Range failures must stop both direct emission and function-cache writes.
+// Other relocation kinds may be deferred to the target object writer.
+fn apply_code_reloc(cb $&mc.CodeBuffer, r &mc.Reloc, target_off int) {
+    if mc.apply_reloc(cb, r, target_off) { << }
+    if r.kind == mc.RELOC_ARM64_CALL26 || r.kind == mc.RELOC_ARM64_COND_BR19 {
+        eprintln("arm64: branch to '" + r.symbol_name + "' out of range or unaligned (offset " +
+            str(r.offset) + ", displacement " + str(target_off + r.addend - r.offset) + ")")
+        <<< 1
+    }
+}
+
 fn is_prototype_mod(p &ast.Program, mod_id &string) bool {
     for i in 0:p.prototype_mods.len {
         if p.prototype_mods[i] == *mod_id {
@@ -1436,7 +1447,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         }
         target_off := syms.lookup_offset(relocs[ri].symbol_name)
         if target_off >= 0 {
-            mc.apply_reloc($&cb, &relocs[ri], target_off)
+            apply_code_reloc($&cb, &relocs[ri], target_off)
         } else if embedded_obj && emit_object && (rk == mc.RELOC_RISCV_CALL || rk == mc.RELOC_THUMB_CALL) && relocs[ri].symbol_name.len > 0 {
             object_imports.push(~relocs[ri])
         } else if baremetal_obj && emit_object && relocs[ri].symbol_name.len > 0 {
@@ -1585,7 +1596,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 r := &sec_relocs[sri]
                 toff := sec_syms.lookup_offset(r.symbol_name)
                 if toff >= 0 {
-                    mc.apply_reloc($&sec_cb, r, toff)
+                    apply_code_reloc($&sec_cb, r, toff)
                 } else if r.symbol_name.len > 0 {
                     srelocs.push(obj.ElfDataReloc{
                         off: r.offset,
