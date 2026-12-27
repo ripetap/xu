@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.1
+
+- **编译速度与编译器内存**：
+  - MIR 优化交接改为按需大小的零克隆 `MFn` 所有权传递，缓存内联叶子函数，稳定 `decl_file_id`，压缩泛型快照，缓冲延迟 `.xub` 分块，缓存内联前 GVN 摘要，DWARF 改用 `u8` 缓冲并避免编译期完整 AST 克隆（`src/xu/checker/`、`src/xu/lower/`、`src/xu/obj/`、`src/xu/driver/`）。
+  - 统一 `post-dfe` 优化流水线，并行化 `--fast`，批量化 `ifconv` 与循环提升，并解锁并行 ARM64 代码生成（`src/xu/driver/par_codegen.xu`）。
+  - 在 `fn_cache`（`XUFC_FORMAT_VERSION=13`）中保持用户包单调用辅助函数哈希确定性，同时保留标准库缓存命中率（`http_concurrent` 维持 `316/331` 命中且满足 `cold == warm` 不动点）。
+  - `LabelIndex` 自动扩容，统一终结符辅助函数，并引入带版本号的 `FnAnalysis`（`src/xu/mir/`、`src/xu/opt/`）。
+- **代码生成、运行效率与文件体积**：
+  - 发射 8 字节 ARM64 PC 相对符号地址（`RELOC_ARM64_PCREL`，`src/xu/mc/reloc.xu`、`src/xu/codegen/arm64_base.xu`、`src/xu/driver/driver.xu`）并对 x86_64 循环头做多字节 NOP 对齐（`src/xu/codegen/x64_base_bin.xu`、`x64_base_isel.xu`），`thread_ring` 体积缩减 **`-19.9%`**（`82,994 → 66,482 B`）。
+  - 压缩 DWARF 行号程序、按需发射细粒度运行时桩，并收紧防过拟合 Pass 基线（`src/xu/obj/dwarf.xu`、`scripts/anti_overfit_baseline.json`）。
+  - 折叠经证明非负的有符号除法菱形分支，并在 `rotr` 识别中传播 `xor`/`or`/`shr`（`src/xu/opt/opt_fold_sink_ext.xu`、`opt_ifconv_ext.xu`、`opt_ifconv_select.xu`）：`blake3_merkle` **`-30.9%`**（`5.56 → 3.84 ms`）、`physics_collision` **`-9.8%`**（`23.75 → 21.43 ms`）。
+  - 将页系统调用移出堆锁并分箱中型空闲链表，将工作线程创建委派至 `g0`（`PARK_SPAWN_WORKER`），惰性清零 `M` 槽位（`alloc_unzeroed`），并基于活跃槽位估算协程栈大小（`src/runtime/core/sched.xu`、`sched_os.xu`、`src/xu/opt/opt_coro_stack.xu`）：`thread_ring` 峰值 RSS **`-56.3%`**（`10.47 → 4.58 MiB`）、`chan_ping` **`-16.8%`**（`9.50 → 7.90 ms`）、`osprey_binarytrees` **`-6.4%`**（`195.60 → 183.15 ms`），Windows `skynet` 升级至 `16 KiB` 栈档位（原 `64 KiB`）。
+- **正确性、内存安全与标准库修复**：
+  - 落地两阶段 ANF 左值/表达式降级（`src/xu/lower/anf_place.xu`、`anf_expr.xu`）与四点初始化格 CFG 析构展开（`src/xu/lower/drop_elab.xu`）。
+  - 修复 `xu.scope` 延迟汇合、切片沉降边界、裸指针别名、向量化 map/interface 处理及块级析构顺序（`src/xu/lower/`、`src/xu/mir/`）。
+  - 加固工作线程回滚、系统调用边界、`O_CLOEXEC`、微栈准入条件、带种子字符串哈希、Windows `pread` 错误、`G_ENVP` 发布及原始 OOM 退出（`src/runtime/core/`）。
+  - 修复 Win64 `XMM` 展开保存、`chkstk` 下溢、内联汇编屏障、双返回值定义、保守 IPA/后置流水线不动点、`f64` 泛型实例局部类型隔离、AST/fn 缓存与依赖拉取加固，以及 `text/template` 同名 `{{block}}` 覆盖行为（`src/text/template/exec.xu`）。
+- **验证**：
+  - 通过 `Gen2 == Gen3` 自举不动点、`check_compiler_layers.py`（`exceptions=0`）、`check_release_identity.py --require-cli`（`0.21.1`、`Gen3`）、`module_versions.py --check-release`、`make check-anti-overfit` 以及 `make audit-anti-overfit`（354 目标、24 对扰动测试、0 悬崖、0 等价差异）。
+
+---
+
 ## Xu 0.21.0
 
 - **编译速度与编译器内存**：

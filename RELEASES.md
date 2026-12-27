@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.1
+
+- **Compile Speed & Compiler Memory**:
+  - Switched MIR optimization handoff to right-sized zero-clone `MFn` ownership, cached inline leaves, stabilized `decl_file_id`, compacted generic snapshots, buffered lazy `.xub` chunks, cached pre-inline GVN summaries, moved DWARF emission to `u8` buffers, and avoided full-AST comptime clones (`src/xu/checker/`, `src/xu/lower/`, `src/xu/obj/`, `src/xu/driver/`).
+  - Unified the `post-dfe` optimization pipeline, parallelized `--fast`, batched `ifconv` and loop promotion, and unlocked parallel ARM64 codegen (`src/xu/driver/par_codegen.xu`).
+  - Made user-package single-call helper hashing deterministic in `fn_cache` (`XUFC_FORMAT_VERSION=13`) while keeping stdlib cache hits intact (`316/331` hits on `http_concurrent` with `cold == warm` fixed point).
+  - Auto-grew `LabelIndex`, unified terminator helpers, and added versioned `FnAnalysis` (`src/xu/mir/`, `src/xu/opt/`).
+- **Codegen, Runtime Efficiency & Binary Size**:
+  - Emitted 8-byte ARM64 PC-relative symbol addresses (`RELOC_ARM64_PCREL` in `src/xu/mc/reloc.xu`, `src/xu/codegen/arm64_base.xu`, `src/xu/driver/driver.xu`) and aligned x86_64 loop headers with multi-byte NOPs (`src/xu/codegen/x64_base_bin.xu`, `x64_base_isel.xu`), shrinking `thread_ring` by **`-19.9%`** (`82,994 → 66,482 B`).
+  - Compressed DWARF line programs, emitted granular runtime stubs, and tightened the anti-overfit pass baseline (`src/xu/obj/dwarf.xu`, `scripts/anti_overfit_baseline.json`).
+  - Folded proven-positive signed-division diamonds and propagated `xor`/`or`/`shr` in `rotr` (`src/xu/opt/opt_fold_sink_ext.xu`, `opt_ifconv_ext.xu`, `opt_ifconv_select.xu`): `blake3_merkle` **`-30.9%`** (`5.56 → 3.84 ms`) and `physics_collision` **`-9.8%`** (`23.75 → 21.43 ms`).
+  - Moved page syscalls outside the heap lock and binned medium free-lists, delegated worker thread spawn to `g0` (`PARK_SPAWN_WORKER`), lazily zeroed `M` slots (`alloc_unzeroed`), and enabled live-slot coroutine stack sizing (`src/runtime/core/sched.xu`, `sched_os.xu`, `src/xu/opt/opt_coro_stack.xu`): `thread_ring` Peak RSS **`-56.3%`** (`10.47 → 4.58 MiB`), `chan_ping` **`-16.8%`** (`9.50 → 7.90 ms`), `osprey_binarytrees` **`-6.4%`** (`195.60 → 183.15 ms`), and Windows `skynet` upgraded `64 KiB → 16 KiB` stack tier.
+- **Correctness, Memory Safety & Stdlib Fixes**:
+  - Landed two-phase ANF place/expression lowering (`src/xu/lower/anf_place.xu`, `anf_expr.xu`) and 4-point initialization lattice CFG drop elaboration (`src/xu/lower/drop_elab.xu`).
+  - Fixed `xu.scope` deferred join, slice sink bounds, raw-pointer aliasing, vec map/interface handling, and block drop order (`src/xu/lower/`, `src/xu/mir/`).
+  - Hardened worker rollback, syscall bounds, `O_CLOEXEC`, micro-stack eligibility, seed-keyed string hashing, Windows `pread` errors, `G_ENVP` publication, and raw OOM exit (`src/runtime/core/`).
+  - Fixed Win64 `XMM` unwind saves, `chkstk` underflow, inline-asm barriers, dual-return definitions, conservative IPA/post-pipeline fixpoints, `f64` generic instance local-type isolation, AST/fn cache & dependency fetch hardening, and `text/template` `{{block}}` redefinition override (`src/text/template/exec.xu`).
+- **Verification**:
+  - Verified `Gen2 == Gen3` self-host fixed point, `check_compiler_layers.py` (`exceptions=0`), `check_release_identity.py --require-cli` (`0.21.1`, `Gen3`), `module_versions.py --check-release`, `make check-anti-overfit`, and `make audit-anti-overfit` (354 targets, 24 perturbation pairs, 0 cliffs, 0 equiv mismatches).
+
+---
+
 ## Xu 0.21.0
 
 - **Compile Speed & Compiler Memory**:
