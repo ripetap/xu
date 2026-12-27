@@ -1488,24 +1488,72 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
             cand_ready = true
         }
         mir_fill_bool($&w.touched, nb, false)
+        mir_fill_bool($&w.seed, nb, false)
         w.dt_ready = false
         ifc_collect_info(f, w)
         $safe_ptr := []bool{}
         $safe_ptr_ready := false
         $hit := false
         for bi in 0:f.blocks.len {
-            if f.blocks[bi].tkind == mir.TKIND_BRANCH &&
-               ((has_pure && ifc_try(f, bi, w)) ||
-                (has_ptr && (ifc_try_ptr_load(f, bi, w) || ifc_try_ptr_store(f, bi, w) ||
-                             ifc_try_ptr_store_tri(f, bi, w, $&safe_ptr, $&safe_ptr_ready) ||
-                             ifc_try_checked_ptr_load(f, bi, w)))) {
-                hit = true
-                w.dt_ready = false
-                count += 1
+            if (iter == 0 || (bi < w.dirty.len && w.dirty[bi])) && f.blocks[bi].tkind == mir.TKIND_BRANCH {
+                orig_tb := f.blocks[bi].tb
+                orig_tc := f.blocks[bi].tc
+                if (has_pure && ifc_try(f, bi, w)) ||
+                   (has_ptr && (ifc_try_ptr_load(f, bi, w) || ifc_try_ptr_store(f, bi, w) ||
+                                ifc_try_ptr_store_tri(f, bi, w, $&safe_ptr, $&safe_ptr_ready) ||
+                                ifc_try_checked_ptr_load(f, bi, w))) {
+                    hit = true
+                    w.dt_ready = false
+                    count += 1
+                    w.seed[bi] = true
+                    if orig_tb >= 0 && orig_tb < nb { w.seed[orig_tb] = true }
+                    if orig_tc >= 0 && orig_tc < nb { w.seed[orig_tc] = true }
+                }
             }
         }
         if !hit {
             <-
+        }
+        if iter < 15 {
+            mir_fill_bool($&w.hop1, nb, false)
+            mir_fill_bool($&w.dirty, nb, false)
+            for b in 0:nb {
+                if w.touched[b] || w.seed[b] {
+                    w.hop1[b] = true
+                }
+            }
+            for b in 0:nb {
+                if w.hop1[b] { -> }
+                sc := mir.block_succ_count(f, b)
+                for si in 0:sc {
+                    s := mir.block_succ_at(f, b, si)
+                    if s >= 0 && s < nb && (w.touched[s] || w.seed[s]) {
+                        w.hop1[b] = true
+                        <-
+                    }
+                }
+            }
+            $any_dirty_br := false
+            for b in 0:nb {
+                $d := w.hop1[b]
+                if !d {
+                    sc := mir.block_succ_count(f, b)
+                    for si in 0:sc {
+                        s := mir.block_succ_at(f, b, si)
+                        if s >= 0 && s < nb && w.hop1[s] {
+                            d = true
+                            <-
+                        }
+                    }
+                }
+                w.dirty[b] = d
+                if d && f.blocks[b].tkind == mir.TKIND_BRANCH {
+                    any_dirty_br = true
+                }
+            }
+            if !any_dirty_br {
+                <-
+            }
         }
     }
     for _ in 0:4 {

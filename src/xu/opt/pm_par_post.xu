@@ -149,79 +149,12 @@ fn pm_post_dfe_part2_fn(
     licm_w $&LicmWork,
     do_vec bool, ps $&PmPassStats
 ) {
-    $has_be := pm_fn_has_backedge(f)
-    if has_be && cfg.opt64 && (cfg.is_arm64 || cfg.is_x64) && pm_ps_b(ps, PS_BIT_SCAN_LOOPS, opt_bit_scan_loops(f)) {
-        simplify_cfg(f)
-        pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
-        has_be = pm_fn_has_backedge(f)
-    }
-    if cfg.opt64 {
-        if (cfg.is_arm64 || cfg.is_x64) && pm_ps_b(ps, PS_COMBINE_LE_BYTE_LOADS, opt_combine_le_byte_loads_arch(f, cfg.is_arm64)) {
-            pm_par_fold_gvn(cfg, f, fold_w, gvn_w, false, ps)
-        }
-        if pm_ps_b(ps, PS_BIT_COND_XOR, opt_bit_cond_xor_arch(f, cfg.is_arm64)) {
-            pm_par_fold_gvn(cfg, f, fold_w, gvn_w, false, ps)
-        }
-        if pm_ps_b(ps, PS_REASSOC_XOR_TREES, opt_reassoc_xor_trees(f)) {
-            pm_par_fold_gvn(cfg, f, fold_w, gvn_w, false, ps)
-        }
-        if pm_ps_b(ps, PS_REASSOC_DEP_ADD_TREE, opt_reassoc_dep_add_tree(f)) {
-            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
-        }
-        if has_be && cfg.do_carry && pm_ps_b(ps, PS_LOOP_CARRY, opt_loop_carry_with(f, licm_w)) {
-            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
-        }
-        if cfg.do_carry && pm_ps_b(ps, PS_REASSOC_MINMAX_RECURRENCE, opt_reassoc_minmax_recurrence(f)) {
-            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
-        }
-    }
-    if cfg.is_rv32 {
-        pm_par_fold_ptr_offs(cfg, f, ps)
-    }
-    if cfg.opt64 {
-        _ := pm_ps_b(ps, PS_GROUP_SAME_BASE_STORES, opt_group_same_base_stores(f))
-    }
-    if has_be && cfg.do_licm && cfg.opt_size == 0 {
-        _ := pm_ps_b(ps, PS_HOIST_LOOP_CONSTS, opt_hoist_loop_consts(f, cfg.is_arm64))
-    }
-    if cfg.opt64 && cfg.use_ra {
-        _ := pm_ps_b(ps, PS_SINK_COLD_STR_CONSTS, opt_sink_cold_str_consts(f))
-    }
-    simplify_cfg(f)
-    if cfg.use_ra && cfg.opt64 && cfg.is_arm64 {
-        _ := pm_ps_b(ps, PS_FUSE_CCMP_BRANCHES, opt_fuse_ccmp_branches(f))
-    }
-    if do_vec {
-        _ := pm_ps_b(ps, PS_INLINE_SMALL_VEC_CALLS, opt_inline_small_vec_calls(f))
-        if has_be && pm_ps_b(ps, PS_LOOP_VEC, opt_loop_vec_with_arch(f, licm_w, cfg.is_arm64)) {
-            if pm_ps_b(ps, PS_FOLD_LOOP_IV_VRP, opt_fold_loop_iv_vrp(f)) {
-                opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
-                simplify_cfg(f)
-            }
-        }
-        _ := pm_ps_b(ps, PS_SLP, opt_slp(f))
-    }
-    _ := pm_ps_b(ps, PS_MERGE_PANIC_BLOCKS, opt_merge_panic_blocks(f))
-    if cfg.opt64 && cfg.do_divc {
-        _ := pm_ps_b(ps, PS_FOLD_DOM_MOD, opt_fold_dom_mod(f))
-    }
-    if cfg.use_ra && cfg.is_arm64 {
-        _ := pm_ps_b(ps, PS_SINK_MUL_ADD, opt_sink_mul_add(f))
-    } else if cfg.use_ra && cfg.is_x64 && cfg.has_fused_alu && !cfg.no_sse {
-        _ := pm_ps_b(ps, PS_SINK_MUL_ADD, opt_sink_mul_add_fp(f))
-    }
-    if cfg.use_ra && (cfg.is_arm64 || cfg.is_x64) {
-        _ := pm_ps_b(ps, PS_SINK_ADDR_SHL, opt_sink_addr_shl(f, cfg.is_arm64))
-    }
-    if cfg.use_ra && cfg.opt64 && cfg.do_ra_split {
-        _ := pm_ps_b(ps, PS_RA_SPLIT, opt_ra_split(f, cfg.is_arm64))
-        if has_be { _ := pm_ps_b(ps, PS_SPLIT_HOT_LOOP_LOCALS, opt_split_hot_loop_locals(f)) }
-    }
-    if cfg.use_ra && cfg.opt64 && cfg.do_jtab && (cfg.is_arm64 || cfg.is_x64) {
-        _ := pm_ps_b(ps, PS_DISPATCH_JTAB, opt_dispatch_jtab_arch(f, cfg.is_arm64))
-    }
-    empty := []int{}
-    reorder_blocks_out_of_line(f, &empty)
+    empty_pk := []string{}
+    $empty_pc := [][]int{}
+    $empty_mk := []string{}
+    $tv_unused := false
+    $no_pt := pm_pt_post(false)
+    pm_post_dfe_part2_fn_ex(cfg, f, -1, fold_w, gvn_w, licm_w, do_vec, &empty_pk, $&empty_pc, $&empty_mk, $&tv_unused, ps, $&no_pt)
 }
 
 fn pm_par_post_worker(batch_in ParPostBatch, out_ch chan ParPostOutBatch) {

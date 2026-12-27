@@ -299,6 +299,12 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
         order[j + 1] = key
     }
 
+    $any_promoted := false
+    $blk_dirty := []bool{}
+    blk_dirty.resize_zero(nb)
+    $hdr_blocked := []bool{}
+    hdr_blocked.resize_zero(nb)
+
     for oi in 0:order.len {
         lidx := order[oi]
         if !cand_lp[lidx] {
@@ -306,7 +312,7 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
         }
         lp := &loops[lidx]
         h := lp.header
-        if h <= 0 || h >= nb || !w.reach[h] {
+        if h <= 0 || h >= nb || !w.reach[h] || hdr_blocked[h] {
             ->
         }
         $bad_lp := false
@@ -320,7 +326,7 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
         }
         for bi_i in 0:lp.blocks.len {
             b := lp.blocks[bi_i]
-            if b < 0 || b >= nb || (b < w.blk_unk.len && w.blk_unk[b]) {
+            if b < 0 || b >= nb || blk_dirty[b] || (b < w.blk_unk.len && w.blk_unk[b]) {
                 bad_lp = true
                 <-
             }
@@ -388,6 +394,17 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
             }
         }
         if irreducible || ext_preds.len == 0 || (lp.body.len > 0 && lp.body[0]) {
+            ->
+        }
+        $pred_dirty := false
+        for ei in 0:ext_preds.len {
+            ep := ext_preds[ei]
+            if ep >= 0 && ep < nb && blk_dirty[ep] {
+                pred_dirty = true
+                <-
+            }
+        }
+        if pred_dirty {
             ->
         }
 
@@ -687,7 +704,7 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
                 }
                 if !safe {
                     for db in 0:nb {
-                        if !w.reach[db] || (db < lp.body.len && lp.body[db]) || !licm_dom(f, db, h, w) {
+                        if !w.reach[db] || blk_dirty[db] || (db < lp.body.len && lp.body[db]) || !licm_dom(f, db, h, w) {
                             ->
                         }
                         $di := f.blocks[db].head
@@ -741,7 +758,7 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
             if !safe {
                 // Non-scoped pointers are only promoted when a dominating non-loop store proves writable memory.
                 for db in 0:nb {
-                    if !w.reach[db] || (db < lp.body.len && lp.body[db]) || !licm_dom(f, db, h, w) {
+                    if !w.reach[db] || blk_dirty[db] || (db < lp.body.len && lp.body[db]) || !licm_dom(f, db, h, w) {
                         ->
                     }
                     $di := f.blocks[db].head
@@ -828,7 +845,7 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
                base_t >= 0 && base_t < nt && w.def_cnt[base_t] == 1 {
                 b_ii := w.def_ii[base_t]
                 b_blk := w.def_blk[base_t]
-                if b_ii >= 0 && b_blk >= 0 && b_blk < nb && !(b_blk < lp.body.len && lp.body[b_blk]) && licm_dom(f, b_blk, h, w) {
+                if b_ii >= 0 && b_blk >= 0 && b_blk < nb && !blk_dirty[b_blk] && !(b_blk < lp.body.len && lp.body[b_blk]) && licm_dom(f, b_blk, h, w) {
                     bins := ~f.instrs[b_ii]
                     if bins.kind == mir.MI_LOAD_PTR && bins.c == 0 && licm_wbytes(bins.d) == 8 {
                         desc_t := bins.b
@@ -1346,9 +1363,25 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
                 }
             }
         }
-        << true
+        any_promoted = true
+        for bi_i in 0:lp.blocks.len {
+            bd := lp.blocks[bi_i]
+            if bd >= 0 && bd < nb { blk_dirty[bd] = true }
+        }
+        for ei in 0:ext_preds.len {
+            ep := ext_preds[ei]
+            if ep >= 0 && ep < nb { blk_dirty[ep] = true }
+        }
+        for ei in 0:exit_targets.len {
+            ex := exit_targets[ei]
+            if ex >= 0 && ex < nb { hdr_blocked[ex] = true }
+        }
+        for ci in 0:sel_idx.len {
+            gb := all_cands[sel_idx[ci]].guard_b_blk
+            if gb >= 0 && gb < nb { blk_dirty[gb] = true }
+        }
     }
-    << false
+    << any_promoted
 }
 
 fn lp_peel_copy(f &mir.MFn, w &LicmWork, init_v int) int {

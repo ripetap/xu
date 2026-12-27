@@ -162,3 +162,230 @@ pub fn pm_run_post_rotr_par(pm $&PassManager, mir_unit $&mir.Mir, fn_hit &[]bool
     }
     pm_run_eligible_cleanup_par(pm, mir_unit, &eligible, 3, false)
 }
+
+fn pm_post_dfe_part2_fn_ex(
+    cfg &PipelineConfig,
+    f $&mir.MFn,
+    fi int,
+    fold_w $&FoldWork,
+    gvn_w $&GvnWork,
+    licm_w $&LicmWork,
+    do_vec bool,
+    pgo_keys &[]string,
+    pgo_counts $&[][]int,
+    map_keys $&[]string,
+    tv_failed $&bool,
+    ps $&PmPassStats,
+    pt $&PmPassTimings
+) {
+    $pt0 := pm_pt_t0(pt)
+    $has_be := pm_fn_has_backedge(f)
+    if has_be && cfg.opt64 && (cfg.is_arm64 || cfg.is_x64) && pm_ps_b(ps, PS_BIT_SCAN_LOOPS, opt_bit_scan_loops(f)) {
+        simplify_cfg(f)
+        pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, true, tv_failed, ps)
+        has_be = pm_fn_has_backedge(f)
+    }
+    if cfg.opt64 {
+        pm_pt_step(pt, PT_POST_FUSE_LOOPS, $&pt0)
+        if (cfg.is_arm64 || cfg.is_x64) && pm_ps_b(ps, PS_COMBINE_LE_BYTE_LOADS, opt_combine_le_byte_loads_arch(f, cfg.is_arm64)) {
+            pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, false, tv_failed, ps)
+        }
+        pm_pt_step(pt, PT_POST_NARROW_BYTE_LOAD, $&pt0)
+        $bit_ch := false
+        if !cfg.verify_mir {
+            bit_ch = pm_ps_b(ps, PS_BIT_COND_XOR, opt_bit_cond_xor_arch(f, cfg.is_arm64))
+        } else {
+            snap_b := tv_snap_bit_algebra_fn(f)
+            bit_ch = pm_ps_b(ps, PS_BIT_COND_XOR, opt_bit_cond_xor_arch(f, cfg.is_arm64))
+            $errs_b := []string{}
+            if !tv_verify_bit_algebra_fn(f, &snap_b, bit_ch, $&errs_b) {
+                _ := tv_report_errs(&errs_b)
+                *tv_failed = true
+            }
+        }
+        if bit_ch {
+            pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, false, tv_failed, ps)
+        }
+        if pm_ps_b(ps, PS_REASSOC_XOR_TREES, opt_reassoc_xor_trees(f)) {
+            pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, false, tv_failed, ps)
+        }
+        if pm_ps_b(ps, PS_REASSOC_DEP_ADD_TREE, opt_reassoc_dep_add_tree(f)) {
+            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
+        }
+        if has_be && cfg.do_carry && pm_ps_b(ps, PS_LOOP_CARRY, opt_loop_carry_with(f, licm_w)) {
+            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
+        }
+        if cfg.do_carry && pm_ps_b(ps, PS_REASSOC_MINMAX_RECURRENCE, opt_reassoc_minmax_recurrence(f)) {
+            opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
+        }
+    }
+    pm_pt_step(pt, PT_POST_BIT_REASSOC_CARRY, $&pt0)
+    if cfg.is_rv32 {
+        pm_par_fold_ptr_offs(cfg, f, ps)
+    }
+    if cfg.opt64 {
+        _ := pm_ps_b(ps, PS_GROUP_SAME_BASE_STORES, opt_group_same_base_stores(f))
+    }
+    pm_pt_step(pt, PT_POST_NONNEG_GROUP_PRINT, $&pt0)
+    if has_be && cfg.do_licm && cfg.opt_size == 0 {
+        _ := pm_ps_b(ps, PS_HOIST_LOOP_CONSTS, opt_hoist_loop_consts(f, cfg.is_arm64))
+    }
+    if cfg.opt64 && cfg.use_ra {
+        _ := pm_ps_b(ps, PS_SINK_COLD_STR_CONSTS, opt_sink_cold_str_consts(f))
+    }
+    simplify_cfg(f)
+    if cfg.use_ra && cfg.opt64 && cfg.is_arm64 {
+        _ := pm_ps_b(ps, PS_FUSE_CCMP_BRANCHES, opt_fuse_ccmp_branches(f))
+    }
+    pm_pt_step(pt, PT_POST_HOIST_SINK_CFG_CCMP, $&pt0)
+    if do_vec {
+        _ := pm_ps_b(ps, PS_INLINE_SMALL_VEC_CALLS, opt_inline_small_vec_calls(f))
+        if has_be && pm_ps_b(ps, PS_LOOP_VEC, opt_loop_vec_with_arch(f, licm_w, cfg.is_arm64)) {
+            if pm_ps_b(ps, PS_FOLD_LOOP_IV_VRP, opt_fold_loop_iv_vrp(f)) {
+                opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
+                simplify_cfg(f)
+            }
+        }
+        pm_pt_step(pt, PT_POST_LOOP_VEC, $&pt0)
+        if !cfg.verify_mir {
+            _ := pm_ps_b(ps, PS_SLP, opt_slp(f))
+        } else {
+            snap_s := tv_snap_slp_fn(f)
+            slp_ch := pm_ps_b(ps, PS_SLP, opt_slp(f))
+            $errs_s := []string{}
+            if !tv_verify_slp_fn(f, &snap_s, slp_ch, $&errs_s) {
+                _ := tv_report_errs(&errs_s)
+                *tv_failed = true
+            }
+        }
+        pm_pt_step(pt, PT_POST_SLP, $&pt0)
+    }
+    has_pgo := cfg.emit_pgo_map ||
+        (fi >= 0 && fi < pgo_keys.len && pgo_keys[fi].len > 0) ||
+        (fi >= 0 && fi < pgo_counts.len && pgo_counts[fi].len > 0)
+    if !has_pgo {
+        _ := pm_ps_b(ps, PS_MERGE_PANIC_BLOCKS, opt_merge_panic_blocks(f))
+    }
+    pm_pt_step(pt, PT_POST_MERGE_PANIC, $&pt0)
+    if cfg.opt64 && cfg.do_divc {
+        _ := pm_ps_b(ps, PS_FOLD_DOM_MOD, opt_fold_dom_mod(f))
+    }
+    if cfg.use_ra && cfg.is_arm64 {
+        _ := pm_ps_b(ps, PS_SINK_MUL_ADD, opt_sink_mul_add(f))
+    } else if cfg.use_ra && cfg.is_x64 && cfg.has_fused_alu && !cfg.no_sse {
+        _ := pm_ps_b(ps, PS_SINK_MUL_ADD, opt_sink_mul_add_fp(f))
+    }
+    if cfg.use_ra && (cfg.is_arm64 || cfg.is_x64) {
+        _ := pm_ps_b(ps, PS_SINK_ADDR_SHL, opt_sink_addr_shl(f, cfg.is_arm64))
+    }
+    pm_pt_step(pt, PT_POST_SINK_MUL_ADDR, $&pt0)
+    if cfg.use_ra && cfg.opt64 && cfg.do_ra_split {
+        _ := pm_ps_b(ps, PS_RA_SPLIT, opt_ra_split(f, cfg.is_arm64))
+        if has_be { _ := pm_ps_b(ps, PS_SPLIT_HOT_LOOP_LOCALS, opt_split_hot_loop_locals(f)) }
+    }
+    pm_pt_step(pt, PT_POST_RA_SPLIT, $&pt0)
+    if cfg.use_ra && cfg.opt64 && cfg.do_jtab && (cfg.is_arm64 || cfg.is_x64) && !has_pgo {
+        _ := pm_ps_b(ps, PS_DISPATCH_JTAB, opt_dispatch_jtab_arch(f, cfg.is_arm64))
+    }
+    pm_pt_step(pt, PT_POST_JTAB, $&pt0)
+    if cfg.emit_pgo_map {
+        map_keys.push(pgo_cfg_key(f))
+        $ordinal := 0
+        for bi in 0:f.blocks.len {
+            if f.blocks[bi].tkind == mir.TKIND_BRANCH {
+                f.blocks[bi].pgo_ordinal = ordinal
+                ordinal += 1
+            }
+        }
+    }
+    show_cfg := cfg.dump_cfg.len > 0 && (cfg.dump_cfg == "*" || cfg.dump_cfg == f.label)
+    has_pk := fi >= 0 && fi < pgo_keys.len && pgo_keys[fi].len > 0
+    if show_cfg || has_pk {
+        key := pgo_cfg_key(f)
+        if show_cfg { println("fn " + f.label + " " + key) }
+        if has_pk {
+            if pgo_keys[fi] == key && layout_edge_profile(f, &pgo_counts[fi]) {
+                pm_pt_step(pt, PT_POST_LAYOUT, $&pt0)
+                <<
+            }
+            eprintln("xu build: ignoring mismatched edge profile for " + f.label)
+            pgo_counts[fi] = []int{}
+        }
+    }
+    if fi >= 0 && fi < pgo_counts.len && pgo_counts[fi].len > 0 {
+        reorder_blocks_out_of_line(f, &pgo_counts[fi])
+    } else {
+        empty := []int{}
+        reorder_blocks_out_of_line(f, &empty)
+    }
+    pm_pt_step(pt, PT_POST_LAYOUT, $&pt0)
+}
+
+struct ParFastBatch {
+    supports_v128 bool
+    items []ParPostItem
+}
+
+struct ParFastOutBatch {
+    items []ParPostItem
+}
+
+fn pm_par_fast_worker(batch_in ParFastBatch, out_ch chan ParFastOutBatch) {
+    $batch := batch_in
+    $fold_w := fold_work_new()
+    for ji in 0:batch.items.len {
+        opt_fold_with($&batch.items[ji].mf, $&fold_w)
+        simplify_cfg($&batch.items[ji].mf)
+        if !batch.supports_v128 {
+            _ := opt_v128_scalarize($&batch.items[ji].mf)
+        }
+    }
+    out_ch <- ParFastOutBatch{items: core.slice_take($&batch.items)}
+}
+
+pub fn pm_run_fast_par(pm $&PassManager, mir_unit $&mir.Mir, fn_hit &[]bool) bool {
+    $eligible := []int{}
+    for fi in 0:mir_unit.fns.len {
+        if fi < fn_hit.len && fn_hit[fi] { -> }
+        eligible.push(fi)
+    }
+    $can_par := !pm.cfg.verify_mir && pm.cfg.dump_cfg.len == 0 && !pm.cfg.pass_stats &&
+                pm.cfg.jobs > 1 && pm_par_eligible_ok(mir_unit, &eligible)
+    nworkers := pm_par_pick_workers(mir_unit, &eligible, pm.cfg.jobs)
+    if !can_par || nworkers <= 1 {
+        for ei in 0:eligible.len {
+            fi := eligible[ei]
+            opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
+            simplify_cfg($&mir_unit.fns[fi])
+        }
+        if !pm.cfg.supports_v128 {
+            for ei in 0:eligible.len {
+                fi := eligible[ei]
+                _ := pm_ps_b($&pm.stats, PS_V128_SCALARIZE, opt_v128_scalarize($&mir_unit.fns[fi]))
+            }
+        }
+        << pm_verify_stage(pm, mir_unit, "pre-codegen")
+    }
+    buckets := pm_par_lpt_buckets(mir_unit, &eligible, nworkers)
+    out_ch := chan ParFastOutBatch{cap: nworkers}
+    for wid in 0:nworkers {
+        $items := []ParPostItem{}
+        items.reserve(buckets[wid].len)
+        for ei in 0:buckets[wid].len {
+            fi := buckets[wid][ei]
+            items.push(ParPostItem{fi: fi, mf: mir.mfn_take($&mir_unit.fns[fi])})
+        }
+        xu pm_par_fast_worker(ParFastBatch{
+            supports_v128: pm.cfg.supports_v128,
+            items: items
+        }, out_ch)
+    }
+    for _ in 0:nworkers {
+        $done := <-out_ch
+        for di in 0:done.items.len {
+            fi := done.items[di].fi
+            mir_unit.fns[fi] = mir.mfn_take($&done.items[di].mf)
+        }
+    }
+    << pm_verify_stage(pm, mir_unit, "pre-codegen")
+}

@@ -76,6 +76,9 @@ pub struct IfcWork {
     npred []int
     pred1 []int
     touched []bool
+    dirty []bool
+    hop1 []bool
+    seed []bool
     ndef []int
     ub []int
     defi []int
@@ -95,6 +98,9 @@ pub fn ifc_work_new() IfcWork {
         npred: []int{},
         pred1: []int{},
         touched: []bool{},
+        dirty: []bool{},
+        hop1: []bool{},
+        seed: []bool{},
         ndef: []int{},
         ub: []int{},
         defi: []int{},

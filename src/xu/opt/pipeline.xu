@@ -1016,124 +1016,10 @@ pub fn pm_run_post_dfe(
         }
     }
     if !did_par_post {
-      for fi in 0:mir_unit.fns.len {
-        if fi < fn_hit.len && fn_hit[fi] { -> }
-        $pt0 := pm_pt_t0(&pt)
-        $has_be := pm_fn_has_backedge(&mir_unit.fns[fi])
-        if has_be && pm.cfg.opt64 && (pm.cfg.is_arm64 || pm.cfg.is_x64) && pm_ps_b($&pm.stats, PS_BIT_SCAN_LOOPS, opt_bit_scan_loops($&mir_unit.fns[fi])) {
-            simplify_cfg($&mir_unit.fns[fi])
-            pm_fold_gvn(pm, $&mir_unit.fns[fi], true)
-            has_be = pm_fn_has_backedge(&mir_unit.fns[fi])
+        for fi in 0:mir_unit.fns.len {
+            if fi < fn_hit.len && fn_hit[fi] { -> }
+            pm_post_dfe_part2_fn_ex(&pm.cfg, $&mir_unit.fns[fi], fi, $&pm.fold_w, $&pm.gvn_w, $&pm.licm_w, do_vec, pgo_keys, pgo_counts, map_keys, $&pm.tv_failed, $&pm.stats, $&pt)
         }
-        if pm.cfg.opt64 {
-            pm_pt_step($&pt, PT_POST_FUSE_LOOPS, $&pt0)
-            if (pm.cfg.is_arm64 || pm.cfg.is_x64) && pm_ps_b($&pm.stats, PS_COMBINE_LE_BYTE_LOADS, opt_combine_le_byte_loads_arch($&mir_unit.fns[fi], pm.cfg.is_arm64)) {
-                pm_fold_gvn(pm, $&mir_unit.fns[fi], false)
-            }
-            pm_pt_step($&pt, PT_POST_NARROW_BYTE_LOAD, $&pt0)
-            if pm_run_bit_algebra_tv(pm, $&mir_unit.fns[fi]) {
-                pm_fold_gvn(pm, $&mir_unit.fns[fi], false)
-            }
-            if pm_ps_b($&pm.stats, PS_REASSOC_XOR_TREES, opt_reassoc_xor_trees($&mir_unit.fns[fi])) {
-                pm_fold_gvn(pm, $&mir_unit.fns[fi], false)
-            }
-            if pm_ps_b($&pm.stats, PS_REASSOC_DEP_ADD_TREE, opt_reassoc_dep_add_tree($&mir_unit.fns[fi])) {
-                opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-            }
-            if has_be && pm.cfg.do_carry && pm_ps_b($&pm.stats, PS_LOOP_CARRY, opt_loop_carry_with($&mir_unit.fns[fi], $&pm.licm_w)) {
-                opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-            }
-            if pm.cfg.do_carry && pm_ps_b($&pm.stats, PS_REASSOC_MINMAX_RECURRENCE, opt_reassoc_minmax_recurrence($&mir_unit.fns[fi])) {
-                opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-            }
-        }
-        pm_pt_step($&pt, PT_POST_BIT_REASSOC_CARRY, $&pt0)
-        if pm.cfg.is_rv32 {
-            pm_fold_ptr_offs(pm, $&mir_unit.fns[fi])
-        }
-        if pm.cfg.opt64 {
-            _ := pm_ps_b($&pm.stats, PS_GROUP_SAME_BASE_STORES, opt_group_same_base_stores($&mir_unit.fns[fi]))
-        }
-        pm_pt_step($&pt, PT_POST_NONNEG_GROUP_PRINT, $&pt0)
-        if has_be && pm.cfg.do_licm && pm.cfg.opt_size == 0 {
-            _ := pm_ps_b($&pm.stats, PS_HOIST_LOOP_CONSTS, opt_hoist_loop_consts($&mir_unit.fns[fi], pm.cfg.is_arm64))
-        }
-        if pm.cfg.opt64 && pm.cfg.use_ra {
-            _ := pm_ps_b($&pm.stats, PS_SINK_COLD_STR_CONSTS, opt_sink_cold_str_consts($&mir_unit.fns[fi]))
-        }
-        simplify_cfg($&mir_unit.fns[fi])
-        if pm.cfg.use_ra && pm.cfg.opt64 && pm.cfg.is_arm64 {
-            _ := pm_ps_b($&pm.stats, PS_FUSE_CCMP_BRANCHES, opt_fuse_ccmp_branches($&mir_unit.fns[fi]))
-        }
-        pm_pt_step($&pt, PT_POST_HOIST_SINK_CFG_CCMP, $&pt0)
-        if do_vec {
-            _ := pm_ps_b($&pm.stats, PS_INLINE_SMALL_VEC_CALLS, opt_inline_small_vec_calls($&mir_unit.fns[fi]))
-            if has_be && pm_ps_b($&pm.stats, PS_LOOP_VEC, opt_loop_vec_with_arch($&mir_unit.fns[fi], $&pm.licm_w, pm.cfg.is_arm64)) {
-                if pm_ps_b($&pm.stats, PS_FOLD_LOOP_IV_VRP, opt_fold_loop_iv_vrp($&mir_unit.fns[fi])) {
-                    opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-                    simplify_cfg($&mir_unit.fns[fi])
-                }
-            }
-            pm_pt_step($&pt, PT_POST_LOOP_VEC, $&pt0)
-            pm_run_slp_tv(pm, $&mir_unit.fns[fi])
-            pm_pt_step($&pt, PT_POST_SLP, $&pt0)
-        }
-        if !pm.cfg.emit_pgo_map && !(pgo_keys.len > 0 && pgo_keys[fi].len > 0) && !(pgo_counts.len > 0 && pgo_counts[fi].len > 0) {
-            _ := pm_ps_b($&pm.stats, PS_MERGE_PANIC_BLOCKS, opt_merge_panic_blocks($&mir_unit.fns[fi]))
-        }
-        pm_pt_step($&pt, PT_POST_MERGE_PANIC, $&pt0)
-        if pm.cfg.opt64 && pm.cfg.do_divc {
-            _ := pm_ps_b($&pm.stats, PS_FOLD_DOM_MOD, opt_fold_dom_mod($&mir_unit.fns[fi]))
-        }
-        if pm.cfg.use_ra && pm.cfg.is_arm64 {
-            _ := pm_ps_b($&pm.stats, PS_SINK_MUL_ADD, opt_sink_mul_add($&mir_unit.fns[fi]))
-        } else if pm.cfg.use_ra && pm.cfg.is_x64 && pm.cfg.has_fused_alu && !pm.cfg.no_sse {
-            _ := pm_ps_b($&pm.stats, PS_SINK_MUL_ADD, opt_sink_mul_add_fp($&mir_unit.fns[fi]))
-        }
-        if pm.cfg.use_ra && (pm.cfg.is_arm64 || pm.cfg.is_x64) {
-            _ := pm_ps_b($&pm.stats, PS_SINK_ADDR_SHL, opt_sink_addr_shl($&mir_unit.fns[fi], pm.cfg.is_arm64))
-        }
-        pm_pt_step($&pt, PT_POST_SINK_MUL_ADDR, $&pt0)
-        if pm.cfg.use_ra && pm.cfg.opt64 && pm.cfg.do_ra_split {
-            _ := pm_ps_b($&pm.stats, PS_RA_SPLIT, opt_ra_split($&mir_unit.fns[fi], pm.cfg.is_arm64))
-            if has_be { _ := pm_ps_b($&pm.stats, PS_SPLIT_HOT_LOOP_LOCALS, opt_split_hot_loop_locals($&mir_unit.fns[fi])) }
-        }
-        pm_pt_step($&pt, PT_POST_RA_SPLIT, $&pt0)
-        if pm.cfg.use_ra && pm.cfg.opt64 && pm.cfg.do_jtab && (pm.cfg.is_arm64 || pm.cfg.is_x64) && !pm.cfg.emit_pgo_map && !(pgo_keys.len > 0 && pgo_keys[fi].len > 0) && !(pgo_counts.len > 0 && pgo_counts[fi].len > 0) {
-            _ := pm_ps_b($&pm.stats, PS_DISPATCH_JTAB, opt_dispatch_jtab_arch($&mir_unit.fns[fi], pm.cfg.is_arm64))
-        }
-        pm_pt_step($&pt, PT_POST_JTAB, $&pt0)
-        if pm.cfg.emit_pgo_map {
-            map_keys.push(pgo_cfg_key(&mir_unit.fns[fi]))
-            $ordinal := 0
-            for bi in 0:mir_unit.fns[fi].blocks.len {
-                if mir_unit.fns[fi].blocks[bi].tkind == mir.TKIND_BRANCH {
-                    mir_unit.fns[fi].blocks[bi].pgo_ordinal = ordinal
-                    ordinal += 1
-                }
-            }
-        }
-        show_cfg := pm.cfg.dump_cfg.len > 0 && (pm.cfg.dump_cfg == "*" || pm.cfg.dump_cfg == mir_unit.fns[fi].label)
-        if show_cfg || (pgo_keys.len > 0 && pgo_keys[fi].len > 0) {
-            key := pgo_cfg_key(&mir_unit.fns[fi])
-            if show_cfg { println("fn " + mir_unit.fns[fi].label + " " + key) }
-            if pgo_keys.len > 0 && pgo_keys[fi].len > 0 {
-                if pgo_keys[fi] == key && layout_edge_profile($&mir_unit.fns[fi], &pgo_counts[fi]) {
-                    pm_pt_step($&pt, PT_POST_LAYOUT, $&pt0)
-                    ->
-                }
-                eprintln("xu build: ignoring mismatched edge profile for " + mir_unit.fns[fi].label)
-                pgo_counts[fi] = []int{}
-            }
-        }
-        if pgo_counts.len > 0 && pgo_counts[fi].len > 0 {
-            reorder_blocks_out_of_line($&mir_unit.fns[fi], &pgo_counts[fi])
-        } else {
-            empty := []int{}
-            reorder_blocks_out_of_line($&mir_unit.fns[fi], &empty)
-        }
-        pm_pt_step($&pt, PT_POST_LAYOUT, $&pt0)
-      }
     }
     $pt0 := pm_pt_t0(&pt)
     if pm.cfg.do_err_reg2 {
@@ -1432,16 +1318,5 @@ fn pm_par_pick_workers(mir_unit &mir.Mir, eligible &[]int, jobs int) int {
 // Fast development profile (`--fast` / `XU_FAST_DEV=1`): constant folding and
 // CFG simplification without heavy cross-function or loop optimization passes.
 pub fn pm_run_fast(pm $&PassManager, mir_unit $&mir.Mir, fn_hit &[]bool) bool {
-    for fi in 0:mir_unit.fns.len {
-        if fi < fn_hit.len && fn_hit[fi] { -> }
-        opt_fold_with($&mir_unit.fns[fi], $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-        simplify_cfg($&mir_unit.fns[fi])
-    }
-    if !pm.cfg.supports_v128 {
-        for fi in 0:mir_unit.fns.len {
-            if fi < fn_hit.len && fn_hit[fi] { -> }
-            _ := pm_ps_b($&pm.stats, PS_V128_SCALARIZE, opt_v128_scalarize($&mir_unit.fns[fi]))
-        }
-    }
-    << pm_verify_stage(pm, mir_unit, "pre-codegen")
+    << pm_run_fast_par(pm, mir_unit, fn_hit)
 }
