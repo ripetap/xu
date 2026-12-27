@@ -750,7 +750,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             }
         }
         if coro_ran {
-            coro_down := opt.opt_coro_stack_recheck_post_opt($&mir_unit, tgt_os == target.OS_WINDOWS)
+            coro_down := opt.opt_coro_stack_recheck_post_opt_ex($&mir_unit, tgt_os == target.OS_WINDOWS, use_ra)
             opt.pm_record_driver_stat($&pm, opt.PS_CORO_STACK, 0, coro_down)
         }
         opt.pass_manager_release($&pm)

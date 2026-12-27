@@ -148,6 +148,7 @@ const MT_FP_SEM_SIGNAL = 192
 const MT_FP_WAIT_ADDR = 200
 const MT_FP_WAKE_SINGLE = 208
 const MT_FP_WAKE_ALL = 216
+const MT_ZEROED_MASK = 224
 const MT_PARK_PTHREAD = 0
 const MT_PARK_DISPATCH_SEM = 1
 const MT_PARK_FUTEX = 2
@@ -236,6 +237,7 @@ const PARK_CHAN_SEND = 6
 const PARK_CHAN_RECV = 7
 const PARK_CHAN_UNBUF = 8
 const PARK_DRAIN_YIELD = 9
+const PARK_SPAWN_WORKER = 10
 
 fn mcache_slot(mt int, wid int) int {
     << mt + MT_MCACHE_OFF + wid * MT_MCACHE_STRIDE
@@ -557,12 +559,27 @@ fn mt_maybe_spawn_worker(s int, mt int, wid int) {
             idle_m := sp - atomic_load(c_ptr(mt + MT_ACTIVE_M))
             if atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE)) > idle_m {
                 spawn_wid = sp
+                zeroed := ld(mt + MT_ZEROED_MASK)
+                if (zeroed & (1 << sp)) == 0 {
+                    mem_zero(m_slot(mt, sp), MT_M_STRIDE)
+                    mem_zero(mcache_slot(mt, sp), MT_MCACHE_STRIDE)
+                    st(mt + MT_ZEROED_MASK, zeroed | (1 << sp))
+                }
                 atomic_store(c_ptr(mt + MT_SPAWNED_M), sp + 1)
                 _ := atomic_add(c_ptr(mt + MT_SPAWNING), 1)
             }
         }
         spin_unlock(G_SCHED_LOCK)
         if spawn_wid <= 0 { << }
+        if wid >= 0 {
+            ms_cur := m_slot(mt, wid)
+            cur_t := atomic_load(c_ptr(ms_cur + MT_M_CUR))
+            if cur_t != 0 && ld(ms_cur + MT_M_G0) != 0 && ld(cur_t + T_IS_TINY) != STACK_TIER_FULL {
+                m_park_switch(mt, cur_t, PARK_SPAWN_WORKER, spawn_wid)
+                if ld(ms_cur + MT_M_PARK_ARG) == 0 { << }
+                ->
+            }
+        }
         if !mt_spawn_worker(mt, wid, spawn_wid) { << }
     }
 }
@@ -887,7 +904,7 @@ fn steal_work(s int, mt int, wid int, out_handoff $&bool) int {
         if rn != 0 {
             $grace := 256
             if xu_target_arch() == ARCH_ARM64 {
-                grace = 1536
+                grace = 256
             } else if xu_target_arch() == ARCH_X64 {
                 grace = 32
             }
@@ -1207,7 +1224,14 @@ fn sched_m_loop(wid int) {
         if pt != 0 {
             st(ms + MT_M_PARK_TASK, 0)
             pm := ld(ms + MT_M_PARK_MODE)
-            if pm == PARK_YIELD {
+            if pm == PARK_SPAWN_WORKER {
+                ok_sp := mt_spawn_worker(mt, wid, ld(ms + MT_M_PARK_ARG))
+                if ok_sp { st(ms + MT_M_PARK_ARG, 1) } else { st(ms + MT_M_PARK_ARG, 0) }
+                atomic_store(c_ptr(ms + MT_M_CUR), pt)
+                if wid == 0 { st(s + S_CUR, pt) }
+                rt_syscall(SYS_TASK_SWITCH, g0, pt, 0, 0, 0, 0)
+                ->
+            } else if pm == PARK_YIELD {
                 if pt == ld(mt + MT_MAIN_TASK) {
                     yielded_main = true
                     atomic_store(c_ptr(mt + MT_MAIN_READY), 1)
@@ -1344,7 +1368,7 @@ fn sched_m_loop(wid int) {
             }
             if holding_spin {
                 $qpause := 16
-                if xu_target_arch() == ARCH_ARM64 { qpause = 256 }
+                if xu_target_arch() == ARCH_ARM64 { qpause = 64 }
                 for _ in 0:qpause {
                     rt_syscall(SYS_CPU_PAUSE, 0, 0, 0, 0, 0, 0)
                 }
