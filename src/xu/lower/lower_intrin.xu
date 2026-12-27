@@ -43,6 +43,7 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
         $args := []int{}
         $arg_nodes := []int{}
         $vals := []int{}
+        $arg_uids := []int{}
         args.push(out)
         $arg := a0
         while arg >= 0 {
@@ -50,21 +51,39 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
             arg_nodes.push(arg)
             vals.push(v)
             args.push(v)
+            $uid := -1
+            if w.okp >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+                uid = w.anf_hold_host_temp(p, tp, arg, v)
+            }
+            arg_uids.push(uid)
             arg = p.nodes[arg].next
         }
         w.call_core(wide, &args)
-        for i in 0:arg_nodes.len {
-            w.drop_host_temp_arg(p, tp, arg_nodes[i], vals[i])
+        $di := arg_nodes.len - 1
+        while di >= 0 {
+            if arg_uids[di] >= 0 {
+                w.anf_drop_owned_now(arg_uids[di])
+            } else {
+                w.drop_host_temp_arg(p, tp, arg_nodes[di], vals[di])
+            }
+            di -= 1
         }
         << out
     }
     if code == -142 || code == -143 {
         $args := []int{}
         $arg_nodes := []int{}
+        $arg_uids := []int{}
         $arg := a0
         while arg >= 0 {
+            v := w.host_arg(p, tp, arg)
             arg_nodes.push(arg)
-            args.push(w.host_arg(p, tp, arg))
+            args.push(v)
+            $uid := -1
+            if w.okp >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+                uid = w.anf_hold_host_temp(p, tp, arg, v)
+            }
+            arg_uids.push(uid)
             arg = p.nodes[arg].next
         }
         $res := -1
@@ -73,8 +92,14 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
         } else {
             res = w.call_core("intrin_find_byte", &args)
         }
-        for i in 0:arg_nodes.len {
-            w.drop_host_temp_arg(p, tp, arg_nodes[i], args[i])
+        $di := arg_nodes.len - 1
+        while di >= 0 {
+            if arg_uids[di] >= 0 {
+                w.anf_drop_owned_now(arg_uids[di])
+            } else {
+                w.drop_host_temp_arg(p, tp, arg_nodes[di], args[di])
+            }
+            di -= 1
         }
         << res
     }

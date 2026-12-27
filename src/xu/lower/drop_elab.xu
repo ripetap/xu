@@ -1,0 +1,883 @@
+@xu/lower
+// 4-point initialization lattice CFG Drop Elaboration with Prefix-Trie
+// Cascading Cleanup Ladders.
+//
+// During single-pass lowering (`use_drop_elab == true`), ownership events are
+// emitted as lightweight `mir.MI_DROP` markers (no premature drop flags, no
+// multi-pass `dyn_found` retries, no inline O(K * M) unwind drop duplication).
+//
+// After lowering finishes a function:
+//   1. Compute CFG reachability and RPO order from bb0.
+//   2. Solve the forward 4-point packed 2-bit lattice fixpoint (30 owners/word):
+//        BOT (0) < UNINIT (1), INIT (2) < MAYBE (3)   [join = bitwise OR]
+//      including branch-sensitive refinement for `DE_OP_SINK_COND`.
+//   3. Allocate runtime `dflg` locals (zeroed at `param_zero_tail` in bb0) ONLY
+//      for owners that reach `LAT_MAYBE` at a drop / overwrite / sink / unwind.
+//   4. Build a deduplicated Prefix-Trie Cascading Cleanup Ladder rooted at a
+//      single shared cold `err_ret_bb` for all reachable `DE_OP_UNWIND` sites.
+//   5. Rewrite reachable blocks containing `MI_DROP` and purge unreachable
+//      markers to `MI_NOP` so ZERO `MI_DROP` survive past lowering.
+
+#xu/mir
+#xu/types
+
+const LAT_BOT = 0
+const LAT_UNINIT = 1
+const LAT_INIT = 2
+const LAT_MAYBE = 3
+
+const DE_OP_INIT = 1         // b = oid
+const DE_OP_MOVE = 2         // b = oid
+const DE_OP_OVERWRITE = 3    // b = oid, c = mode (0 = drop old, 1 = loop slice/str reuse reset)
+const DE_OP_DROP_ONE = 4     // b = oid
+const DE_OP_XUSCOPE_JOIN = 5 // b = si, c = release (0 or 1)
+const DE_OP_SINK_COND = 6    // b = dst_temp, c = oid
+const DE_OP_UNWIND = 7       // b = unwind_idx
+
+const UACT_OWNER = 1
+const UACT_XUSCOPE_WAIT = 2
+const UACT_XUSCOPE_REL = 3
+
+struct ElabOwner {
+    is_ptr_slot bool // false: value at local_addr(slot); true: address word stored in local `slot`
+    slot int
+    lty int
+    ostart int
+    oend int
+    flag_slot int
+}
+
+struct ElabUnwind {
+    bb int
+    err_val int
+    act_kinds []int
+    act_args []int
+}
+
+fn de_lane_get(vec &[]int, oid int) int {
+    word := oid / 30
+    shift := (oid - word * 30) * 2
+    << (vec[word] >> shift) & 3
+}
+
+fn de_lane_set(vec $&[]int, oid int, val int) {
+    word := oid / 30
+    shift := (oid - word * 30) * 2
+    mask := 3 << shift
+    inv := (-1) ^ mask
+    vec[word] = (vec[word] & inv) | ((val & 3) << shift)
+}
+
+fn de_merge(dst $&[]int, src &[]int) bool {
+    $changed := false
+    for i in 0:dst.len {
+        nv := dst[i] | src[i]
+        if nv != dst[i] {
+            dst[i] = nv
+            changed = true
+        }
+    }
+    << changed
+}
+
+fn de_copy_state(src &[]int) []int {
+    $out := []int{}
+    out.reserve(src.len)
+    for i in 0:src.len {
+        out.push(src[i])
+    }
+    << out
+}
+
+fn (w $&Lw) elab_register_local(tp &types.TypedProgram, id int, slot int, lty int) int {
+    while w.l_oid.len <= id {
+        w.l_oid.push(-1)
+    }
+    ostart := w.elab_offs.len
+    w.drop_offsets_into(tp, lty, 0, $&w.elab_offs, $&w.elab_labels)
+    oend := w.elab_offs.len
+    oid := w.elab_owners.len
+    w.elab_owners.push(ElabOwner{
+        is_ptr_slot: false,
+        slot: slot,
+        lty: lty,
+        ostart: ostart,
+        oend: oend,
+        flag_slot: -1
+    })
+    w.l_oid[id] = oid
+    << oid
+}
+
+fn (w $&Lw) elab_register_ptr_temp(tp &types.TypedProgram, pslot int, lty int) int {
+    ostart := w.elab_offs.len
+    w.drop_offsets_into(tp, lty, 0, $&w.elab_offs, $&w.elab_labels)
+    oend := w.elab_offs.len
+    oid := w.elab_owners.len
+    w.elab_owners.push(ElabOwner{
+        is_ptr_slot: true,
+        slot: pslot,
+        lty: lty,
+        ostart: ostart,
+        oend: oend,
+        flag_slot: -1
+    })
+    << oid
+}
+
+fn (w &Lw) elab_oid_of_local(id int) int {
+    if id < 0 || id >= w.l_oid.len {
+        << -1
+    }
+    << w.l_oid[id]
+}
+
+fn (w $&Lw) emit_de_marker(op int, b int, c int) {
+    if !w.open() {
+        <<
+    }
+    if (op == DE_OP_INIT || op == DE_OP_MOVE || op == DE_OP_OVERWRITE || op == DE_OP_DROP_ONE) && b < 0 {
+        <<
+    }
+    $ins := mir.minstr_new(mir.MI_DROP)
+    ins.a = op
+    ins.b = b
+    ins.c = c
+    w.emit(ins)
+}
+
+fn (w $&Lw) emit_unwind_ret(err_val int) {
+    if !w.open() {
+        <<
+    }
+    if w.f.label == "_xu_main" {
+        w.emit_main_drain()
+    }
+    $kinds := []int{}
+    $args := []int{}
+    // 1. Owned locals & xu.scope join/release barriers (matches w.ret order).
+    $ji := w.scope_ids.len - 1
+    while ji >= 0 {
+        jid := w.scope_ids[ji]
+        if jid <= -1000 {
+            kinds.push(UACT_XUSCOPE_WAIT)
+            args.push(-1000 - jid)
+        }
+        ji -= 1
+    }
+    $si := w.scope_ids.len - 1
+    while si >= 0 {
+        id := w.scope_ids[si]
+        if id <= -1000 {
+            kinds.push(UACT_XUSCOPE_REL)
+            args.push(-1000 - id)
+        } else if w.owns(id) && w.lslot[id] >= 0 {
+            oid := w.elab_oid_of_local(id)
+            if oid >= 0 {
+                kinds.push(UACT_OWNER)
+                args.push(oid)
+            }
+        }
+        si -= 1
+    }
+    // 2. Active expression temporaries, innermost first.
+    $ti := w.temp_oids.len - 1
+    while ti >= 0 {
+        toid := w.temp_oids[ti]
+        if toid >= 0 {
+            kinds.push(UACT_OWNER)
+            args.push(toid)
+        }
+        ti -= 1
+    }
+    u_idx := w.elab_unwinds.len
+    w.elab_unwinds.push(ElabUnwind{
+        bb: w.f.active_bb,
+        err_val: err_val,
+        act_kinds: kinds,
+        act_args: args
+    })
+    w.emit_de_marker(DE_OP_UNWIND, u_idx, 0)
+    // Temporarily close as TKIND_RETURN so dataflow treats this unwind block as having 0 successors.
+    w.f.blocks[w.f.active_bb].tkind = mir.TKIND_RETURN
+    w.f.blocks[w.f.active_bb].ta = err_val
+}
+
+fn (w $&Lw) elab_emit_owner_drop(oid int) {
+    is_ptr := w.elab_owners[oid].is_ptr_slot
+    slot := w.elab_owners[oid].slot
+    ostart := w.elab_owners[oid].ostart
+    oend := w.elab_owners[oid].oend
+    $base := -1
+    if is_ptr {
+        base = w.load_local(slot, 0)
+    } else {
+        base = w.local_addr(slot)
+    }
+    for j in ostart:oend {
+        off := w.elab_offs[j]
+        lbl := w.elab_labels[j] + ""
+        $dargs := []int{}
+        if off == 0 {
+            dargs.push(base)
+        } else {
+            dargs.push(w.bin(mir.BIN_ADD, base, w.konst(off)))
+        }
+        if lbl.len == 0 {
+            w.call_core("str_free", &dargs)
+        } else {
+            w.call(lbl, &dargs)
+        }
+    }
+}
+
+fn (w $&Lw) elab_emit_reuse_reset(tp &types.TypedProgram, oid int) {
+    slot := w.elab_owners[oid].slot
+    lty := w.elab_owners[oid].lty
+    if lty == 3 {
+        w.emit_str_reuse_reset(slot)
+    } else {
+        w.emit_slice_reuse_reset(tp, slot, lty)
+    }
+}
+
+fn (w $&Lw) elab_switch_succ(bi int, ni int) int {
+    sw := w.f.blocks[bi].tc
+    if sw < 0 || sw >= w.f.switch_off.len || sw >= w.f.switch_len.len {
+        << -1
+    }
+    slen := w.f.switch_len[sw]
+    if ni >= slen {
+        << -1
+    }
+    ti := w.f.switch_off[sw] + ni
+    if ti < 0 || ti >= w.f.switch_tgts.len {
+        << -1
+    }
+    << w.f.switch_tgts[ti]
+}
+
+fn (w $&Lw) elab_compute_rpo(orig_nb int, reach $&[]bool, rpo $&[]int) {
+    $visited := []bool{}
+    $next_i := []int{}
+    for _ in 0:orig_nb {
+        visited.push(false)
+        next_i.push(0)
+        reach.push(false)
+    }
+    $post := []int{}
+    $stk := []int{}
+    visited[0] = true
+    reach[0] = true
+    stk.push(0)
+    while stk.len > 0 {
+        b := stk[stk.len - 1]
+        tk := w.f.blocks[b].tkind
+        ni := next_i[b]
+        $succ := -1
+        $has := false
+        if tk == mir.TKIND_JUMP {
+            if ni == 0 {
+                next_i[b] = 1
+                succ = w.f.blocks[b].ta
+                has = true
+            }
+        } else if tk == mir.TKIND_BRANCH {
+            if ni == 0 {
+                next_i[b] = 1
+                succ = w.f.blocks[b].tb
+                has = true
+            } else if ni == 1 {
+                next_i[b] = 2
+                succ = w.f.blocks[b].tc
+                has = true
+            }
+        } else if tk == mir.TKIND_SWITCH {
+            if ni == 0 {
+                next_i[b] = 1
+                succ = w.f.blocks[b].tb
+                has = true
+            } else {
+                st := w.elab_switch_succ(b, ni - 1)
+                if st >= 0 {
+                    next_i[b] = ni + 1
+                    succ = st
+                    has = true
+                }
+            }
+        }
+        if has {
+            if succ >= 0 && succ < orig_nb && !visited[succ] {
+                visited[succ] = true
+                reach[succ] = true
+                stk.push(succ)
+            }
+        } else {
+            stk = stk[0:stk.len - 1]
+            post.push(b)
+        }
+    }
+    $pi := post.len - 1
+    while pi >= 0 {
+        rpo.push(post[pi])
+        pi -= 1
+    }
+}
+
+fn (w $&Lw) elab_apply_marker(cur $&[]int, op int, b int, c int) {
+    if op == DE_OP_INIT {
+        if b >= 0 { de_lane_set(cur, b, LAT_INIT) }
+    } else if op == DE_OP_MOVE || op == DE_OP_DROP_ONE {
+        if b >= 0 { de_lane_set(cur, b, LAT_UNINIT) }
+    } else if op == DE_OP_OVERWRITE {
+        if b >= 0 {
+            if c == 1 {
+                de_lane_set(cur, b, LAT_INIT)
+            } else {
+                de_lane_set(cur, b, LAT_UNINIT)
+            }
+        }
+    }
+}
+
+fn (w $&Lw) elab_mark_cold_from(start_bb int, cold bool) {
+    if !cold {
+        <<
+    }
+    for bi in start_bb:w.f.blocks.len {
+        w.f.blocks[bi].is_cold = true
+    }
+}
+
+fn (w $&Lw) elab_emit_flag_branch_drop(oid int, fslot int, clear_flag bool, is_cold bool) {
+    then_b := w.new_block()
+    next_b := w.new_block()
+    if is_cold {
+        w.f.blocks[then_b].is_cold = true
+        w.f.blocks[next_b].is_cold = true
+    }
+    w.branch(w.load_local(fslot, 0), then_b, next_b)
+    w.f.active_bb = then_b
+    if clear_flag {
+        w.store_local(fslot, 0, w.konst(0))
+    }
+    w.elab_emit_owner_drop(oid)
+    w.elab_mark_cold_from(then_b, is_cold)
+    w.jump(next_b)
+    w.f.active_bb = next_b
+}
+
+fn (w $&Lw) elaborate_drops(tp &types.TypedProgram) {
+    nowners := w.elab_owners.len
+    if nowners == 0 && w.elab_unwinds.len == 0 && !w.elab_has_xuscope {
+        <<
+    }
+    saved_line := w.cur_line
+    saved_bb := w.f.active_bb
+    orig_nb := w.f.blocks.len
+    $nwords := 0
+    if nowners > 0 {
+        nwords = (nowners + 29) / 30
+    }
+
+    // 1. Reachability & RPO order over original blocks.
+    $reach := []bool{}
+    $rpo := []int{}
+    w.elab_compute_rpo(orig_nb, $&reach, $&rpo)
+
+    // 2. Forward 4-point packed 2-bit lattice fixpoint.
+    $bb_in := [][]int{}
+    for bi in 0:orig_nb {
+        $row := []int{}
+        for _ in 0:nwords {
+            row.push(0)
+        }
+        if bi == 0 && nowners > 0 {
+            for oid in 0:nowners {
+                de_lane_set($&row, oid, LAT_UNINIT)
+            }
+        }
+        bb_in.push(row)
+    }
+
+    if nwords > 0 {
+        $changed := true
+        while changed {
+            changed = false
+            for ri in 0:rpo.len {
+                bi := rpo[ri]
+                $cur := de_copy_state(&bb_in[bi])
+                $sink_oid := -1
+                $sink_cond := -1
+                $ii := w.f.blocks[bi].head
+                while ii >= 0 {
+                    if w.f.instrs[ii].kind == mir.MI_DROP {
+                        op := w.f.instrs[ii].a
+                        ib := w.f.instrs[ii].b
+                        ic := w.f.instrs[ii].c
+                        if op == DE_OP_SINK_COND {
+                            sink_cond = ib
+                            sink_oid = ic
+                        } else {
+                            w.elab_apply_marker($&cur, op, ib, ic)
+                        }
+                    }
+                    ii = w.f.instrs[ii].next
+                }
+                tk := w.f.blocks[bi].tkind
+                if tk == mir.TKIND_JUMP {
+                    ta := w.f.blocks[bi].ta
+                    if ta >= 0 && ta < orig_nb && reach[ta] {
+                        if de_merge($&bb_in[ta], &cur) { changed = true }
+                    }
+                } else if tk == mir.TKIND_BRANCH {
+                    ta := w.f.blocks[bi].ta
+                    tb := w.f.blocks[bi].tb
+                    tc := w.f.blocks[bi].tc
+                    if sink_oid >= 0 && ta == sink_cond {
+                        st := de_lane_get(&cur, sink_oid)
+                        if st == LAT_INIT {
+                            if tb >= 0 && tb < orig_nb && reach[tb] {
+                                if de_merge($&bb_in[tb], &cur) { changed = true }
+                            }
+                        } else if st == LAT_UNINIT {
+                            if tc >= 0 && tc < orig_nb && reach[tc] {
+                                if de_merge($&bb_in[tc], &cur) { changed = true }
+                            }
+                        } else if st == LAT_MAYBE {
+                            if tb >= 0 && tb < orig_nb && reach[tb] {
+                                $t_st := de_copy_state(&cur)
+                                de_lane_set($&t_st, sink_oid, LAT_INIT)
+                                if de_merge($&bb_in[tb], &t_st) { changed = true }
+                            }
+                            if tc >= 0 && tc < orig_nb && reach[tc] {
+                                $f_st := de_copy_state(&cur)
+                                de_lane_set($&f_st, sink_oid, LAT_UNINIT)
+                                if de_merge($&bb_in[tc], &f_st) { changed = true }
+                            }
+                        }
+                    } else {
+                        if tb >= 0 && tb < orig_nb && reach[tb] {
+                            if de_merge($&bb_in[tb], &cur) { changed = true }
+                        }
+                        if tc >= 0 && tc < orig_nb && reach[tc] {
+                            if de_merge($&bb_in[tc], &cur) { changed = true }
+                        }
+                    }
+                } else if tk == mir.TKIND_SWITCH {
+                    tb := w.f.blocks[bi].tb
+                    if tb >= 0 && tb < orig_nb && reach[tb] {
+                        if de_merge($&bb_in[tb], &cur) { changed = true }
+                    }
+                    $si := 0
+                    while true {
+                        st_tgt := w.elab_switch_succ(bi, si)
+                        if st_tgt < 0 { <- }
+                        if st_tgt < orig_nb && reach[st_tgt] {
+                            if de_merge($&bb_in[st_tgt], &cur) { changed = true }
+                        }
+                        si += 1
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Identify owners that reach LAT_MAYBE at any observable drop/cond/unwind site.
+    $needs_flag := []bool{}
+    for _ in 0:nowners {
+        needs_flag.push(false)
+    }
+    $has_reach_unwind := false
+    for ri in 0:rpo.len {
+        bi := rpo[ri]
+        $cur := de_copy_state(&bb_in[bi])
+        $ii := w.f.blocks[bi].head
+        while ii >= 0 {
+            if w.f.instrs[ii].kind == mir.MI_DROP {
+                op := w.f.instrs[ii].a
+                ib := w.f.instrs[ii].b
+                ic := w.f.instrs[ii].c
+                if op == DE_OP_OVERWRITE || op == DE_OP_DROP_ONE {
+                    if ib >= 0 && ib < nowners && nwords > 0 && de_lane_get(&cur, ib) == LAT_MAYBE {
+                        needs_flag[ib] = true
+                    }
+                    w.elab_apply_marker($&cur, op, ib, ic)
+                } else if op == DE_OP_SINK_COND {
+                    if ic >= 0 && ic < nowners && nwords > 0 && de_lane_get(&cur, ic) == LAT_MAYBE {
+                        needs_flag[ic] = true
+                    }
+                } else if op == DE_OP_UNWIND {
+                    has_reach_unwind = true
+                    if ib >= 0 && ib < w.elab_unwinds.len && nwords > 0 {
+                        ulen := w.elab_unwinds[ib].act_kinds.len
+                        for ai in 0:ulen {
+                            if w.elab_unwinds[ib].act_kinds[ai] == UACT_OWNER {
+                                oid := w.elab_unwinds[ib].act_args[ai]
+                                if oid >= 0 && oid < nowners && de_lane_get(&cur, oid) == LAT_MAYBE {
+                                    needs_flag[oid] = true
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    w.elab_apply_marker($&cur, op, ib, ic)
+                }
+            }
+            ii = w.f.instrs[ii].next
+        }
+    }
+
+    for oid in 0:nowners {
+        if needs_flag[oid] {
+            fslot := w.new_local(1, 1, "dflg")
+            w.elab_owners[oid].flag_slot = fslot
+            w.temp_zero_flags.push(fslot)
+        }
+    }
+
+    // 4. Build deduplicated Prefix-Trie Cascading Cleanup Ladder for reachable unwinds.
+    $err_ret_slot := -1
+    $unwind_target_bb := []int{}
+    for _ in 0:w.elab_unwinds.len {
+        unwind_target_bb.push(-1)
+    }
+    if has_reach_unwind {
+        err_ret_slot = w.new_local(1, 1, "err_ret")
+        err_ret_bb := w.new_block()
+        w.f.blocks[err_ret_bb].is_cold = true
+        w.f.active_bb = err_ret_bb
+        w.cur_line = w.f.src_line
+        if w.tap_exit.len > 0 {
+            w.call_noargs(w.tap_exit + "")
+        }
+        rv := w.load_local(err_ret_slot, 0)
+        w.f.blocks[w.f.active_bb].tkind = mir.TKIND_RETURN
+        w.f.blocks[w.f.active_bb].ta = rv
+
+        $trie_target_bb := [err_ret_bb]
+        $trie_first_child := [-1]
+        $trie_next_sib := [-1]
+        $trie_kind := [0]
+        $trie_arg := [0]
+        $trie_flag := [0]
+
+        for ri in 0:rpo.len {
+            bi := rpo[ri]
+            $cur := de_copy_state(&bb_in[bi])
+            $ii := w.f.blocks[bi].head
+            while ii >= 0 {
+                if w.f.instrs[ii].kind == mir.MI_DROP {
+                    op := w.f.instrs[ii].a
+                    ib := w.f.instrs[ii].b
+                    ic := w.f.instrs[ii].c
+                    if op == DE_OP_UNWIND && ib >= 0 && ib < w.elab_unwinds.len {
+                        // Filter live actions innermost-first, deduplicating repeated oids.
+                        $f_kinds := []int{}
+                        $f_args := []int{}
+                        $f_flags := []int{}
+                        $seen_oids := []int{}
+                        ulen := w.elab_unwinds[ib].act_kinds.len
+                        for ai in 0:ulen {
+                            ak := w.elab_unwinds[ib].act_kinds[ai]
+                            aa := w.elab_unwinds[ib].act_args[ai]
+                            if ak == UACT_OWNER {
+                                if aa < 0 || aa >= nowners || nwords == 0 { -> }
+                                st := de_lane_get(&cur, aa)
+                                if st != LAT_INIT && st != LAT_MAYBE { -> }
+                                $dup := false
+                                for si in 0:seen_oids.len {
+                                    if seen_oids[si] == aa {
+                                        dup = true
+                                        <-
+                                    }
+                                }
+                                if dup { -> }
+                                seen_oids.push(aa)
+                                $chk := 0
+                                if st == LAT_MAYBE { chk = 1 }
+                                f_kinds.push(ak)
+                                f_args.push(aa)
+                                f_flags.push(chk)
+                            } else {
+                                f_kinds.push(ak)
+                                f_args.push(aa)
+                                f_flags.push(0)
+                            }
+                        }
+                        // Insert from outermost (closest to err_ret_bb) to innermost.
+                        $node := 0
+                        $fi := f_kinds.len - 1
+                        while fi >= 0 {
+                            ak := f_kinds[fi]
+                            aa := f_args[fi]
+                            cf := f_flags[fi]
+                            $found := -1
+                            $ch := trie_first_child[node]
+                            while ch >= 0 {
+                                if trie_kind[ch] == ak && trie_arg[ch] == aa && trie_flag[ch] == cf {
+                                    found = ch
+                                    <-
+                                }
+                                ch = trie_next_sib[ch]
+                            }
+                            if found < 0 {
+                                parent_bb := trie_target_bb[node]
+                                step_bb := w.new_block()
+                                w.f.blocks[step_bb].is_cold = true
+                                w.f.active_bb = step_bb
+                                w.cur_line = w.f.src_line
+                                if ak == UACT_XUSCOPE_WAIT {
+                                    w.emit_xu_scope_join(aa, false)
+                                } else if ak == UACT_XUSCOPE_REL {
+                                    w.emit_xu_scope_join(aa, true)
+                                } else if ak == UACT_OWNER {
+                                    if cf != 0 {
+                                        fslot := w.elab_owners[aa].flag_slot
+                                        then_b := w.new_block()
+                                        w.f.blocks[then_b].is_cold = true
+                                        w.branch(w.load_local(fslot, 0), then_b, parent_bb)
+                                        w.f.active_bb = then_b
+                                        w.elab_emit_owner_drop(aa)
+                                    } else {
+                                        w.elab_emit_owner_drop(aa)
+                                    }
+                                }
+                                w.elab_mark_cold_from(step_bb, true)
+                                if w.open() {
+                                    w.jump(parent_bb)
+                                }
+                                found = trie_target_bb.len
+                                trie_target_bb.push(step_bb)
+                                trie_first_child.push(-1)
+                                trie_next_sib.push(trie_first_child[node])
+                                trie_kind.push(ak)
+                                trie_arg.push(aa)
+                                trie_flag.push(cf)
+                                trie_first_child[node] = found
+                            }
+                            node = found
+                            fi -= 1
+                        }
+                        unwind_target_bb[ib] = trie_target_bb[node]
+                    } else {
+                        w.elab_apply_marker($&cur, op, ib, ic)
+                    }
+                }
+                ii = w.f.instrs[ii].next
+            }
+        }
+    }
+
+    // 5. Rewrite reachable blocks containing MI_DROP & purge unreachable markers.
+    for bi in 0:orig_nb {
+        if !reach[bi] {
+            $ii := w.f.blocks[bi].head
+            while ii >= 0 {
+                if w.f.instrs[ii].kind == mir.MI_DROP {
+                    w.f.instrs[ii].kind = mir.MI_NOP
+                }
+                ii = w.f.instrs[ii].next
+            }
+            ->
+        }
+        $has_marker := false
+        $ci := w.f.blocks[bi].head
+        while ci >= 0 {
+            if w.f.instrs[ci].kind == mir.MI_DROP {
+                has_marker = true
+                <-
+            }
+            ci = w.f.instrs[ci].next
+        }
+        if !has_marker {
+            ->
+        }
+        $orig_ins := []int{}
+        $orig_ops := []int{}
+        $orig_bs := []int{}
+        $orig_cs := []int{}
+        $orig_pre := []int{}
+        $cur := de_copy_state(&bb_in[bi])
+        $ii := w.f.blocks[bi].head
+        while ii >= 0 {
+            orig_ins.push(ii)
+            if w.f.instrs[ii].kind == mir.MI_DROP {
+                op := w.f.instrs[ii].a
+                ib := w.f.instrs[ii].b
+                ic := w.f.instrs[ii].c
+                orig_ops.push(op)
+                orig_bs.push(ib)
+                orig_cs.push(ic)
+                $pst := LAT_BOT
+                if op == DE_OP_SINK_COND {
+                    if ic >= 0 && ic < nowners && nwords > 0 { pst = de_lane_get(&cur, ic) }
+                } else if (op == DE_OP_INIT || op == DE_OP_MOVE || op == DE_OP_OVERWRITE || op == DE_OP_DROP_ONE) && ib >= 0 && ib < nowners && nwords > 0 {
+                    pst = de_lane_get(&cur, ib)
+                }
+                orig_pre.push(pst)
+                w.elab_apply_marker($&cur, op, ib, ic)
+            } else {
+                orig_ops.push(0)
+                orig_bs.push(0)
+                orig_cs.push(0)
+                orig_pre.push(LAT_BOT)
+            }
+            ii = w.f.instrs[ii].next
+        }
+
+        // Save original terminator & coldness.
+        orig_tk := w.f.blocks[bi].tkind
+        orig_ta := w.f.blocks[bi].ta
+        orig_tb := w.f.blocks[bi].tb
+        orig_tc := w.f.blocks[bi].tc
+        orig_tline := w.f.blocks[bi].line
+        orig_pgo := w.f.blocks[bi].pgo_ordinal
+        orig_keep := w.f.blocks[bi].keep_branch
+        orig_cold := w.f.blocks[bi].is_cold
+
+        w.f.blocks[bi].head = -1
+        w.f.blocks[bi].tail = -1
+        w.f.blocks[bi].tkind = mir.TKIND_OPEN
+        w.f.blocks[bi].ta = -1
+        w.f.blocks[bi].tb = -1
+        w.f.blocks[bi].tc = -1
+        w.f.active_bb = bi
+        first_new_bb := w.f.blocks.len
+
+        for k in 0:orig_ins.len {
+            idx := orig_ins[k]
+            op := orig_ops[k]
+            if op == 0 {
+                w.f.instrs[idx].next = -1
+                ab := w.f.active_bb
+                if w.f.blocks[ab].head < 0 {
+                    w.f.blocks[ab].head = idx
+                } else {
+                    tail := w.f.blocks[ab].tail
+                    w.f.instrs[tail].next = idx
+                }
+                w.f.blocks[ab].tail = idx
+            } else {
+                w.cur_line = w.f.instrs[idx].line
+                w.f.instrs[idx].kind = mir.MI_NOP
+                ib := orig_bs[k]
+                ic := orig_cs[k]
+                pst := orig_pre[k]
+                if op == DE_OP_INIT {
+                    if ib >= 0 && ib < nowners {
+                        fs := w.elab_owners[ib].flag_slot
+                        if fs >= 0 {
+                            w.store_local(fs, 0, w.konst(1))
+                        }
+                    }
+                } else if op == DE_OP_MOVE {
+                    if ib >= 0 && ib < nowners {
+                        fs := w.elab_owners[ib].flag_slot
+                        if fs >= 0 {
+                            w.store_local(fs, 0, w.konst(0))
+                        }
+                    }
+                } else if op == DE_OP_OVERWRITE {
+                    if ib >= 0 && ib < nowners {
+                        fs := w.elab_owners[ib].flag_slot
+                        if ic == 0 {
+                            if pst == LAT_INIT {
+                                w.elab_emit_owner_drop(ib)
+                            } else if pst == LAT_MAYBE && fs >= 0 {
+                                w.elab_emit_flag_branch_drop(ib, fs, false, orig_cold)
+                            }
+                        } else {
+                            // Loop capacity-preserving empty reset (slice = [] or str = "").
+                            if pst == LAT_INIT {
+                                w.elab_emit_reuse_reset(tp, ib)
+                                if fs >= 0 {
+                                    w.store_local(fs, 0, w.konst(1))
+                                }
+                            } else if pst == LAT_UNINIT || pst == LAT_BOT {
+                                w.zero_mem(w.local_addr(w.elab_owners[ib].slot), 24)
+                                if fs >= 0 {
+                                    w.store_local(fs, 0, w.konst(1))
+                                }
+                            } else if pst == LAT_MAYBE && fs >= 0 {
+                                reuse_b := w.new_block()
+                                zero_b := w.new_block()
+                                next_b := w.new_block()
+                                if orig_cold {
+                                    w.f.blocks[reuse_b].is_cold = true
+                                    w.f.blocks[zero_b].is_cold = true
+                                    w.f.blocks[next_b].is_cold = true
+                                }
+                                w.branch(w.load_local(fs, 0), reuse_b, zero_b)
+                                w.f.active_bb = reuse_b
+                                w.elab_emit_reuse_reset(tp, ib)
+                                w.jump(next_b)
+                                w.f.active_bb = zero_b
+                                w.zero_mem(w.local_addr(w.elab_owners[ib].slot), 24)
+                                w.store_local(fs, 0, w.konst(1))
+                                w.jump(next_b)
+                                w.f.active_bb = next_b
+                            }
+                        }
+                    }
+                } else if op == DE_OP_DROP_ONE {
+                    if ib >= 0 && ib < nowners {
+                        fs := w.elab_owners[ib].flag_slot
+                        if pst == LAT_INIT {
+                            if fs >= 0 {
+                                w.store_local(fs, 0, w.konst(0))
+                            }
+                            w.elab_emit_owner_drop(ib)
+                        } else if pst == LAT_MAYBE && fs >= 0 {
+                            w.elab_emit_flag_branch_drop(ib, fs, true, orig_cold)
+                        }
+                    }
+                } else if op == DE_OP_XUSCOPE_JOIN {
+                    w.emit_xu_scope_join(ib, ic != 0)
+                } else if op == DE_OP_SINK_COND {
+                    if pst == LAT_INIT {
+                        $cp := mir.minstr_new(mir.MI_COPY)
+                        cp.a = ib
+                        cp.b = w.konst(1)
+                        w.emit(cp)
+                    } else if pst == LAT_UNINIT || pst == LAT_BOT {
+                        $cp := mir.minstr_new(mir.MI_COPY)
+                        cp.a = ib
+                        cp.b = w.konst(0)
+                        w.emit(cp)
+                    } else if pst == LAT_MAYBE && ic >= 0 && ic < nowners && w.elab_owners[ic].flag_slot >= 0 {
+                        $ld := mir.minstr_new(mir.MI_LOAD_LOCAL)
+                        ld.a = ib
+                        ld.b = w.elab_owners[ic].flag_slot
+                        ld.c = 0
+                        w.emit(ld)
+                    } else {
+                        $cp := mir.minstr_new(mir.MI_COPY)
+                        cp.a = ib
+                        cp.b = w.konst(0)
+                        w.emit(cp)
+                    }
+                } else if op == DE_OP_UNWIND {
+                    if ib >= 0 && ib < unwind_target_bb.len && unwind_target_bb[ib] >= 0 {
+                        w.store_local(err_ret_slot, 0, w.elab_unwinds[ib].err_val)
+                        w.jump(unwind_target_bb[ib])
+                    }
+                }
+            }
+        }
+        w.elab_mark_cold_from(first_new_bb, orig_cold)
+        if w.open() {
+            ab := w.f.active_bb
+            w.f.blocks[ab].tkind = orig_tk
+            w.f.blocks[ab].ta = orig_ta
+            w.f.blocks[ab].tb = orig_tb
+            w.f.blocks[ab].tc = orig_tc
+            w.f.blocks[ab].line = orig_tline
+            w.f.blocks[ab].pgo_ordinal = orig_pgo
+            w.f.blocks[ab].keep_branch = orig_keep
+        }
+    }
+
+    w.cur_line = saved_line
+    w.f.active_bb = saved_bb
+}

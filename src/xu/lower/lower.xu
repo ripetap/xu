@@ -93,19 +93,11 @@ struct Lw {
     // Active prefix of the reusable operand stack for compound assignments.
     place_args []PlaceOperand
     place_arg_count int
-    // String locals that own their buffer (let bindings and by-value
-    // params), by checker local id. Other string locals are views.
+    // Owned locals (let bindings and by-value params) by checker local id.
     lowned []bool
-    // The owned buffer was moved out on the current path.
-    lmoved []bool
     // Owned locals in declaration order, innermost scope last; dropped in
     // reverse at scope exit, return, break and continue.
     scope_ids []int
-    // Start in scope_offs of each scope_ids entry's descriptor offsets.
-    scope_ostart []int
-    scope_offs []int
-    // Empty label frees a descriptor; otherwise invoke typed resource glue.
-    scope_drop_labels []string
     // needs_drop memo by struct index: 0 unknown, 1 yes, 2 no.
     sdrop []int
     // scope_ids length at the entry of each enclosing loop body.
@@ -113,17 +105,6 @@ struct Lw {
     // Lowering a branch condition or match subject: the checker forgives a
     // string move there when the branch returns, though the local lives on.
     in_cond int
-    // Run-time drop flag slot of a local (-1: its moved state is tracked
-    // statically in lmoved). See dyn_ids.
-    ldrop_flag []int
-    // Locals whose moved state differs between the paths that reach a join
-    // (moved or re-assigned inside a loop or a conditional arm). A flag
-    // word records at run time whether such a local still owns its value.
-    // dyn_ids is fixed for one lowering pass; dyn_found collects the locals
-    // this pass discovers, and lower_fn repeats the pass when it grew.
-    dyn_ids []int
-    dyn_found []int
-    block_depth int
     // Set while lowering the body of a clone glue function, so its own
     // type is cloned inline once instead of calling itself.
     in_clone_glue bool
@@ -135,19 +116,21 @@ struct Lw {
     slot_scope []int
     temp_scope []int
     next_scope_id int
-    // Deferred expression temporaries whose address/projection outlives their
-    // subexpression until the enclosing expression scope (or block for &refs).
+    // Deferred expression temporaries tracked by drop_elab.xu.
     temp_ptrs []int
-    temp_flags []int
-    temp_ostart []int
-    temp_offs []int
-    temp_drop_labels []string
     temp_zero_flags []int
     loop_temp_scope []int
     tap_exit string
     arith_mode int
     xu_scope_ch []int
     xu_scope_cnt []int
+    elab_has_xuscope bool
+    elab_owners []ElabOwner
+    elab_offs []int
+    elab_labels []string
+    l_oid []int
+    temp_oids []int
+    elab_unwinds []ElabUnwind
 }
 
 fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
@@ -179,18 +162,10 @@ fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
         place_args: []PlaceOperand{},
         place_arg_count: 0,
         lowned: []bool{},
-        lmoved: []bool{},
         scope_ids: []int{},
-        scope_ostart: []int{},
-        scope_offs: []int{},
-        scope_drop_labels: []string{},
         sdrop: []int{},
         loop_scope: []int{},
         in_cond: 0,
-        ldrop_flag: []int{},
-        dyn_ids: []int{},
-        dyn_found: []int{},
-        block_depth: 0,
         in_clone_glue: false,
         no_slice_reuse: false,
         no_sink_reuse: false,
@@ -201,16 +176,19 @@ fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
         temp_scope: []int{},
         next_scope_id: 1,
         temp_ptrs: []int{},
-        temp_flags: []int{},
-        temp_ostart: []int{},
-        temp_offs: []int{},
-        temp_drop_labels: []string{},
         temp_zero_flags: []int{},
         loop_temp_scope: []int{},
         tap_exit: "",
         arith_mode: ast.ARITH_WRAP,
         xu_scope_ch: []int{},
-        xu_scope_cnt: []int{}
+        xu_scope_cnt: []int{},
+        elab_has_xuscope: false,
+        elab_owners: []ElabOwner{},
+        elab_offs: []int{},
+        elab_labels: []string{},
+        l_oid: []int{},
+        temp_oids: []int{},
+        elab_unwinds: []ElabUnwind{}
     }
 }
 
@@ -958,260 +936,6 @@ fn (w $&Lw) base_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
     << w.lower_addr(p, tp, n)
 }
 
-fn collect_str_field_offs(tp &types.TypedProgram, ty int, base_off int, out $&[]int) {
-    if ty == 3 {
-        out.push(base_off)
-        <<
-    }
-    if types.is_array_type(ty) {
-        ai := types.array_index(ty)
-        fl := tp.arrays[ai].fixed_len
-        if fl > 0 {
-            ety := tp.arrays[ai].elem_ty
-            eb := tp.arrays[ai].elem_bytes
-            for i in 0:fl {
-                collect_str_field_offs(tp, ety, base_off + i * eb, out)
-            }
-        }
-        <<
-    }
-    if types.is_struct_type(ty) {
-        si := types.struct_index(ty)
-        if si >= 0 && si < tp.structs.len && !tp.structs[si].is_union {
-            st := &tp.structs[si]
-            for fi in 0:st.fields.len {
-                collect_str_field_offs(tp, st.fields[fi].ty, base_off + st.fields[fi].offset, out)
-            }
-        }
-    }
-}
-
-fn push_u32_le_bytes(bytes $&[]int, v int) {
-    bytes.push(v & 255)
-    bytes.push((v >> 8) & 255)
-    bytes.push((v >> 16) & 255)
-    bytes.push((v >> 24) & 255)
-}
-
-fn (w $&Lw) lower_const_fix_index_addr(p &ast.Program, tp &types.TypedProgram, ci int, bty int, idx_node int) int {
-    fl := fixed_len_of(tp, bty)
-    if fl <= 0 || ci < 0 || ci >= tp.const_fix_count.len || tp.const_fix_count[ci] <= 0 {
-        << -1
-    }
-    ety := tp.elem_of(bty)
-    esize := tp.size_of(ety)
-    if esize <= 0 {
-        << -1
-    }
-    $rel_offs := []int{}
-    collect_str_field_offs(tp, ety, 0, $&rel_offs)
-    k_cnt := rel_offs.len
-    if k_cnt == 0 {
-        << -1
-    }
-    fix_st := tp.const_fix_start[ci]
-    fix_cnt := tp.const_fix_count[ci]
-    $sids := []int{}
-    total_slots := fl * k_cnt
-    for _ in 0:total_slots {
-        sids.push(-1)
-    }
-    for fi in fix_st:(fix_st + fix_cnt) {
-        if fi >= 0 && fi < tp.const_fix_off.len {
-            off := tp.const_fix_off[fi]
-            elem_i := off / esize
-            rem := off - elem_i * esize
-            if elem_i >= 0 && elem_i < fl {
-                for ki in 0:k_cnt {
-                    if rel_offs[ki] == rem {
-                        sids[elem_i * k_cnt + ki] = tp.const_fix_sid[fi]
-                        <-
-                    }
-                }
-            }
-        }
-    }
-    $packed_bytes := []int{}
-    $meta_bytes := []int{}
-    for si in 0:total_slots {
-        sid := sids[si]
-        if sid >= 0 && sid < tp.strings.len {
-            s := &tp.strings[sid]
-            if s.len > 0 {
-                soff := packed_bytes.len
-                for bi in 0:s.len {
-                    packed_bytes.push((*s)[bi] & 255)
-                }
-                push_u32_le_bytes($&meta_bytes, soff)
-                push_u32_le_bytes($&meta_bytes, s.len)
-            } else {
-                push_u32_le_bytes($&meta_bytes, 0)
-                push_u32_le_bytes($&meta_bytes, 0)
-            }
-        } else {
-            push_u32_le_bytes($&meta_bytes, 0)
-            push_u32_le_bytes($&meta_bytes, 0)
-        }
-    }
-    packed_str := string_from_bytes(packed_bytes)
-    meta_str := string_from_bytes(meta_bytes)
-    idx := w.lower_expr(p, tp, idx_node)
-    w.bounds_check(idx, w.konst(fl))
-    packed_base := w.lower_str_bytes(&packed_str, 1)
-    meta_base := w.lower_str_bytes(&meta_str, 8)
-    if ety == 3 && k_cnt == 1 {
-        maddr := w.bin(mir.BIN_ADD, meta_base, w.bin(mir.BIN_MUL, idx, w.konst(8)))
-        soff := w.load_ptr(maddr, 0, 4)
-        slen := w.load_ptr(maddr, 4, 4)
-        sptr := w.bin(mir.BIN_ADD, packed_base, soff)
-        out := w.scratch_words(3)
-        w.store_ptr(out, 0, sptr, 8)
-        w.store_ptr(out, 8, slen, 8)
-        w.store_ptr(out, 16, w.konst(0), 8)
-        << out
-    }
-    out := w.scratch(tp, ety)
-    $blob := ""
-    if ci < tp.const_blobs.len {
-        blob = tp.const_blobs[ci] + ""
-    }
-    if blob.len > 0 {
-        blob_base := w.lower_str_bytes(&blob, 8)
-        src_elem := w.bin(mir.BIN_ADD, blob_base, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
-        w.copy_mem_aligned(out, src_elem, esize, tp.align_of(ety))
-    }
-    meta_elem := w.bin(mir.BIN_ADD, meta_base, w.bin(mir.BIN_MUL, idx, w.konst(k_cnt * 8)))
-    for ki in 0:k_cnt {
-        $maddr := meta_elem
-        if ki > 0 {
-            maddr = w.bin(mir.BIN_ADD, meta_elem, w.konst(ki * 8))
-        }
-        soff := w.load_ptr(maddr, 0, 4)
-        slen := w.load_ptr(maddr, 4, 4)
-        sptr := w.bin(mir.BIN_ADD, packed_base, soff)
-        $faddr := out
-        if rel_offs[ki] > 0 {
-            faddr = w.bin(mir.BIN_ADD, out, w.konst(rel_offs[ki]))
-        }
-        w.store_ptr(faddr, 0, sptr, 8)
-        w.store_ptr(faddr, 8, slen, 8)
-        w.store_ptr(faddr, 16, w.konst(0), 8)
-    }
-    << out
-}
-
-// Address of a field or element place.
-fn (w $&Lw) lower_place_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
-    k := p.nodes[n].kind
-    base := p.nodes[n].a
-    bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
-    if k == ast.NK_FIELD {
-        if types.is_struct_type(bty) {
-            // nlocal is not a field index on assignment targets; match by name.
-            fname := p.nodes[n].sval + ""
-            fld := tp.field_of(bty, &fname)
-            if fld.offset < 0 {
-                w.fail(p, n, "unresolved field '" + fname + "'")
-                << w.konst(0)
-            }
-            ci := tp.const_of(base)
-            if ci >= 0 && ci < tp.const_fix_count.len && tp.const_fix_count[ci] > 0 {
-                if fld.ty == 3 {
-                    fix_st := tp.const_fix_start[ci]
-                    fix_cnt := tp.const_fix_count[ci]
-                    $s := ""
-                    for fi in fix_st:(fix_st + fix_cnt) {
-                        if tp.const_fix_off[fi] == fld.offset {
-                            sid := tp.const_fix_sid[fi]
-                            if sid >= 0 && sid < tp.strings.len {
-                                s = tp.strings[sid] + ""
-                            }
-                            <-
-                        }
-                    }
-                    << w.lower_str_lit(s)
-                }
-                $sub_offs := []int{}
-                collect_str_field_offs(tp, fld.ty, 0, $&sub_offs)
-                if sub_offs.len == 0 && ci < tp.const_blobs.len && tp.const_blobs[ci].len > 0 {
-                    blob := tp.const_blobs[ci] + ""
-                    ba := w.lower_str_bytes(&blob, 8)
-                    if fld.offset == 0 {
-                        << ba
-                    }
-                    << w.bin(mir.BIN_ADD, ba, w.konst(fld.offset))
-                }
-            }
-            ba := w.base_addr(p, tp, base)
-            if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
-                w.defer_temp(tp, ba, bty)
-            }
-            off := fld.offset
-            if off == 0 {
-                << ba
-            }
-            << w.bin(mir.BIN_ADD, ba, w.konst(off))
-        }
-        w.fail(p, n, "field access on a non-struct value")
-        << w.konst(0)
-    }
-    if tp.call_of(n) == -77 || tp.call_of(n) == -78 {
-        << w.map_elem_addr(p, tp, n)
-    }
-    if types.is_raw_ptr_type(bty) {
-        ptr := w.place_operand(p, tp, base)
-        idx := w.place_operand(p, tp, p.nodes[n].b)
-        esize := tp.size_of(tp.deref_ptr(bty))
-        if esize == 0 {
-            << ptr
-        }
-        if esize == 1 {
-            << w.bin(mir.BIN_ADD, ptr, idx)
-        }
-        << w.bin(mir.BIN_ADD, ptr, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
-    }
-    // Index: element address with bounds check.
-    fl := fixed_len_of(tp, bty)
-    if fl > 0 {
-        ci := tp.const_of(base)
-        if ci >= 0 {
-            fast := w.lower_const_fix_index_addr(p, tp, ci, bty, p.nodes[n].b)
-            if fast >= 0 {
-                << fast
-            }
-        }
-        data := w.base_addr(p, tp, base)
-        if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
-            w.defer_temp(tp, data, bty)
-        }
-        idx := w.place_operand(p, tp, p.nodes[n].b)
-        w.bounds_check(idx, w.konst(fl))
-        esize := tp.size_of(tp.elem_of(bty))
-        if esize == 1 {
-            << w.bin(mir.BIN_ADD, data, idx)
-        }
-        scaled := w.bin(mir.BIN_MUL, idx, w.konst(esize))
-        << w.bin(mir.BIN_ADD, data, scaled)
-    }
-    d := w.array_desc(p, tp, base, bty)
-    if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
-        w.defer_temp(tp, d, bty)
-    }
-    idx := w.place_operand(p, tp, p.nodes[n].b)
-    n_len := w.load_ptr(d, 8, 8)
-    w.bounds_check(idx, n_len)
-    data := w.load_ptr(d, 0, 8)
-    $esize := 1
-    if bty != 3 {
-        esize = tp.size_of(tp.elem_of(bty))
-    }
-    if esize == 1 {
-        << w.bin(mir.BIN_ADD, data, idx)
-    }
-    scaled := w.bin(mir.BIN_MUL, idx, w.konst(esize))
-    << w.bin(mir.BIN_ADD, data, scaled)
-}
-
 fn (w $&Lw) bounds_check(idx int, n int) {
     neg := w.bin(mir.BIN_LT, idx, w.konst(0))
     over := w.bin(mir.BIN_GE, idx, n)
@@ -1233,21 +957,6 @@ fn (w $&Lw) bounds_check(idx int, n int) {
     w.call_core("index_panic", &args)
     w.jump(ok_b)
     w.f.active_bb = ok_b
-}
-
-// Descriptor address for array or string expression n of type ty. A
-// fixed-size array is stored inline, so it gets a {data, N, N} view.
-fn (w $&Lw) array_desc(p &ast.Program, tp &types.TypedProgram, n int, ty int) int {
-    base := w.base_addr(p, tp, n)
-    fl := fixed_len_of(tp, ty)
-    if fl <= 0 {
-        << base
-    }
-    d := w.scratch_words(3)
-    w.store_ptr(d, 0, base, 8)
-    w.store_ptr(d, 8, w.konst(fl), 8)
-    w.store_ptr(d, 16, w.konst(fl), 8)
-    << d
 }
 
 fn fixed_len_of(tp &types.TypedProgram, ty int) int {
@@ -1682,11 +1391,9 @@ fn (w $&Lw) own_temp_slot(tp &types.TypedProgram, ty int, name string) int {
             w.f.locals_owning[slot] = true
         }
         w.lowned[id] = true
-        w.lmoved[id] = false
-        w.ldrop_flag[id] = -1
+        oid := w.elab_register_local(tp, id, slot, ty)
         w.scope_ids.push(id)
-        w.scope_ostart.push(w.scope_offs.len)
-        w.drop_offsets(tp, ty, 0)
+        w.emit_de_marker(DE_OP_INIT, oid, 0)
     }
     << slot
 }
@@ -1751,8 +1458,6 @@ fn (w &Lw) type_contains_ref(tp &types.TypedProgram, ty int, depth int) bool {
 fn (w $&Lw) own_grow(id int) {
     while w.lowned.len <= id {
         w.lowned.push(false)
-        w.lmoved.push(false)
-        w.ldrop_flag.push(-1)
     }
 }
 
@@ -1797,7 +1502,7 @@ fn type_contains_raw_ptr(tp &types.TypedProgram, ty int, depth int) bool {
     << false
 }
 
-fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, dyn &[]int, found $&[]int, errs $&[]int) mir.MFn {
+fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
     if !tp.fns[fi].body_checked {
         eprintln("internal error: lowering unchecked stdlib fn " + tp.fns[fi].label)
         errs.push(1)
@@ -1808,9 +1513,6 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     w.no_slice_reuse = no_slice_reuse
     w.no_sink_reuse = no_sink_reuse
     w.no_tiny_stack = no_tiny_stack
-    for i in 0:dyn.len {
-        w.dyn_ids.push(dyn[i])
-    }
     core_lut_move($&w.core_lut, core_lut)
     tfn := ~tp.fns[fi]
     w.task_poll = task_poll
@@ -1841,6 +1543,7 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     }
     w.f.blocks.push(mir.mblock_new())
     w.f.active_bb = 0
+    param_zero_tail := w.f.blocks[0].tail
     // Incoming words: [okp | sret] [receiver] params.
     if fn_throws(tp, fi) {
         w.okp = w.new_local(1, 1, "okp")
@@ -1939,7 +1642,6 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
         $none := []int{}
         w.call_core("debug_free_enable", &none)
     }
-    entry_tail := w.f.blocks[0].tail
     if !no_tap {
         if tfn.tap_enter.len > 0 {
             w.call_noargs(tfn.tap_enter + "")
@@ -1964,7 +1666,8 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
         }
         w.ret(w.konst(0))
     }
-    w.patch_temp_zero_flags(entry_tail)
+    w.elaborate_drops(tp)
+    w.patch_temp_zero_flags(param_zero_tail)
     if w.f.param_excl_mask != 0 || w.f.param_ro_mask != 0 || w.f.param_sdesc_mask != 0 {
         for ii in 0:w.f.instrs.len {
             ik := w.f.instrs[ii].kind
@@ -1979,9 +1682,6 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     }
     while w.lbyref.len < w.f.locals.len {
         w.lbyref.push(false)
-    }
-    for i in 0:w.dyn_found.len {
-        found.push(w.dyn_found[i])
     }
     errs.push(w.errors)
     core_lut_move(core_lut, $&w.core_lut)

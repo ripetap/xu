@@ -27,17 +27,32 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
         << w.lower_comptime_field_op(p, tp, n, code)
     }
     if code == -4 {
-        d := w.base_addr(p, tp, recv)
         ety := tp.elem_of(tp.deref(tp.type_of(recv)))
         a := p.nodes[n].b
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            v := w.own_val(p, tp, a, w.lower_expr(p, tp, a), ety)
+            d := w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+            w.push_value(tp, d, v, ety)
+            << w.konst(0)
+        }
+        d := w.base_addr(p, tp, recv)
         v := w.own_val(p, tp, a, w.lower_expr(p, tp, a), ety)
         w.push_value(tp, d, v, ety)
         << w.konst(0)
     }
     if code == -170 {
-        d := w.base_addr(p, tp, recv)
-        need := w.lower_expr(p, tp, p.nodes[n].b)
         esize := tp.size_of(tp.elem_of(tp.deref(tp.type_of(recv))))
+        $d := -1
+        $need := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            need = w.lower_expr(p, tp, p.nodes[n].b)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+            need = w.lower_expr(p, tp, p.nodes[n].b)
+        }
         $args := []int{}
         args.push(d)
         args.push(need)
@@ -46,9 +61,17 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
         << w.konst(0)
     }
     if code == -171 {
-        d := w.base_addr(p, tp, recv)
-        need := w.lower_expr(p, tp, p.nodes[n].b)
         esize := tp.size_of(tp.elem_of(tp.deref(tp.type_of(recv))))
+        $d := -1
+        $need := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            need = w.lower_expr(p, tp, p.nodes[n].b)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+            need = w.lower_expr(p, tp, p.nodes[n].b)
+        }
         done_rz := w.new_block()
         pos_rz := w.new_block()
         w.branch(w.bin(mir.BIN_GE, need, w.konst(0)), pos_rz, done_rz)
@@ -147,8 +170,16 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
                 << w.konst(0)
             }
         }
-        d := w.base_addr(p, tp, recv)
-        s := w.base_addr(p, tp, arg)
+        $d := -1
+        $s := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            s = w.base_addr(p, tp, arg)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+            s = w.base_addr(p, tp, arg)
+        }
         $args := []int{}
         args.push(d)
         args.push(s)
@@ -157,8 +188,16 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
         << w.konst(0)
     }
     if code == -110 {
-        d := w.base_addr(p, tp, recv)
-        v := w.lower_expr(p, tp, p.nodes[n].b)
+        $d := -1
+        $v := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            v = w.lower_expr(p, tp, p.nodes[n].b)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+            v = w.lower_expr(p, tp, p.nodes[n].b)
+        }
         slen := w.load_ptr(d, 8, 8)
         total := w.bin(mir.BIN_ADD, slen, w.konst(1))
         scap := w.load_ptr(d, 16, 8)
@@ -203,14 +242,23 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
         << w.bin(mir.BIN_LT, a, b)
     }
     if code == -71 {
+        nb := p.nodes[n].b
         sa := w.base_addr(p, tp, recv)
-        sb := w.base_addr(p, tp, p.nodes[n].b)
+        $sa_uid := -1
+        if w.fresh_str(p, tp, recv) && expr_may_unwind(p, tp, nb) {
+            sa_uid = w.anf_hold_owned_addr(tp, sa, 3)
+        }
+        sb := w.base_addr(p, tp, nb)
         $args := []int{}
         args.push(sa)
         args.push(sb)
         res := w.call_core("str_less", &args)
-        w.drop_fresh_str(p, tp, recv, sa)
-        w.drop_fresh_str(p, tp, p.nodes[n].b, sb)
+        if sa_uid >= 0 {
+            w.anf_drop_owned_now(sa_uid)
+        } else {
+            w.drop_fresh_str(p, tp, recv, sa)
+        }
+        w.drop_fresh_str(p, tp, nb, sb)
         << res
     }
     if code == -97 {
@@ -237,8 +285,6 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
 fn (w $&Lw) lower_block(p &ast.Program, tp &types.TypedProgram, head int) {
     mark := w.scope_ids.len
     tmark := w.temp_mark()
-    moved := w.lmoved[0:w.lmoved.len]
-    w.block_depth += 1
     $s := head
     while s >= 0 {
         w.ensure_open()
@@ -260,27 +306,6 @@ fn (w $&Lw) lower_block(p &ast.Program, tp &types.TypedProgram, head int) {
             w.drop_owned_from(mark)
         }
         w.scope_truncate(mark)
-    }
-    w.block_depth -= 1
-    if !w.open() {
-        // Moves on a path that ended do not reach the code after the block.
-        for i in 0:moved.len {
-            w.lmoved[i] = moved[i]
-        }
-        <<
-    }
-    if w.block_depth == 0 {
-        <<
-    }
-    // A nested block is a conditional arm or a loop body. When it falls
-    // through having moved or re-assigned an outer local, the code after
-    // it is also reached by paths that did not, so the static state is
-    // wrong for one of them: track that local with a drop flag.
-    for i in 0:mark {
-        id := w.scope_ids[i]
-        if id >= 0 && id < moved.len && w.lmoved[id] != moved[id] && w.lowned[id] && w.flag_of(id) < 0 {
-            w.note_dynamic(id)
-        }
     }
 }
 
@@ -554,7 +579,7 @@ fn (w $&Lw) hoist_loop_empty_slices(p &ast.Program, tp &types.TypedProgram, body
         if p.nodes[st].kind == ast.NK_LET {
             id := tp.local_of(st)
             e := p.nodes[st].a
-            if id >= 0 && e >= 0 && !w.is_hoisted_slice(id) && !w.is_dynamic(id) {
+            if id >= 0 && e >= 0 && !w.is_hoisted_slice(id) {
                 ek := p.nodes[e].kind
                 lty := w.local_type(tp, id)
                 $cand := false
@@ -816,18 +841,11 @@ fn (w $&Lw) lower_if(p &ast.Program, tp &types.TypedProgram, s int) {
             w.jump(done_b)
             <-
         }
-        $else_moved := []bool{}
-        if br_idx > 0 {
-            else_moved = w.lmoved[0:w.lmoved.len]
-        }
         tm := w.temp_mark()
         w.in_cond += 1
         c := w.lower_expr(p, tp, cond)
         w.in_cond -= 1
         w.end_temp_scope(tm)
-        if br_idx > 0 {
-            w.check_cond_moves(&else_moved)
-        }
         then_b := w.new_block()
         next_b := w.new_block()
         w.branch(c, then_b, next_b)
@@ -904,443 +922,19 @@ fn (w $&Lw) lower_for_each(p &ast.Program, tp &types.TypedProgram, s int) {
     w.end_temp_scope(fe_mark)
 }
 
-// Type of an assignment target. The checker does not record node types on
-// every target, so derive it from the base value where needed.
-fn (w $&Lw) place_type(p &ast.Program, tp &types.TypedProgram, n int) int {
-    k := p.nodes[n].kind
-    if k == ast.NK_IDENT && tp.local_of(n) >= 0 {
-        << tp.deref(w.local_type(tp, tp.local_of(n)))
-    }
-    if (k == ast.NK_IDENT || k == ast.NK_FIELD) && tp.global_of(n) >= 0 {
-        << tp.deref(tp.globals[tp.global_of(n)].ty)
-    }
-    if k == ast.NK_FIELD || k == ast.NK_INDEX {
-        bty := tp.deref(tp.deref(w.place_type(p, tp, p.nodes[n].a)))
-        if k == ast.NK_FIELD && types.is_struct_type(bty) {
-            fname := p.nodes[n].sval + ""
-            fld := tp.field_of(bty, &fname)
-            if fld.offset >= 0 {
-                << tp.deref(fld.ty)
-            }
-        }
-        if k == ast.NK_INDEX {
-            if bty == 3 {
-                << 10
-            }
-            if types.is_array_type(bty) {
-                << tp.deref(tp.elem_of(bty))
-            }
-            if types.is_raw_ptr_type(bty) {
-                << tp.deref(tp.deref_ptr(bty))
-            }
-        }
-    }
-    if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
-        << tp.deref_ptr(w.place_type(p, tp, p.nodes[n].a))
-    }
-    << tp.deref(tp.type_of(n))
-}
-
-fn (w $&Lw) lower_assign(p &ast.Program, tp &types.TypedProgram, s int) {
-    tm := w.temp_mark()
-    target := p.nodes[s].a
-    aop := p.nodes[s].ival
-    tty := w.place_type(p, tp, target)
-    mark := w.place_arg_count
-    if aop > ast.AS_ASSIGN {
-        w.prepare_compound_place(p, tp, target)
-    }
-    w.lower_assign_inner(p, tp, s)
-    w.place_arg_count = mark
-    keep_ref := aop == ast.AS_ASSIGN && w.type_contains_ref(tp, tty, 0) && w.expr_is_ref(p, tp, target) && w.expr_is_ref(p, tp, p.nodes[s].b)
-    if !keep_ref {
-        w.end_temp_scope(tm)
-    }
-}
-
-fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
-    target := p.nodes[s].a
-    aop := p.nodes[s].ival
-    tk := p.nodes[target].kind
-    tty := w.place_type(p, tp, target)
-    // Assigning a reference to a reference-typed place rebinds it.
-    if aop == ast.AS_ASSIGN && (tk == ast.NK_IDENT || tk == ast.NK_FIELD || tk == ast.NK_INDEX) && w.expr_is_ref(p, tp, target) && w.expr_is_ref(p, tp, p.nodes[s].b) {
-        v := w.lower_expr(p, tp, p.nodes[s].b)
-        if tk == ast.NK_IDENT && tp.local_of(target) >= 0 {
-            w.store_local(w.ensure_local(tp, tp.local_of(target)), 0, v)
-        } else {
-            w.store_ptr(w.lower_place_addr(p, tp, target), 0, v, 8)
-        }
-        <<
-    }
-    if tk == ast.NK_IDENT && tp.local_of(target) >= 0 && !types.is_ref_type(w.local_type(tp, tp.local_of(target))) {
-        id := tp.local_of(target)
-        lty := w.local_type(tp, id)
-        if lty == 3 && aop == ast.AS_ADD {
-            slot := w.ensure_local(tp, id)
-            d := w.local_addr(slot)
-            rhs := w.base_addr(p, tp, p.nodes[s].b)
-            $args := []int{}
-            args.push(d)
-            args.push(rhs)
-            w.call_core("str_push", &args)
-            w.drop_fresh_str(p, tp, p.nodes[s].b, rhs)
-            <<
-        }
-        if aop == ast.AS_ASSIGN && w.loop_depth > 0 && w.owns(id) && !w.no_slice_reuse &&
-           p.nodes[p.nodes[s].b].kind == ast.NK_EMPTY_ARRAY &&
-           types.is_array_type(lty) && fixed_len_of(tp, lty) == 0 && !w.needs_drop(tp, tp.elem_of(lty)) {
-            slot := w.ensure_local(tp, id)
-            if !w.byref(slot) {
-                flag := w.flag_of(id)
-                if flag >= 0 {
-                    reuse_b := w.new_block()
-                    zero_b := w.new_block()
-                    next_b := w.new_block()
-                    w.branch(w.load_local(flag, 0), reuse_b, zero_b)
-                    w.f.active_bb = reuse_b
-                    w.emit_slice_reuse_reset(tp, slot, lty)
-                    w.jump(next_b)
-                    w.f.active_bb = zero_b
-                    w.zero_mem(w.local_addr(slot), 24)
-                    w.store_local(flag, 0, w.konst(1))
-                    w.jump(next_b)
-                    w.f.active_bb = next_b
-                    <<
-                } else if !w.lmoved[id] {
-                    w.emit_slice_reuse_reset(tp, slot, lty)
-                    <<
-                }
-            }
-        }
-        if aop == ast.AS_ASSIGN && w.loop_depth > 0 && w.owns(id) && !w.no_slice_reuse &&
-           lty == 3 && p.nodes[p.nodes[s].b].kind == ast.NK_STR && p.nodes[p.nodes[s].b].sval.len == 0 {
-            slot := w.ensure_local(tp, id)
-            if !w.byref(slot) {
-                flag := w.flag_of(id)
-                if flag >= 0 {
-                    reuse_b := w.new_block()
-                    zero_b := w.new_block()
-                    next_b := w.new_block()
-                    w.branch(w.load_local(flag, 0), reuse_b, zero_b)
-                    w.f.active_bb = reuse_b
-                    w.emit_str_reuse_reset(slot)
-                    w.jump(next_b)
-                    w.f.active_bb = zero_b
-                    w.zero_mem(w.local_addr(slot), 24)
-                    w.store_local(flag, 0, w.konst(1))
-                    w.jump(next_b)
-                    w.f.active_bb = next_b
-                    <<
-                } else if !w.lmoved[id] {
-                    w.emit_str_reuse_reset(slot)
-                    <<
-                }
-            }
-        }
-        if aop == ast.AS_ASSIGN && w.try_lower_sink_overwrite(p, tp, id, lty, p.nodes[s].b) {
-            <<
-        }
-        $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), lty)
-        if aop > ast.AS_ASSIGN {
-            old := w.lower_ident(p, tp, target)
-            if types.is_vec_type(lty) {
-                v = w.lower_vec_assign_op(aop, lty, old, v)
-            } else {
-                v = w.checked_bin(assign_op_code(lty, aop), old, v, lty)
-            }
-        }
-        flag := w.flag_of(id)
-        if aop == ast.AS_ASSIGN && w.owns(id) {
-            if flag >= 0 {
-                then_b := w.new_block()
-                next_b := w.new_block()
-                w.branch(w.load_local(flag, 0), then_b, next_b)
-                w.f.active_bb = then_b
-                w.drop_value(tp, w.local_addr(w.ensure_local(tp, id)), lty)
-                w.jump(next_b)
-                w.f.active_bb = next_b
-            } else if !w.lmoved[id] {
-                w.drop_value(tp, w.local_addr(w.ensure_local(tp, id)), lty)
-            }
-        }
-        w.store_to_local(tp, id, v)
-        if w.owns(id) {
-            if flag >= 0 {
-                w.store_local(flag, 0, w.konst(1))
-            } else {
-                if w.outside_loop(id) && w.lmoved[id] {
-                    w.note_dynamic(id)
-                }
-                w.lmoved[id] = false
-            }
-        }
-        <<
-    }
-    if tk == ast.NK_INDEX && (tp.call_of(target) == -77 || tp.call_of(target) == -78) {
-        w.map_assign(p, tp, s)
-        <<
-    }
-    if tk == ast.NK_FIELD {
-        bnode := p.nodes[target].a
-        bty_bf := tp.deref(tp.deref(w.place_type(p, tp, bnode)))
-        if types.is_struct_type(bty_bf) {
-            fname_bf := p.nodes[target].sval + ""
-            fld_bf := tp.field_of(bty_bf, &fname_bf)
-            if fld_bf.offset >= 0 && fld_bf.bit_width > 0 {
-                $v := w.lower_expr(p, tp, p.nodes[s].b)
-                baddr := w.base_addr(p, tp, bnode)
-                if aop > ast.AS_ASSIGN {
-                    old := w.lower_bitfield_read(baddr, &fld_bf)
-                    v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
-                }
-                w.lower_bitfield_write(baddr, &fld_bf, v)
-                <<
-            }
-        }
-    }
-    if tk == ast.NK_INDEX {
-        base_n := p.nodes[target].a
-        bty := tp.deref(tp.deref(w.place_type(p, tp, base_n)))
-        if types.is_raw_ptr_type(bty) {
-            idx := w.place_operand(p, tp, p.nodes[target].b)
-            $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
-            ptr := w.place_operand(p, tp, base_n)
-            esize := tp.size_of(tty)
-            $eaddr := ptr
-            if esize == 1 {
-                eaddr = w.bin(mir.BIN_ADD, ptr, idx)
-            } else if esize > 1 {
-                eaddr = w.bin(mir.BIN_ADD, ptr, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
-            }
-            width := width_of(tp, tty)
-            if types.is_vec_type(tty) {
-                if aop > ast.AS_ASSIGN {
-                    v = w.lower_vec_assign_op(aop, tty, w.vload128(eaddr, 0, 0), v)
-                }
-                w.vstore128(eaddr, v, 0, 0)
-                <<
-            }
-            if is_wide(tp, tty) {
-                w.copy_mem_aligned(eaddr, v, esize, tp.align_of(tty))
-                <<
-            }
-            if aop > ast.AS_ASSIGN {
-                $old := 0
-                if tp.align_of(tty) < width_abs(width) {
-                    old = w.load_unaligned_scalar(eaddr, 0, width)
-                } else {
-                    old = w.load_ptr(eaddr, 0, width)
-                }
-                v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
-            }
-            if tp.align_of(tty) < width_abs(width) {
-                w.store_unaligned_scalar(eaddr, 0, v, width)
-            } else {
-                w.store_ptr(eaddr, 0, v, width)
-            }
-            <<
-        }
-        if tty == 3 && aop == ast.AS_ADD {
-            rhs := w.base_addr(p, tp, p.nodes[s].b)
-            idx := w.place_operand(p, tp, p.nodes[target].b)
-            d := w.array_desc(p, tp, base_n, bty)
-            w.bounds_check(idx, w.load_ptr(d, 8, 8))
-            elem_a := w.bin(mir.BIN_ADD, w.load_ptr(d, 0, 8), w.bin(mir.BIN_MUL, idx, w.konst(tp.size_of(tty))))
-            $args := []int{}
-            args.push(elem_a)
-            args.push(rhs)
-            w.call_core("str_push", &args)
-            w.drop_fresh_str(p, tp, p.nodes[s].b, rhs)
-            <<
-        }
-        // Evaluate index and RHS before loading destination element address so
-        // mutations during RHS evaluation (e.g. slice growth) cannot dangle.
-        idx := w.place_operand(p, tp, p.nodes[target].b)
-        $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
-        d := w.array_desc(p, tp, base_n, bty)
-        if bty == 3 {
-            $sargs := []int{}
-            sargs.push(d)
-            w.call_core("str_ensure_owned", &sargs)
-        }
-        n_len := w.load_ptr(d, 8, 8)
-        w.bounds_check(idx, n_len)
-        data := w.load_ptr(d, 0, 8)
-        $esize := 1
-        $width := width_of(tp, tty)
-        if bty == 3 {
-            width = 1
-        } else {
-            esize = tp.size_of(tty)
-        }
-        $eaddr := data
-        if esize == 1 {
-            eaddr = w.bin(mir.BIN_ADD, data, idx)
-        } else {
-            eaddr = w.bin(mir.BIN_ADD, data, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
-        }
-        if aop == ast.AS_ASSIGN && w.needs_drop(tp, tty) {
-            w.drop_value(tp, eaddr, tty)
-        }
-        pal := place_align(p, tp, target)
-        if types.is_vec_type(tty) {
-            if aop > ast.AS_ASSIGN {
-                v = w.lower_vec_assign_op(aop, tty, w.vload128(eaddr, 0, 0), v)
-            }
-            w.vstore128(eaddr, v, 0, 0)
-            <<
-        }
-        if is_wide(tp, tty) {
-            $cal := tp.align_of(tty)
-            if pal < cal { cal = pal }
-            w.copy_mem_aligned(eaddr, v, tp.size_of(tty), cal)
-            <<
-        }
-        if aop > ast.AS_ASSIGN {
-            $old := 0
-            if pal < width_abs(width) {
-                old = w.load_unaligned_scalar(eaddr, 0, width)
-            } else {
-                old = w.load_ptr(eaddr, 0, width)
-            }
-            v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
-        }
-        if pal < width_abs(width) {
-            w.store_unaligned_scalar(eaddr, 0, v, width)
-        } else {
-            w.store_ptr(eaddr, 0, v, width)
-        }
-        <<
-    }
-    valid_tgt := (tk == ast.NK_IDENT || tk == ast.NK_FIELD) && tp.global_of(target) >= 0 ||
-                 tk == ast.NK_IDENT || tk == ast.NK_FIELD || tk == ast.NK_INDEX ||
-                 (tk == ast.NK_UN_OP && p.nodes[target].ival == ast.UN_DEREF)
-    if !valid_tgt {
-        w.fail(p, s, "assignment target " + types.ast_kind_name(tk) + " is not supported yet")
-        <<
-    }
-    $width := width_of(tp, tty)
-    if tk == ast.NK_INDEX && tp.deref(tp.deref(tp.type_of(p.nodes[target].a))) == 3 {
-        width = 1
-    }
-    is_str_add := tty == 3 && aop == ast.AS_ADD
-    $v := -1
-    if is_str_add {
-        v = w.base_addr(p, tp, p.nodes[s].b)
-    } else {
-        v = w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
-    }
-    $addr := -1
-    $target_al := 8
-    if (tk == ast.NK_IDENT || tk == ast.NK_FIELD) && tp.global_of(target) >= 0 {
-        addr = w.lower_global_addr(tp, tp.global_of(target))
-        target_al = tp.align_of(tty)
-    } else if tk == ast.NK_IDENT {
-        addr = w.lower_addr(p, tp, target)
-    } else if tk == ast.NK_FIELD || tk == ast.NK_INDEX {
-        addr = w.lower_place_addr(p, tp, target)
-        target_al = place_align(p, tp, target)
-    } else {
-        addr = w.place_operand(p, tp, p.nodes[target].a)
-        target_al = tp.align_of(tty)
-    }
-    if is_str_add {
-        $args := []int{}
-        args.push(addr)
-        args.push(v)
-        w.call_core("str_push", &args)
-        w.drop_fresh_str(p, tp, p.nodes[s].b, v)
-        <<
-    }
-    if aop == ast.AS_ASSIGN && w.needs_drop(tp, tty) {
-        w.drop_value(tp, addr, tty)
-    }
-    if types.is_vec_type(tty) {
-        if aop > ast.AS_ASSIGN {
-            v = w.lower_vec_assign_op(aop, tty, w.vload128(addr, 0, 0), v)
-        }
-        w.vstore128(addr, v, 0, 0)
-        <<
-    }
-    if is_wide(tp, tty) {
-        $cal := tp.align_of(tty)
-        if target_al < cal { cal = target_al }
-        w.copy_mem_aligned(addr, v, tp.size_of(tty), cal)
-        <<
-    }
-    if aop > ast.AS_ASSIGN {
-        $old := 0
-        if target_al < width_abs(width) {
-            old = w.load_unaligned_scalar(addr, 0, width)
-        } else {
-            old = w.load_ptr(addr, 0, width)
-        }
-        v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
-    }
-    if target_al < width_abs(width) {
-        w.store_unaligned_scalar(addr, 0, v, width)
-    } else {
-        w.store_ptr(addr, 0, v, width)
-    }
-    if tk == ast.NK_UN_OP && p.nodes[target].ival == ast.UN_DEREF {
-        $sid := 0
-        if addr >= 0 && addr < w.temp_scope.len && w.temp_scope[addr] > 0 {
-            sid = w.temp_scope[addr]
-        }
-        if sid == 0 && p.nodes[target].a >= 0 && p.nodes[p.nodes[target].a].kind == ast.NK_IDENT {
-            aid := tp.local_of(p.nodes[target].a)
-            if aid >= 0 && aid < w.lscope.len && w.lscope[aid] > 0 {
-                sid = w.lscope[aid]
-            }
-        }
-        if sid > 0 {
-            last_i := w.f.instrs.len - 1
-            if last_i >= 0 && w.f.instrs[last_i].kind == mir.MI_STORE_PTR {
-                w.f.instrs[last_i].scope_id = sid
-            }
-        }
-    }
-}
-
 // ===== functions =====
 
-// Lower function fi. A pass that finds locals needing a drop flag (see
-// Lw.dyn_ids) is repeated with those locals flagged from their declaration,
-// because the drops it already emitted for them were unconditional.
+// Lower function fi in a single pass; drop_elab.xu computes exact initialization
+// states, on-demand drop flags, and shared cascading cleanup ladders.
 fn lower_fn(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
-    $dyn := []int{}
-    $pass := 0
-    while true {
-        $found := []int{}
-        $perrs := []int{}
-        f := lower_fn_pass(p, tp, fi, tgt_os, tgt_arch, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, no_slice_reuse, no_sink_reuse, no_tiny_stack, no_tap, core_lut, &dyn, $&found, $&perrs)
-        $nerr := 0
-        for i in 0:perrs.len {
-            nerr += perrs[i]
-        }
-        $grew := false
-        for i in 0:found.len {
-            $known := false
-            for j in 0:dyn.len {
-                if dyn[j] == found[i] {
-                    known = true
-                }
-            }
-            if !known {
-                dyn.push(found[i])
-                grew = true
-            }
-        }
-        pass += 1
-        // A pass with errors has reported them; a third repeat means the
-        // set did not settle, and the locals it left unflagged are leaked.
-        if !grew || nerr > 0 || pass >= 4 {
-            errs.push(nerr)
-            << f
-        }
+    $perrs := []int{}
+    f := lower_fn_pass(p, tp, fi, tgt_os, tgt_arch, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, no_slice_reuse, no_sink_reuse, no_tiny_stack, no_tap, core_lut, $&perrs)
+    $nerr := 0
+    for i in 0:perrs.len {
+        nerr += perrs[i]
     }
-    << mir.mfn_new("", "")
+    errs.push(nerr)
+    << f
 }
 
 

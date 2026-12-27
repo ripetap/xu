@@ -317,6 +317,8 @@ fn vf_check_instr(f &MFn, v128_sort &[]bool, phase &string, nt int, nc int, nl i
         vf_check_dst(f, phase, nt, bi, ii, k, ins.a, false, errs)
     } else if k == MI_CRYPTO_AES {
         vf_check_dst(f, phase, nt, bi, ii, k, ins.a, true, errs)
+    } else if k == MI_DROP {
+        vf_push_err(errs, phase, f, "bb" + str(bi) + " instr " + str(ii) + " unelaborated MI_DROP marker survived lowering")
     }
 }
 
@@ -536,6 +538,9 @@ pub fn verify_fn(f &MFn, phase &string, errs $&[]string) {
                 <<
             }
         }
+    }
+    if *phase == "post-lower" && errs.len < VERIFY_MAX_ERRS {
+        vf_check_interior_ptrs(f, phase, &reach, errs)
     }
 }
 

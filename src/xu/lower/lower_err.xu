@@ -342,7 +342,7 @@ fn (w $&Lw) err_propagate(p &ast.Program, n int, e int) {
     cont_b := w.new_block()
     w.branch(e, prop_b, cont_b)
     w.f.active_bb = prop_b
-    w.ret(e)
+    w.emit_unwind_ret(e)
     w.f.active_bb = cont_b
 }
 
@@ -454,7 +454,6 @@ fn (w $&Lw) lower_or_catch(p &ast.Program, tp &types.TypedProgram, n int) int {
     } else {
         w.box_release(tp, e)
     }
-    or_moved := w.lmoved[0:w.lmoved.len]
     w.lower_block(p, tp, p.nodes[n].c)
     if w.scope_ids.len > mark {
         if w.open() {
@@ -489,9 +488,6 @@ fn (w $&Lw) lower_or_catch(p &ast.Program, tp &types.TypedProgram, n int) int {
                 w.store_local(res, 0, fv)
             }
         }
-    }
-    if w.open() {
-        w.check_cond_moves(&or_moved)
     }
     w.jump(done_b)
     w.f.active_bb = done_b
@@ -587,6 +583,10 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
     bxslot := w.new_local(1, 1, "ibx")
     bx := w.iface_word(p, tp, recv)
     w.store_local(bxslot, 0, bx)
+    $bx_uid := -1
+    if w.okp >= 0 && w.fresh_temp(p, tp, recv) && expr_chain_may_unwind(p, tp, p.nodes[n].b) {
+        bx_uid = w.anf_hold_owned_val(tp, bx, ity)
+    }
     $args := []int{}
     $arg := p.nodes[n].b
     $pi := 0
@@ -626,6 +626,9 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
         r := w.call(tp.fns[fi].label, &all)
         if res >= 0 {
             w.store_local(res, 0, r)
+        }
+        if bx_uid >= 0 {
+            w.anf_consume_owned(bx_uid)
         }
         if w.fresh_temp(p, tp, recv) {
             w.box_release(tp, w.load_local(bxslot, 0))
@@ -693,6 +696,9 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
     w.call_core("iface_tag_panic", &pargs)
     w.jump(done_b)
     w.f.active_bb = done_b
+    if bx_uid >= 0 {
+        w.anf_consume_owned(bx_uid)
+    }
     if w.fresh_temp(p, tp, recv) {
         w.box_release(tp, w.load_local(bxslot, 0))
     }
@@ -918,7 +924,7 @@ fn (w $&Lw) err_stmt(p &ast.Program, tp &types.TypedProgram, s int) bool {
         } else if types.is_interface_type(tp.deref(tp.type_of(a))) && (k == ast.NK_IDENT || k == ast.NK_FIELD || k == ast.NK_INDEX) {
             w.box_retain(v)
         }
-        w.ret(v)
+        w.emit_unwind_ret(v)
         << true
     }
     << false

@@ -36,10 +36,7 @@ fn (w $&Lw) try_lower_sink_overwrite(p &ast.Program, tp &types.TypedProgram, id 
     if w.byref(slot) {
         << false
     }
-    flag := w.flag_of(id)
-    if flag < 0 && w.lmoved[id] {
-        << false
-    }
+    oid := w.elab_oid_of_local(id)
     rk := p.nodes[rhs].kind
     if rk != ast.NK_CLONE && rk != ast.NK_SLICE {
         << false
@@ -103,11 +100,11 @@ fn (w $&Lw) try_lower_sink_overwrite(p &ast.Program, tp &types.TypedProgram, id 
     done_b := w.new_block()
 
     // Guard 1: destination must hold a live value if drop-flagged.
-    if flag >= 0 {
-        f_ok := w.new_block()
-        w.branch(w.bin(mir.BIN_NE, w.load_local(flag, 0), w.konst(0)), f_ok, slow_b)
-        w.f.active_bb = f_ok
-    }
+    g_cond := w.new_temp()
+    w.emit_de_marker(DE_OP_SINK_COND, g_cond, oid)
+    f_ok := w.new_block()
+    w.branch(g_cond, f_ok, slow_b)
+    w.f.active_bb = f_ok
 
     // Guard 2: bounds check for slice (`0 <= lo <= hi <= slen`); failure falls through to canonical panic on slow_b.
     if rk == ast.NK_SLICE {
@@ -193,9 +190,7 @@ fn (w $&Lw) try_lower_sink_overwrite(p &ast.Program, tp &types.TypedProgram, id 
         w.store_ptr(nul_p, 0, w.konst(0), 1)
     }
     w.store_ptr(w.local_addr(slot), 8, w.load_local(need_loc, 0), 8)
-    if flag >= 0 {
-        w.store_local(flag, 0, w.konst(1))
-    }
+    w.emit_de_marker(DE_OP_INIT, oid, 0)
     w.jump(done_b)
 
     // Slow path: fresh allocation from already-evaluated inputs, drop old dst, store new descriptor.
@@ -228,24 +223,10 @@ fn (w $&Lw) try_lower_sink_overwrite(p &ast.Program, tp &types.TypedProgram, id 
         sargs.push(w.konst(esize))
         w.call_core("slice_slice", &sargs)
     }
-    if flag >= 0 {
-        drp_b := w.new_block()
-        aft_drp_b := w.new_block()
-        w.branch(w.load_local(flag, 0), drp_b, aft_drp_b)
-        w.f.active_bb = drp_b
-        w.drop_value(tp, w.local_addr(slot), lty)
-        w.jump(aft_drp_b)
-        w.f.active_bb = aft_drp_b
-    } else {
-        w.drop_value(tp, w.local_addr(slot), lty)
-    }
+    w.emit_de_marker(DE_OP_OVERWRITE, oid, 0)
     w.store_to_local(tp, id, tmp)
-    if flag >= 0 {
-        w.store_local(flag, 0, w.konst(1))
-    }
+    w.emit_de_marker(DE_OP_INIT, oid, 0)
     w.jump(done_b)
-
     w.f.active_bb = done_b
-    w.lmoved[id] = false
     << true
 }

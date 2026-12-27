@@ -69,7 +69,7 @@ fn (w $&Lw) enum_ctor(p &ast.Program, tp &types.TypedProgram, n int, args int) i
     }
     w.store_ptr(out, 0, w.konst(vidx), 8)
     track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
-    $field_flags := []int{}
+    $field_uids := []int{}
     $arg := args
     $fi := 0
     while arg >= 0 {
@@ -81,16 +81,14 @@ fn (w $&Lw) enum_ctor(p &ast.Program, tp &types.TypedProgram, n int, args int) i
             if track_fields && w.needs_drop(tp, fty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
                 $faddr := out
                 if off != 0 { faddr = w.bin(mir.BIN_ADD, out, w.konst(off)) }
-                w.defer_temp(tp, faddr, fty)
-                field_flags.push(w.temp_flags[w.temp_flags.len - 1])
+                uid := w.anf_hold_owned_addr(tp, faddr, fty)
+                if uid >= 0 { field_uids.push(uid) }
             }
         }
         fi += 1
         arg = p.nodes[arg].next
     }
-    for di in 0:field_flags.len {
-        w.store_local(field_flags[di], 0, w.konst(0))
-    }
+    w.anf_consume_owned_list(&field_uids)
     << out
 }
 
@@ -207,7 +205,6 @@ fn (w $&Lw) lower_match_arm_body(p &ast.Program, tp &types.TypedProgram, body in
         w.lower_block(p, tp, body)
         <<
     }
-    body_moved := w.lmoved[0:w.lmoved.len]
     $st := body
     while st >= 0 {
         if !w.open() { <- }
@@ -233,7 +230,6 @@ fn (w $&Lw) lower_match_arm_body(p &ast.Program, tp &types.TypedProgram, body in
         }
         st = p.nodes[st].next
     }
-    w.check_cond_moves(&body_moved)
 }
 
 fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_expr bool) int {
@@ -280,8 +276,15 @@ fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_e
         w.store_local(key, 0, v)
     }
     w.in_cond -= 1
-    match_moved := w.lmoved[0:w.lmoved.len]
     subj_fresh_str := sty == 3 && w.fresh_str(p, tp, subj)
+    $subj_uid := -1
+    if w.okp >= 0 && match_guards_may_unwind(p, tp, p.nodes[s].b) {
+        if subj_fresh_str {
+            subj_uid = w.anf_hold_owned_addr(tp, w.load_local(addr, 0), 3)
+        } else if consumed {
+            subj_uid = w.anf_hold_owned_addr(tp, w.load_local(addr, 0), sty)
+        }
+    }
     done_b := w.new_block()
     $else_arm := -1
     $ar := p.nodes[s].b
@@ -317,15 +320,23 @@ fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_e
         }
         w.f.active_bb = then_b
         if subj_fresh_str {
-            w.drop_fresh_str(p, tp, subj, w.load_local(addr, 0))
+            if subj_uid >= 0 {
+                w.anf_drop_owned_now(subj_uid)
+            } else {
+                w.drop_fresh_str(p, tp, subj, w.load_local(addr, 0))
+            }
         }
         arm_mark := w.scope_ids.len
         if ak == ast.NK_ARM_ENUM {
             if guard >= 0 {
                 if consumed {
+                    w.anf_consume_owned(subj_uid)
                     w.claim_payload_ownership(p, tp, ar, sty, addr)
                 }
             } else {
+                if consumed {
+                    w.anf_consume_owned(subj_uid)
+                }
                 w.bind_payload(p, tp, ar, sty, addr, consumed)
             }
         }
@@ -336,19 +347,21 @@ fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_e
             }
             w.scope_truncate(arm_mark)
         }
-        if is_expr && w.open() {
-            w.check_cond_moves(&match_moved)
-        }
         w.jump(done_b)
         w.f.active_bb = next_b
         ar = p.nodes[ar].next
     }
     if subj_fresh_str {
-        w.drop_fresh_str(p, tp, subj, w.load_local(addr, 0))
+        if subj_uid >= 0 {
+            w.anf_drop_owned_now(subj_uid)
+        } else {
+            w.drop_fresh_str(p, tp, subj, w.load_local(addr, 0))
+        }
     }
     if else_arm >= 0 {
         else_mark := w.scope_ids.len
         if consumed {
+            w.anf_consume_owned(subj_uid)
             eslot := w.own_temp_slot(tp, sty, "melse")
             w.copy_mem(w.addr_local(eslot), w.load_local(addr, 0), tp.size_of(sty))
         }
@@ -359,12 +372,13 @@ fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_e
             }
             w.scope_truncate(else_mark)
         }
-        if is_expr && w.open() {
-            w.check_cond_moves(&match_moved)
-        }
     } else {
         if consumed {
-            w.drop_value(tp, w.load_local(addr, 0), sty)
+            if subj_uid >= 0 {
+                w.anf_drop_owned_now(subj_uid)
+            } else {
+                w.drop_value(tp, w.load_local(addr, 0), sty)
+            }
         }
         if is_expr && res >= 0 && w.open() {
             if types.is_vec_type(res_ty) {
@@ -457,7 +471,6 @@ fn (w $&Lw) lower_coalesce(p &ast.Program, tp &types.TypedProgram, n int) int {
     w.jump(done_b)
 
     w.f.active_bb = none_b
-    moved := w.lmoved[0:w.lmoved.len]
     r_tmark := w.temp_mark()
     $rv := w.lower_expr(p, tp, rhs)
     if w.open() {
@@ -471,9 +484,6 @@ fn (w $&Lw) lower_coalesce(p &ast.Program, tp &types.TypedProgram, n int) int {
         }
     }
     w.end_temp_scope(r_tmark)
-    if w.open() {
-        w.check_cond_moves(&moved)
-    }
     w.jump(done_b)
 
     w.f.active_bb = done_b

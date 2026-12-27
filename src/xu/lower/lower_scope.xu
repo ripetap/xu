@@ -193,6 +193,7 @@ fn (w $&Lw) emit_xu_scope_join(si int, release_ch bool) {
 }
 
 fn (w $&Lw) lower_xu_scope(p &ast.Program, tp &types.TypedProgram, s int) {
+    w.elab_has_xuscope = true
     ch_loc := w.new_local(1, 1, "xus_ch")
     cnt_loc := w.new_local(1, 1, "xus_cnt")
     $cargs := []int{}
@@ -205,7 +206,6 @@ fn (w $&Lw) lower_xu_scope(p &ast.Program, tp &types.TypedProgram, s int) {
     w.xu_scope_ch.push(ch_loc)
     w.xu_scope_cnt.push(cnt_loc)
     w.scope_ids.push(-1000 - si)
-    w.scope_ostart.push(w.scope_offs.len)
 
     body := p.nodes[p.nodes[s].a].b
     w.lower_block(p, tp, body)
@@ -228,6 +228,7 @@ fn (w $&Lw) lower_xu_scoped(
     call := p.nodes[s].a
     $arg_vals := []int{}
     $arg_ptys := []int{}
+    $arg_uids := []int{}
     $arg := p.nodes[call].a
     $pi := 0
     while arg >= 0 {
@@ -235,8 +236,13 @@ fn (w $&Lw) lower_xu_scoped(
         if pi < tfn.params.len {
             pty = tfn.params[pi]
         }
-        arg_vals.push(w.lower_arg(p, tp, arg, pty))
+        av := w.lower_arg(p, tp, arg, pty)
+        arg_vals.push(av)
         arg_ptys.push(pty)
+        if w.okp >= 0 && !types.is_ref_type(pty) && !types.is_vec_type(pty) && w.needs_drop(tp, pty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+            uid := w.anf_hold_owned_val(tp, av, pty)
+            if uid >= 0 { arg_uids.push(uid) }
+        }
         pi += 1
         arg = p.nodes[arg].next
     }
@@ -270,6 +276,7 @@ fn (w $&Lw) lower_xu_scoped(
             w.store_ptr(block, slot, v, 8)
         }
     }
+    w.anf_consume_owned_list(&arg_uids)
     $args := []int{}
     args.push(w.fn_addr("__xu_task_entry"))
     args.push(w.fn_addr("__xu_scope_wrap_" + str(fi)))

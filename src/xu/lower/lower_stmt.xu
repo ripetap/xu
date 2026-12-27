@@ -6,44 +6,6 @@
 #xu/rtabi
 #xu/types
 
-// Drop flag slot of local id, or -1.
-fn (w &Lw) flag_of(id int) int {
-    if id >= 0 && id < w.ldrop_flag.len {
-        << w.ldrop_flag[id]
-    }
-    << -1
-}
-
-// Local id needs a drop flag; the current pass cannot add one after the
-// fact (earlier drops of the local are already emitted), so it is recorded
-// for the next pass.
-fn (w $&Lw) note_dynamic(id int) {
-    for i in 0:w.dyn_found.len {
-        if w.dyn_found[i] == id {
-            <<
-        }
-    }
-    w.dyn_found.push(id)
-}
-
-fn (w $&Lw) check_cond_moves(moved &[]bool) {
-    for i in 0:moved.len {
-        if w.lmoved[i] != moved[i] && w.lowned[i] && w.flag_of(i) < 0 {
-            w.note_dynamic(i)
-            w.lmoved[i] = moved[i]
-        }
-    }
-}
-
-fn (w &Lw) is_dynamic(id int) bool {
-    for i in 0:w.dyn_ids.len {
-        if w.dyn_ids[i] == id {
-            << true
-        }
-    }
-    << false
-}
-
 // Strings, dynamic arrays and structs with owned fields need cleanup.
 // Resource owners also run their hooks, including resource array elements.
 fn (w $&Lw) needs_drop(tp &types.TypedProgram, ty int) bool {
@@ -127,10 +89,6 @@ fn (w $&Lw) drop_offsets_into(tp &types.TypedProgram, ty int, base int, offs $&[
     labels.push("")
 }
 
-fn (w $&Lw) drop_offsets(tp &types.TypedProgram, ty int, base int) {
-    w.drop_offsets_into(tp, ty, base, $&w.scope_offs, $&w.scope_drop_labels)
-}
-
 fn (w &Lw) temp_mark() int {
     << w.temp_ptrs.len
 }
@@ -143,13 +101,10 @@ fn (w $&Lw) defer_temp(tp &types.TypedProgram, addr int, ty int) {
     }
     pslot := w.new_local(1, 1, "tptr")
     w.store_local(pslot, 0, addr)
-    fslot := w.new_local(1, 1, "tflg")
-    w.store_local(fslot, 0, w.konst(1))
+    oid := w.elab_register_ptr_temp(tp, pslot, ty)
     w.temp_ptrs.push(pslot)
-    w.temp_flags.push(fslot)
-    w.temp_ostart.push(w.temp_offs.len)
-    w.temp_zero_flags.push(fslot)
-    w.drop_offsets_into(tp, ty, 0, $&w.temp_offs, $&w.temp_drop_labels)
+    w.temp_oids.push(oid)
+    w.emit_de_marker(DE_OP_INIT, oid, 0)
 }
 
 fn (w $&Lw) defer_temp_val(tp &types.TypedProgram, v int, ty int) {
@@ -211,11 +166,10 @@ fn expr_chain_may_unwind(p &ast.Program, tp &types.TypedProgram, head int) bool 
 
 fn (w $&Lw) temp_truncate(mark int) {
     if w.temp_ptrs.len > mark {
-        w.temp_drop_labels = w.temp_drop_labels[0:w.temp_ostart[mark]]
-        w.temp_offs = w.temp_offs[0:w.temp_ostart[mark]]
         w.temp_ptrs = w.temp_ptrs[0:mark]
-        w.temp_flags = w.temp_flags[0:mark]
-        w.temp_ostart = w.temp_ostart[0:mark]
+        if w.temp_oids.len > mark {
+            w.temp_oids = w.temp_oids[0:mark]
+        }
     }
 }
 
@@ -255,111 +209,28 @@ fn (w $&Lw) own_declare(tp &types.TypedProgram, id int) {
     }
     w.own_grow(id)
     w.lowned[id] = true
-    w.lmoved[id] = false
-    w.ldrop_flag[id] = -1
-    if w.is_dynamic(id) {
-        flag := w.new_local(1, 1, "drop_flag")
-        w.ldrop_flag[id] = flag
-        w.store_local(flag, 0, w.konst(1))
-    }
+    oid := w.elab_register_local(tp, id, slot, w.local_type(tp, id))
     w.scope_ids.push(id)
-    w.scope_ostart.push(w.scope_offs.len)
-    w.drop_offsets(tp, w.local_type(tp, id), 0)
+    w.emit_de_marker(DE_OP_INIT, oid, 0)
 }
 
 // Close the scopes above mark (their drops are already emitted).
 fn (w $&Lw) scope_truncate(mark int) {
     if w.scope_ids.len > mark {
-        w.scope_drop_labels = w.scope_drop_labels[0:w.scope_ostart[mark]]
-        w.scope_offs = w.scope_offs[0:w.scope_ostart[mark]]
         w.scope_ids = w.scope_ids[0:mark]
-        w.scope_ostart = w.scope_ostart[0:mark]
     }
-}
-
-// Local id was declared outside the innermost loop. The checker lets a
-// loop body move it on a path ending in break/continue, which leaves the
-// moved state of the code after the loop unknown here.
-fn (w &Lw) outside_loop(id int) bool {
-    if w.loop_depth == 0 {
-        << false
-    }
-    mark := w.loop_scope[w.loop_depth - 1]
-    for i in 0:mark {
-        if w.scope_ids[i] == id {
-            << true
-        }
-    }
-    << false
 }
 
 // Owned local id was moved out here.
 fn (w $&Lw) mark_moved(id int) {
-    flag := w.flag_of(id)
-    if flag >= 0 {
-        w.store_local(flag, 0, w.konst(0))
-    } else if w.outside_loop(id) {
-        w.note_dynamic(id)
-        w.own_disown(id)
-    } else {
-        w.lmoved[id] = true
-    }
-}
-
-// The buffer of local id escaped where moves are not tracked; never drop it.
-fn (w $&Lw) own_disown(id int) {
-    if w.owns(id) {
-        w.lowned[id] = false
-    }
-}
-
-// Emit buffer-free / resource-drop calls for descriptor range [start, end).
-fn (w $&Lw) emit_drop_range(base int, start int, end int, offs &[]int, labels &[]string) {
-    for j in start:end {
-        $args := []int{}
-        off := offs[j]
-        if off == 0 {
-            args.push(base)
-        } else {
-            args.push(w.bin(mir.BIN_ADD, base, w.konst(off)))
-        }
-        if labels[j].len == 0 {
-            w.call_core("str_free", &args)
-        } else {
-            w.call(labels[j] + "", &args)
-        }
-    }
-}
-
-// Calls that free the value of the owned local at scope_ids[i].
-fn (w $&Lw) emit_scope_drops(i int) {
-    id := w.scope_ids[i]
-    slot := w.lslot[id]
-    $end := w.scope_offs.len
-    if i + 1 < w.scope_ids.len {
-        end = w.scope_ostart[i + 1]
-    }
-    w.emit_drop_range(w.local_addr(slot), w.scope_ostart[i], end, &w.scope_offs, &w.scope_drop_labels)
+    w.emit_de_marker(DE_OP_MOVE, w.elab_oid_of_local(id), 0)
 }
 
 // Drop active deferred temporaries at temp_ptrs[mark:], innermost first.
 fn (w $&Lw) drop_temp_from(mark int) {
-    $i := w.temp_ptrs.len - 1
+    $i := w.temp_oids.len - 1
     while i >= mark {
-        fslot := w.temp_flags[i]
-        pslot := w.temp_ptrs[i]
-        then_b := w.new_block()
-        next_b := w.new_block()
-        w.branch(w.load_local(fslot, 0), then_b, next_b)
-        w.f.active_bb = then_b
-        w.store_local(fslot, 0, w.konst(0))
-        $end := w.temp_offs.len
-        if i + 1 < w.temp_ptrs.len {
-            end = w.temp_ostart[i + 1]
-        }
-        w.emit_drop_range(w.load_local(pslot, 0), w.temp_ostart[i], end, &w.temp_offs, &w.temp_drop_labels)
-        w.jump(next_b)
-        w.f.active_bb = next_b
+        w.emit_de_marker(DE_OP_DROP_ONE, w.temp_oids[i], 0)
         i -= 1
     }
 }
@@ -373,14 +244,13 @@ fn (w $&Lw) end_temp_scope(mark int) {
     }
 }
 
-// Free owned, unmoved locals declared at scope_ids[mark:], innermost first.
-// A local with a drop flag is freed when the flag is still set.
+// Free owned locals declared at scope_ids[mark:], innermost first.
 fn (w $&Lw) drop_owned_from(mark int) {
     $ji := w.scope_ids.len - 1
     while ji >= mark {
         jid := w.scope_ids[ji]
         if jid <= -1000 {
-            w.emit_xu_scope_join(-1000 - jid, false)
+            w.emit_de_marker(DE_OP_XUSCOPE_JOIN, -1000 - jid, 0)
         }
         ji -= 1
     }
@@ -388,20 +258,9 @@ fn (w $&Lw) drop_owned_from(mark int) {
     while i >= mark {
         id := w.scope_ids[i]
         if id <= -1000 {
-            w.emit_xu_scope_join(-1000 - id, true)
+            w.emit_de_marker(DE_OP_XUSCOPE_JOIN, -1000 - id, 1)
         } else if w.lowned[id] && w.lslot[id] >= 0 {
-            flag := w.flag_of(id)
-            if flag >= 0 {
-                then_b := w.new_block()
-                next_b := w.new_block()
-                w.branch(w.load_local(flag, 0), then_b, next_b)
-                w.f.active_bb = then_b
-                w.emit_scope_drops(i)
-                w.jump(next_b)
-                w.f.active_bb = next_b
-            } else if !w.lmoved[id] {
-                w.emit_scope_drops(i)
-            }
+            w.emit_de_marker(DE_OP_DROP_ONE, w.elab_oid_of_local(id), 0)
         }
         i -= 1
     }
@@ -521,18 +380,7 @@ fn (w $&Lw) lower_ident(p &ast.Program, tp &types.TypedProgram, n int) int {
         ty := w.local_type(tp, id)
         if tp.clone_of(n) == 2 && w.needs_drop(tp, ty) {
             if w.owns(id) && (w.in_cond == 0 || ty != 3) {
-                flag := w.flag_of(id)
-                if flag >= 0 {
-                    w.store_local(flag, 0, w.konst(0))
-                } else if w.outside_loop(id) {
-                    // Moved inside a loop it was declared outside of: code
-                    // after the loop cannot tell statically. Leak it in
-                    // this pass; the next pass gives it a drop flag.
-                    w.note_dynamic(id)
-                    w.own_disown(id)
-                } else {
-                    w.lmoved[id] = true
-                }
+                w.mark_moved(id)
             } else {
                 out := w.scratch(tp, ty)
                 w.clone_into(tp, out, w.local_addr(slot), ty)
@@ -630,7 +478,6 @@ fn (w $&Lw) lower_binop(p &ast.Program, tp &types.TypedProgram, n int) int {
         res := w.new_local(2, 1, "cond")
         lhs := w.lower_expr(p, tp, p.nodes[n].a)
         w.store_local(res, 0, lhs)
-        moved := w.lmoved[0:w.lmoved.len]
         rhs_b := w.new_block()
         done_b := w.new_block()
         if op == ast.OP_AND {
@@ -641,7 +488,6 @@ fn (w $&Lw) lower_binop(p &ast.Program, tp &types.TypedProgram, n int) int {
         w.f.active_bb = rhs_b
         rhs := w.lower_expr(p, tp, p.nodes[n].b)
         w.store_local(res, 0, rhs)
-        w.check_cond_moves(&moved)
         w.jump(done_b)
         w.f.active_bb = done_b
         << w.load_local(res, 0)
@@ -651,8 +497,14 @@ fn (w $&Lw) lower_binop(p &ast.Program, tp &types.TypedProgram, n int) int {
         << w.lower_vec_binop(p, tp, n, lt)
     }
     if lt == 3 {
-        a := w.base_addr(p, tp, p.nodes[n].a)
-        b := w.base_addr(p, tp, p.nodes[n].b)
+        na := p.nodes[n].a
+        nb := p.nodes[n].b
+        a := w.base_addr(p, tp, na)
+        $a_uid := -1
+        if w.fresh_str(p, tp, na) && expr_may_unwind(p, tp, nb) {
+            a_uid = w.anf_hold_owned_addr(tp, a, 3)
+        }
+        b := w.base_addr(p, tp, nb)
         if op == ast.OP_ADD {
             out := w.scratch_words(3)
             $args := []int{}
@@ -660,8 +512,12 @@ fn (w $&Lw) lower_binop(p &ast.Program, tp &types.TypedProgram, n int) int {
             args.push(a)
             args.push(b)
             w.call_core("str_concat", &args)
-            w.drop_fresh_str(p, tp, p.nodes[n].a, a)
-            w.drop_fresh_str(p, tp, p.nodes[n].b, b)
+            if a_uid >= 0 {
+                w.anf_drop_owned_now(a_uid)
+            } else {
+                w.drop_fresh_str(p, tp, na, a)
+            }
+            w.drop_fresh_str(p, tp, nb, b)
             << out
         }
         if op == ast.OP_EQ || op == ast.OP_NE {
@@ -669,8 +525,12 @@ fn (w $&Lw) lower_binop(p &ast.Program, tp &types.TypedProgram, n int) int {
             args.push(a)
             args.push(b)
             eq := w.call_core("str_eq", &args)
-            w.drop_fresh_str(p, tp, p.nodes[n].a, a)
-            w.drop_fresh_str(p, tp, p.nodes[n].b, b)
+            if a_uid >= 0 {
+                w.anf_drop_owned_now(a_uid)
+            } else {
+                w.drop_fresh_str(p, tp, na, a)
+            }
+            w.drop_fresh_str(p, tp, nb, b)
             if op == ast.OP_NE {
                 << w.bin(mir.BIN_XOR, eq, w.konst(1))
             }
@@ -914,6 +774,11 @@ fn (w $&Lw) lower_slice(p &ast.Program, tp &types.TypedProgram, n int) int {
     base := p.nodes[n].a
     bty := tp.deref(tp.deref(tp.type_of(base)))
     d := w.base_addr(p, tp, base)
+    $d_uid := -1
+    if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) &&
+       (expr_may_unwind(p, tp, p.nodes[n].b) || expr_may_unwind(p, tp, p.nodes[n].c)) {
+        d_uid = w.anf_hold_owned_addr(tp, d, bty)
+    }
     $lo := w.konst(0)
     if p.nodes[n].b >= 0 {
         lo = w.lower_expr(p, tp, p.nodes[n].b)
@@ -932,7 +797,11 @@ fn (w $&Lw) lower_slice(p &ast.Program, tp &types.TypedProgram, n int) int {
     args.push(hi)
     if bty == 3 {
         w.call_core("str_slice", &args)
-        w.drop_fresh_str(p, tp, base, d)
+        if d_uid >= 0 {
+            w.anf_drop_owned_now(d_uid)
+        } else {
+            w.drop_fresh_str(p, tp, base, d)
+        }
     } else {
         ety := tp.elem_of(bty)
         args.push(w.konst(tp.size_of(ety)))
@@ -942,7 +811,9 @@ fn (w $&Lw) lower_slice(p &ast.Program, tp &types.TypedProgram, n int) int {
         if w.needs_drop(tp, ety) {
             w.clone_elems(tp, out, ety)
         }
-        if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
+        if d_uid >= 0 {
+            w.anf_drop_owned_now(d_uid)
+        } else if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
             w.drop_value(tp, d, bty)
         }
     }
@@ -1109,7 +980,7 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
     out := w.scratch(tp, ty)
     w.zero_mem(out, tp.size_of(ty))
     track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
-    $field_flags := []int{}
+    $field_uids := []int{}
     $fld := p.nodes[n].a
     while fld >= 0 {
         fname := p.nodes[fld].sval
@@ -1133,16 +1004,14 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
                 if track_fields && w.needs_drop(tp, fty) && expr_chain_may_unwind(p, tp, p.nodes[fld].next) {
                     $faddr := out
                     if off != 0 { faddr = w.bin(mir.BIN_ADD, out, w.konst(off)) }
-                    w.defer_temp(tp, faddr, fty)
-                    field_flags.push(w.temp_flags[w.temp_flags.len - 1])
+                    uid := w.anf_hold_owned_addr(tp, faddr, fty)
+                    if uid >= 0 { field_uids.push(uid) }
                 }
             }
         }
         fld = p.nodes[fld].next
     }
-    for di in 0:field_flags.len {
-        w.store_local(field_flags[di], 0, w.konst(0))
-    }
+    w.anf_consume_owned_list(&field_uids)
     << out
 }
 
@@ -1157,10 +1026,9 @@ fn (w $&Lw) lower_array_lit(p &ast.Program, tp &types.TypedProgram, n int) int {
         << out
     }
     ety := tp.elem_of(ty)
-    $arr_flag := -1
+    $arr_uid := -1
     if w.okp >= 0 && w.needs_drop(tp, ty) && p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[p.nodes[n].a].next) {
-        w.defer_temp(tp, out, ty)
-        arr_flag = w.temp_flags[w.temp_flags.len - 1]
+        arr_uid = w.anf_hold_owned_addr(tp, out, ty)
     }
     $e := p.nodes[n].a
     while e >= 0 {
@@ -1168,9 +1036,7 @@ fn (w $&Lw) lower_array_lit(p &ast.Program, tp &types.TypedProgram, n int) int {
         w.push_value(tp, out, v, ety)
         e = p.nodes[e].next
     }
-    if arr_flag >= 0 {
-        w.store_local(arr_flag, 0, w.konst(0))
-    }
+    w.anf_consume_owned(arr_uid)
     << out
 }
 
@@ -1205,7 +1071,7 @@ fn (w $&Lw) lower_fixed_array_elems_into(p &ast.Program, tp &types.TypedProgram,
             } else {
                 w.store_ptr(ea, 0, w.load_local(tslots[ak], 0), width_of(tp, ety))
             }
-            w.lmoved[tids[ak]] = true
+            w.mark_moved(tids[ak])
         }
         <<
     }
@@ -1335,15 +1201,9 @@ fn (w $&Lw) finish_call(tp &types.TypedProgram, callee int, args []int) int {
     << w.call(label, &args)
 }
 
-fn (w $&Lw) disarm_temp_flags(flags &[]int) {
-    for i in 0:flags.len {
-        w.store_local(flags[i], 0, w.konst(0))
-    }
-}
-
 // Arguments starting at node arg for user function fi; the trailing
 // arguments of a variadic function are packed into its []T parameter.
-fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, fi int, skip int, args $&[]int, owned_flags $&[]int) {
+fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, fi int, skip int, args $&[]int, owned_uids $&[]int) {
     $fixed := tp.fns[fi].params.len
     if tp.fns[fi].variadic {
         fixed -= 1
@@ -1355,8 +1215,8 @@ fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, f
         pty := tp.fns[fi].params[pi]
         av := w.lower_arg(p, tp, arg, pty)
         if track && !types.is_ref_type(pty) && !types.is_vec_type(pty) && w.needs_drop(tp, pty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
-            w.defer_temp_val(tp, av, pty)
-            owned_flags.push(w.temp_flags[w.temp_flags.len - 1])
+            uid := w.anf_hold_owned_val(tp, av, pty)
+            if uid >= 0 { owned_uids.push(uid) }
         }
         args.push(av)
         pi += 1
@@ -1369,8 +1229,8 @@ fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, f
     w.zero_mem(pack, 24)
     pack_ty := tp.fns[fi].params[fixed]
     if track && w.needs_drop(tp, pack_ty) && arg >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
-        w.defer_temp(tp, pack, pack_ty)
-        owned_flags.push(w.temp_flags[w.temp_flags.len - 1])
+        uid := w.anf_hold_owned_addr(tp, pack, pack_ty)
+        if uid >= 0 { owned_uids.push(uid) }
     }
     ety := tp.elem_of(pack_ty)
     while arg >= 0 {
@@ -1391,9 +1251,9 @@ fn (w $&Lw) lower_user_call(p &ast.Program, tp &types.TypedProgram, n int, fi in
         if ffi >= 0 { << w.lower_ffi_call(p, tp, n, fi, ffi) }
     }
     $args := []int{}
-    $owned_flags := []int{}
-    w.lower_call_args(p, tp, p.nodes[n].a, fi, 0, $&args, $&owned_flags)
-    w.disarm_temp_flags(&owned_flags)
+    $owned_uids := []int{}
+    w.lower_call_args(p, tp, p.nodes[n].a, fi, 0, $&args, $&owned_uids)
+    w.anf_consume_owned_list(&owned_uids)
     << w.finish_call(tp, fi, args)
 }
 
@@ -1439,15 +1299,25 @@ fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int
         if ffi >= 0 { << w.lower_ffi_call(p, tp, n, fi, ffi) }
     }
     $args := []int{}
+    $defer_recv := false
+    $recv_pl := anf_place_empty()
+    $recv_arg_idx := -1
     // `pkg.f(...)` parses as a method call on the package name.
     if tp.fns[fi].recv >= 0 {
         recv := p.nodes[n].a
-        raddr := w.base_addr(p, tp, recv)
-        rty := tp.deref(tp.deref(tp.type_of(recv)))
-        if w.needs_drop(tp, rty) && w.fresh_temp(p, tp, recv) {
-            w.defer_temp(tp, raddr, rty)
+        if types.is_ref_type(tp.fns[fi].recv) && is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) && !w.wants_clone(p, tp, recv) {
+            recv_pl = w.prepare_anf_place(p, tp, recv)
+            defer_recv = true
+            recv_arg_idx = args.len
+            args.push(0)
+        } else {
+            raddr := w.base_addr(p, tp, recv)
+            rty := tp.deref(tp.deref(tp.type_of(recv)))
+            if w.needs_drop(tp, rty) && w.fresh_temp(p, tp, recv) {
+                w.defer_temp(tp, raddr, rty)
+            }
+            args.push(raddr)
         }
-        args.push(raddr)
     }
     $skip := 0
     // The checker rewrites log.Logger print calls to their *_at form; the
@@ -1462,9 +1332,12 @@ fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int
         args.push(w.konst(tp.local_of(n)))
         skip = 2
     }
-    $owned_flags := []int{}
-    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, $&args, $&owned_flags)
-    w.disarm_temp_flags(&owned_flags)
+    $owned_uids := []int{}
+    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, $&args, $&owned_uids)
+    if defer_recv {
+        args[recv_arg_idx] = w.materialize_anf_place_deref_addr(p, tp, &recv_pl, false)
+    }
+    w.anf_consume_owned_list(&owned_uids)
     << w.finish_call(tp, fi, args)
 }
 

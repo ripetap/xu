@@ -231,7 +231,10 @@ def parse_mir_functions(text: str) -> Dict[str, MirFunc]:
                     MirInstr(op="trap", val=m.group(2))
                 )
             else:
-                cur_bb.instrs.append(MirInstr(op="nop"))
+                raw_args = tuple(a.strip() for a in (m.group(2) or "").split(",") if a.strip())
+                cur_bb.instrs.append(
+                    MirInstr(op="void_call", val=callee, args=raw_args)
+                )
         elif m := SELECT_RE.match(line):
             cur_bb.instrs.append(
                 MirInstr(
@@ -706,14 +709,20 @@ def encode_mir_func(
     trunc_out: Optional[Dict[str, str]] = None,
     init_mem_sym: Optional[str] = None,
     mem_out: Optional[Dict[str, str]] = None,
+    heap_out: Optional[Dict[str, object]] = None,
 ) -> Tuple[str, str, str]:
     """Encode MIR function execution up to `unroll` back-edge iterations.
 
     When `init_mem_sym` is provided, uses full byte-addressed QF_ABV memory
     semantics (supporting narrow loads/stores, `.sret`, and `v128` SIMD) and
     stores the final return-merged memory symbol into `mem_out["mem"]`.
+    When `heap_out` is provided (requires `init_mem_sym`), additionally tracks
+    shadow `HeapLive` ownership for alloc/concat/slice/drop/free/error calls.
     """
     use_full_mem = init_mem_sym is not None
+    use_heap = heap_out is not None
+    if use_heap and not use_full_mem:
+        raise ValueError("heap_out requires init_mem_sym (QF_ABV memory mode)")
 
     addr_def: Dict[str, int] = {}
     read_locals = set()
@@ -761,7 +770,7 @@ def encode_mir_func(
     }
     start_mem = init_mem_sym or ""
 
-    # State tuple: (reach, locals, temps64, vtemps128, mem, non_trap)
+    # State tuple: (reach, locals, temps64, vtemps128, mem, non_trap, heap_live, heap_ok)
     StateT = Tuple[
         str,
         Dict[Tuple[int, int], str],
@@ -769,11 +778,85 @@ def encode_mir_func(
         Dict[int, str],
         str,
         str,
+        Dict[str, str],
+        str,
     ]
+    throwing_callees: Dict[str, str] = {}
+    owned_arg_callees: Dict[str, Sequence[int]] = {}
+    owned_out_callees: set = set()
+    if use_heap:
+        assert heap_out is not None
+        throwing_callees = dict(heap_out.get("throwing_callees", {}))  # type: ignore[arg-type]
+        owned_arg_callees = dict(heap_out.get("owned_arg_callees", {}))  # type: ignore[arg-type]
+        owned_out_callees = set(heap_out.get("owned_out_callees", ()))  # type: ignore[arg-type]
+    heap_alloc_counter = [0]
+    heap_handles: List[str] = []
+
+    def fresh_handle(tag: str) -> str:
+        heap_alloc_counter[0] += 1
+        hk = bv64_const(0x500000000 + heap_alloc_counter[0] * 0x1000)
+        if hk not in heap_handles:
+            heap_handles.append(hk)
+        return hk
+
+    def heap_write_desc(mem: str, dst_bv: str, hk: str) -> str:
+        m = _mem_store_bytes_le(b, mem, dst_bv, hk, 8)
+        m = _mem_store_bytes_le(b, m, b.let_bv(f"(bvadd {dst_bv} {bv64_const(8)})", "hda8"), bv64_const(8), 8)
+        m = _mem_store_bytes_le(b, m, b.let_bv(f"(bvadd {dst_bv} {bv64_const(16)})", "hda16"), bv64_const(16), 8)
+        return m
+
+    def heap_free_desc(cur_reach: str, cur_mem_v: str, desc_bv: str, hl: Dict[str, str], hok: str) -> Tuple[Dict[str, str], str]:
+        ptr_v = _mem_load_scalar(b, cur_mem_v, desc_bv, 0, 8)
+        cap_v = _mem_load_scalar(b, cur_mem_v, desc_bv, 16, 8)
+        needs_free = b.smt_and(
+            cur_reach,
+            b.smt_and(
+                b.let_bool(f"(bvsgt {cap_v} {BV64_ZERO})", "fcap"),
+                b.let_bool(f"(not (= {ptr_v} {BV64_ZERO}))", "fptr"),
+            ),
+        )
+        valid_match = "false"
+        new_hl = dict(hl)
+        for hk in heap_handles:
+            is_h = b.let_bool(f"(= {ptr_v} {hk})", "hmatch")
+            was_live = hl.get(hk, "false")
+            valid_match = b.smt_or(valid_match, b.smt_and(is_h, was_live))
+            if hk in new_hl:
+                kill = b.smt_and(needs_free, is_h)
+                new_hl[hk] = b.let_bool(f"(ite {kill} false {was_live})", "hlk") if kill != "false" else was_live
+        new_hok = b.smt_and(hok, b.smt_or(b.smt_not(needs_free), valid_match))
+        return new_hl, new_hok
+
+    def heap_free_ptr(cur_reach: str, ptr_v: str, hl: Dict[str, str], hok: str) -> Tuple[Dict[str, str], str]:
+        needs_free = b.smt_and(
+            cur_reach,
+            b.let_bool(f"(not (= {ptr_v} {BV64_ZERO}))", "fpnz"),
+        )
+        valid_match = "false"
+        new_hl = dict(hl)
+        for hk in heap_handles:
+            is_h = b.let_bool(f"(= {ptr_v} {hk})", "hpmatch")
+            was_live = hl.get(hk, "false")
+            valid_match = b.smt_or(valid_match, b.smt_and(is_h, was_live))
+            if hk in new_hl:
+                kill = b.smt_and(needs_free, is_h)
+                new_hl[hk] = b.let_bool(f"(ite {kill} false {was_live})", "hlpk") if kill != "false" else was_live
+        new_hok = b.smt_and(hok, b.smt_or(b.smt_not(needs_free), valid_match))
+        return new_hl, new_hok
+
+    def heap_escape_ptr(cur_reach: str, ptr_v: str, hl: Dict[str, str]) -> Dict[str, str]:
+        new_hl = dict(hl)
+        for hk in heap_handles:
+            is_h = b.let_bool(f"(= {ptr_v} {hk})", "hesc")
+            kill = b.smt_and(cur_reach, is_h)
+            if kill != "false":
+                was_live = hl.get(hk, "false")
+                new_hl[hk] = b.let_bool(f"(ite {kill} false {was_live})", "hlesc")
+        return new_hl
 
     def merge_state(dst: StateT, src: StateT) -> StateT:
-        dst_reach, dst_locals, dst_temps, dst_vtemps, dst_mem, dst_nt = dst
-        src_reach, src_locals, src_temps, src_vtemps, src_mem, src_nt = src
+        dst_reach, dst_locals, dst_temps, dst_vtemps, dst_mem, dst_nt, dst_hl, dst_hok = dst
+        src_reach, src_locals, src_temps, src_vtemps, src_mem, src_nt, src_hl, src_hok = src
         if src_reach == "false":
             return dst
         if dst_reach == "false":
@@ -784,6 +867,8 @@ def encode_mir_func(
                 dict(src_vtemps),
                 src_mem,
                 src_nt,
+                dict(src_hl),
+                src_hok,
             )
         new_reach = b.smt_or(dst_reach, src_reach)
         new_nt = b.smt_and(dst_nt, src_nt)
@@ -812,7 +897,19 @@ def encode_mir_func(
             else:
                 merged_vtemps[vtk] = src_vtemps[vtk]
         merged_mem = b.ite_mem(src_reach, src_mem, dst_mem) if use_full_mem else ""
-        return (new_reach, merged_locs, merged_temps, merged_vtemps, merged_mem, new_nt)
+        merged_hl: Dict[str, str] = {}
+        merged_hok = "true"
+        if use_heap:
+            all_h = sorted(set(dst_hl.keys()) | set(src_hl.keys()))
+            for hk in all_h:
+                dv = dst_hl.get(hk, "false")
+                sv = src_hl.get(hk, "false")
+                if dv == sv:
+                    merged_hl[hk] = dv
+                else:
+                    merged_hl[hk] = b.let_bool(f"(ite {src_reach} {sv} {dv})", "hlite")
+            merged_hok = b.smt_and(dst_hok, src_hok)
+        return (new_reach, merged_locs, merged_temps, merged_vtemps, merged_mem, new_nt, merged_hl, merged_hok)
 
     def eval_val(token: str, temps: Dict[int, str]) -> str:
         if token.startswith("t") and token[1:].isdigit():
@@ -822,13 +919,15 @@ def encode_mir_func(
             return temps[tid]
         return bv64_const(int(token))
 
-    empty_state: StateT = ("false", {}, {}, {}, start_mem, "true")
+    empty_state: StateT = ("false", {}, {}, {}, start_mem, "true", {}, "true")
     cur_round_in: Dict[int, StateT] = {
-        0: ("true", init_locals, {}, {}, start_mem, "true")
+        0: ("true", init_locals, {}, {}, start_mem, "true", {}, "true")
     }
     ret_cond = "false"
     ret_val = BV64_ZERO
     ret_mem = start_mem
+    ret_hl: Dict[str, str] = {}
+    ret_hok = "true"
     total_nt = "true"
 
     for _rnd in range(rounds):
@@ -838,21 +937,103 @@ def encode_mir_func(
         for bid in rpo:
             if bid not in in_states:
                 continue
-            reach, locs, temps, vtemps, cur_mem, bb_nt = in_states[bid]
+            reach, locs, temps, vtemps, cur_mem, bb_nt, heap_live, heap_ok = in_states[bid]
             if reach == "false":
                 continue
             locs = dict(locs)
             temps = dict(temps)
             vtemps = dict(vtemps)
+            heap_live = dict(heap_live)
             bb = fn.blocks[bid]
 
             for ins in bb.instrs:
                 if ins.op == "nop":
                     continue
+                elif ins.op == "void_call":
+                    if not use_heap:
+                        continue
+                    callee = str(ins.val or "")
+                    arg_bvs = tuple(eval_val(a, temps) for a in ins.args)
+                    if callee in ("_xu_runtime_core_str_free", "_xu_resource_drop_3") and arg_bvs:
+                        heap_live, heap_ok = heap_free_desc(reach, cur_mem, arg_bvs[0], heap_live, heap_ok)
+                    elif callee in ("_xu_runtime_core_free_owned",) and arg_bvs:
+                        heap_live, heap_ok = heap_free_ptr(reach, arg_bvs[0], heap_live, heap_ok)
+                    elif callee in ("_xu_resource_drop_iface",) and arg_bvs:
+                        bptr = _mem_load_scalar(b, cur_mem, arg_bvs[0], 0, 8)
+                        heap_live, heap_ok = heap_free_ptr(reach, bptr, heap_live, heap_ok)
+                    elif callee in ("_xu_runtime_core_bytes_new", "_xu_runtime_core_str_concat", "_xu_runtime_core_str_slice", "_xu_runtime_core_slice_slice") and arg_bvs:
+                        hk = fresh_handle(callee)
+                        cur_mem = heap_write_desc(cur_mem, arg_bvs[0], hk)
+                        heap_live[hk] = reach
+                    elif callee in owned_out_callees and arg_bvs:
+                        hk = fresh_handle(callee)
+                        cur_mem = heap_write_desc(cur_mem, arg_bvs[0], hk)
+                        heap_live[hk] = reach
+                    if callee in owned_arg_callees:
+                        for ai in owned_arg_callees[callee]:
+                            if ai < len(arg_bvs):
+                                heap_live = heap_escape_ptr(
+                                    reach,
+                                    _mem_load_scalar(b, cur_mem, arg_bvs[ai], 0, 8),
+                                    heap_live,
+                                )
                 elif ins.op == "uf_call":
                     assert ins.dst is not None
+                    callee = str(ins.val or "")
                     arg_bvs = tuple(eval_val(a, temps) for a in ins.args)
-                    temps[ins.dst] = b.declare_ro_mem(("uf_call", str(ins.val), *arg_bvs))
+                    if use_heap:
+                        if callee in ("_xu_runtime_core_str_free", "_xu_resource_drop_3") and arg_bvs:
+                            heap_live, heap_ok = heap_free_desc(reach, cur_mem, arg_bvs[0], heap_live, heap_ok)
+                            temps[ins.dst] = BV64_ZERO
+                        elif callee in ("_xu_runtime_core_free_owned",) and arg_bvs:
+                            heap_live, heap_ok = heap_free_ptr(reach, arg_bvs[0], heap_live, heap_ok)
+                            temps[ins.dst] = BV64_ZERO
+                        elif callee in ("_xu_resource_drop_iface",) and arg_bvs:
+                            bptr = _mem_load_scalar(b, cur_mem, arg_bvs[0], 0, 8)
+                            heap_live, heap_ok = heap_free_ptr(reach, bptr, heap_live, heap_ok)
+                            temps[ins.dst] = BV64_ZERO
+                        elif callee in ("_xu_runtime_core_bytes_new", "_xu_runtime_core_str_concat", "_xu_runtime_core_str_slice", "_xu_runtime_core_slice_slice") and arg_bvs:
+                            hk = fresh_handle(callee)
+                            cur_mem = heap_write_desc(cur_mem, arg_bvs[0], hk)
+                            heap_live[hk] = reach
+                            temps[ins.dst] = BV64_ZERO
+                        elif callee in ("_xu_runtime_core_err_from_lit", "_xu_runtime_core_err_box_new", "_xu_runtime_core_alloc"):
+                            hk = fresh_handle(callee)
+                            heap_live[hk] = reach
+                            temps[ins.dst] = hk
+                        elif callee == "_xu_runtime_core_err_from_owned_str" and arg_bvs:
+                            heap_live, heap_ok = heap_free_desc(reach, cur_mem, arg_bvs[0], heap_live, heap_ok)
+                            hk = fresh_handle(callee)
+                            heap_live[hk] = reach
+                            temps[ins.dst] = hk
+                        elif callee in throwing_callees and arg_bvs:
+                            raw_err = b.declare_ro_mem(("uf_call", callee, *arg_bvs))
+                            is_err = b.let_bool(f"(not (= {raw_err} {BV64_ZERO}))", "terr")
+                            is_ok = b.smt_not(is_err)
+                            h_err = fresh_handle(callee + "_err")
+                            heap_live[h_err] = b.smt_and(reach, is_err)
+                            temps[ins.dst] = b.ite_bv(is_err, h_err, BV64_ZERO)
+                            if throwing_callees[callee] == "owned_desc":
+                                h_ok = fresh_handle(callee + "_ok")
+                                ok_mem = heap_write_desc(cur_mem, arg_bvs[0], h_ok)
+                                cur_mem = b.ite_mem(b.smt_and(reach, is_ok), ok_mem, cur_mem)
+                                heap_live[h_ok] = b.smt_and(reach, is_ok)
+                        else:
+                            if callee in owned_out_callees and arg_bvs:
+                                hk = fresh_handle(callee)
+                                cur_mem = heap_write_desc(cur_mem, arg_bvs[0], hk)
+                                heap_live[hk] = reach
+                            temps[ins.dst] = b.declare_ro_mem(("uf_call", callee, *arg_bvs))
+                        if callee in owned_arg_callees:
+                            for ai in owned_arg_callees[callee]:
+                                if ai < len(arg_bvs):
+                                    heap_live = heap_escape_ptr(
+                                        reach,
+                                        _mem_load_scalar(b, cur_mem, arg_bvs[ai], 0, 8),
+                                        heap_live,
+                                    )
+                    else:
+                        temps[ins.dst] = b.declare_ro_mem(("uf_call", callee, *arg_bvs))
                 elif ins.op == "trap":
                     record_trap(bid, "panic", reach)
                     bb_nt = b.smt_and(bb_nt, b.smt_not(reach))
@@ -1060,13 +1241,29 @@ def encode_mir_func(
                 ret_val = b.ite_bv(reach, rv, ret_val)
                 if use_full_mem:
                     ret_mem = b.ite_mem(reach, cur_mem, ret_mem)
+                if use_heap:
+                    edge_hl = heap_escape_ptr(reach, rv, heap_live)
+                    # If caller passed okp/sret in param 0 and function succeeded (rv == 0),
+                    # any handle stored into [param0 + 0] escapes to the caller.
+                    if fn.nparams >= 1 and heap_out is not None and heap_out.get("okp_escapes", False):
+                        ok_ret = b.smt_and(reach, b.let_bool(f"(= {rv} {BV64_ZERO})", "okret"))
+                        ok_ptr = _mem_load_scalar(b, cur_mem, param_syms[0], 0, 8)
+                        edge_hl = heap_escape_ptr(ok_ret, ok_ptr, edge_hl)
+                    all_h = sorted(set(ret_hl.keys()) | set(edge_hl.keys()))
+                    new_ret_hl: Dict[str, str] = {}
+                    for hk in all_h:
+                        dv = ret_hl.get(hk, "false")
+                        sv = edge_hl.get(hk, "false")
+                        new_ret_hl[hk] = dv if dv == sv else b.let_bool(f"(ite {reach} {sv} {dv})", "rhl")
+                    ret_hl = new_ret_hl
+                    ret_hok = b.smt_and(ret_hok, b.smt_or(b.smt_not(reach), heap_ok))
                 total_nt = b.smt_and(total_nt, bb_nt)
             elif bb.term_op == "jump":
                 tgt = int(bb.term_args[0])
                 target_map = next_round_in if (bid, tgt) in back_edges else in_states
                 prev_st = target_map.get(tgt, empty_state)
                 target_map[tgt] = merge_state(
-                    prev_st, (reach, locs, temps, vtemps, cur_mem, bb_nt)
+                    prev_st, (reach, locs, temps, vtemps, cur_mem, bb_nt, heap_live, heap_ok)
                 )
             elif bb.term_op == "br":
                 c_bv = eval_val(bb.term_args[0], temps)
@@ -1083,7 +1280,7 @@ def encode_mir_func(
                     )
                     prev_st = target_map.get(edge_bb, empty_state)
                     target_map[edge_bb] = merge_state(
-                        prev_st, (edge_reach, locs, temps, vtemps, cur_mem, bb_nt)
+                        prev_st, (edge_reach, locs, temps, vtemps, cur_mem, bb_nt, heap_live, heap_ok)
                     )
             else:
                 raise ValueError(f"unsupported terminator {bb.term_op} in bb{bid} of {fn.label}")
@@ -1105,7 +1302,89 @@ def encode_mir_func(
     if mem_out is not None and use_full_mem:
         mem_out["mem"] = ret_mem
 
+    if heap_out is not None and use_heap:
+        heap_out["handles"] = list(heap_handles)
+        heap_out["ret_live"] = dict(ret_hl)
+        heap_out["ret_ok"] = ret_hok
+
     return ret_cond, ret_val, total_nt
+
+
+def check_drop_safety(
+    fn: MirFunc,
+    throwing_callees: Optional[Dict[str, str]] = None,
+    owned_out_callees: Sequence[str] = (),
+    owned_arg_callees: Optional[Dict[str, Sequence[int]]] = None,
+    okp_escapes: bool = False,
+    unroll: int = 4,
+    z3_bin: Optional[str] = None,
+    timeout_ms: int = 10000,
+) -> Tuple[str, str]:
+    """Prove via Z3 QF_ABV that `fn` has zero double-free, invalid-free, or leak.
+
+    Returns `("unsat", "")` if proven safe on all modeled paths, or `("sat", model)`
+    with a counterexample trace if a drop error or leak is reachable.
+    """
+    if z3_bin is None:
+        z3_bin = find_z3()
+
+    lines: List[str] = ["(set-logic QF_ABV)"]
+    lines.append("(declare-const init_mem (Array (_ BitVec 64) (_ BitVec 8)))")
+    param_syms: List[str] = []
+    for i in range(fn.nparams):
+        pname = f"p{i}"
+        param_syms.append(pname)
+        lines.append(f"(declare-const {pname} (_ BitVec 64))")
+        if okp_escapes and i == 0:
+            lines.append(f"(assert (= {pname} {bv64_const(0x100000000)}))")
+
+    b = SmtBuilder("h")
+    heap_out: Dict[str, object] = {
+        "throwing_callees": throwing_callees or {},
+        "owned_out_callees": list(owned_out_callees),
+        "owned_arg_callees": owned_arg_callees or {},
+        "okp_escapes": okp_escapes,
+    }
+    term, _ret, nt = encode_mir_func(
+        fn, b, param_syms, unroll, init_mem_sym="init_mem", heap_out=heap_out
+    )
+
+    ret_ok = str(heap_out.get("ret_ok", "true"))
+    ret_live: Dict[str, str] = heap_out.get("ret_live", {})  # type: ignore[assignment]
+    no_leak = "true"
+    for hk in heap_out.get("handles", []):  # type: ignore[union-attr]
+        lv = ret_live.get(hk, "false")
+        no_leak = b.smt_and(no_leak, b.smt_not(lv))
+    safe = b.smt_and(ret_ok, no_leak)
+
+    lines.extend(b.mem_decls)
+    for asm in b.assumptions:
+        lines.append(f"(assert {asm})")
+    lines.extend(b.decls)
+    lines.append(f"(assert {nt})")
+    lines.append(f"(assert {term})")
+    lines.append(f"(assert (not {safe}))")
+    lines.append("(check-sat)")
+    lines.append("(get-model)")
+    smt_script = "\n".join(lines) + "\n"
+
+    proc = subprocess.run(
+        [z3_bin, "-smt2", f"-t:{timeout_ms}", "-in"],
+        input=smt_script,
+        capture_output=True,
+        text=True,
+        timeout=max(30, timeout_ms // 1000 + 10),
+    )
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    first_line = out.splitlines()[0].strip() if out else ""
+    if first_line == "unsat":
+        return "unsat", ""
+    if first_line == "sat":
+        return "sat", out
+    raise RuntimeError(
+        f"unexpected Z3 response (rc={proc.returncode}): stdout={out!r} stderr={err!r}"
+    )
 
 
 def check_equivalence(

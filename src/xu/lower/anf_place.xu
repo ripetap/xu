@@ -1,0 +1,1187 @@
+@xu/lower
+// Two-phase ANF place descriptor & deferred physical addressing.
+//
+// Phase 1 (`prepare_anf_place`): walks a place AST in strict source left-to-right
+// order and evaluates only value coordinates (index integers, map keys, explicit
+// pointer expressions). Never loads a container's interior backing-buffer pointer
+// or resolves a SwissTable bucket slot.
+//
+// Phase 2 (`materialize_anf_place_addr` / `materialize_anf_place_prefix`):
+// resolves the physical memory address strictly AFTER all RHS and argument
+// expressions have executed, so slice reallocations or map rehashes cannot
+// dangle an interior pointer.
+
+#xu/ast
+#xu/mir
+#xu/types
+
+const AROOT_NONE = 0
+const AROOT_LOCAL = 1      // value local (root_id = checker local id, root_slot = MIR local slot)
+const AROOT_REF_LOCAL = 2  // reference local &T / $&T (root_id = checker local id, root_slot = MIR local slot)
+const AROOT_GLOBAL = 3     // global (root_id = global id)
+const AROOT_CONST = 4      // package constant (root_id = const id)
+const AROOT_PTR_SLOT = 5   // 1-word local slot holding evaluated base pointer/ref expr (root_slot, root_scope)
+const AROOT_TEMP_ADDR = 6  // 1-word local slot holding fresh wide temp address (root_slot, drop-tracked)
+
+const ASTEP_FIELD = 1      // byte_off, ty = field_ty, bit_width, bit_off, bit_unit
+const ASTEP_FIXED_IDX = 2  // slot = idx_slot, fixed_len, ty = elem_ty, container_ty
+const ASTEP_SLICE_IDX = 3  // slot = idx_slot, ty = elem_ty, container_ty (3 or []T)
+const ASTEP_MAP_KEY = 4    // slot = key_slot (int val or str desc addr), ty = val_ty, container_ty = map_ty, key_ty
+const ASTEP_RAW_IDX = 5    // slot = idx_slot, elem_size, ty = elem_ty
+
+struct AnfStep {
+    kind int
+    slot int
+    byte_off int
+    ty int
+    raw_ty int
+    container_ty int
+    fixed_len int
+    elem_size int
+    key_ty int
+    key_is_lit bool
+    key_fresh bool
+    key_uid int
+    bit_width int
+    bit_off int
+    bit_unit int
+    fld_node int
+}
+
+struct AnfPlace {
+    root_kind int
+    root_id int
+    root_slot int
+    root_ty int
+    root_scope int
+    root_node int
+    root_is_map_handle bool
+    steps []AnfStep
+}
+
+fn anf_place_empty() AnfPlace {
+    << AnfPlace{
+        root_kind: AROOT_NONE,
+        root_id: -1,
+        root_slot: -1,
+        root_ty: 0,
+        root_scope: 0,
+        root_node: -1,
+        root_is_map_handle: false,
+        steps: []AnfStep{}
+    }
+}
+
+fn anf_step_zero(kind int) AnfStep {
+    << AnfStep{
+        kind: kind,
+        slot: -1,
+        byte_off: 0,
+        ty: 0,
+        raw_ty: 0,
+        container_ty: 0,
+        fixed_len: 0,
+        elem_size: 0,
+        key_ty: 0,
+        key_is_lit: false,
+        key_fresh: false,
+        key_uid: -1,
+        bit_width: 0,
+        bit_off: 0,
+        bit_unit: 0,
+        fld_node: -1
+    }
+}
+
+fn is_anf_place_node(p &ast.Program, tp &types.TypedProgram, n int) bool {
+    if n < 0 { << false }
+    if tp.borrows_place(n) { << false }
+    k := p.nodes[n].kind
+    if k == ast.NK_IDENT {
+        << tp.local_of(n) >= 0 || tp.global_of(n) >= 0 || tp.const_of(n) >= 0
+    }
+    if k == ast.NK_FIELD {
+        if tp.call_of(n) == -30 || tp.call_of(n) == -198 || tp.call_of(n) == -199 {
+            << false
+        }
+        if tp.const_of(n) >= 0 { << true }
+        if tp.global_of(n) >= 0 { << true }
+        << !fnval_owns(p, tp, n)
+    }
+    if k == ast.NK_INDEX {
+        << true
+    }
+    if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
+        << true
+    }
+    << false
+}
+
+// Type of an assignment target. The checker does not record node types on
+// every target, so derive it from the base value where needed.
+fn (w $&Lw) place_type(p &ast.Program, tp &types.TypedProgram, n int) int {
+    k := p.nodes[n].kind
+    if k == ast.NK_IDENT && tp.local_of(n) >= 0 {
+        << tp.deref(w.local_type(tp, tp.local_of(n)))
+    }
+    if (k == ast.NK_IDENT || k == ast.NK_FIELD) && tp.global_of(n) >= 0 {
+        << tp.deref(tp.globals[tp.global_of(n)].ty)
+    }
+    if k == ast.NK_FIELD || k == ast.NK_INDEX {
+        bty := tp.deref(tp.deref(w.place_type(p, tp, p.nodes[n].a)))
+        if k == ast.NK_FIELD && types.is_struct_type(bty) {
+            fname := p.nodes[n].sval + ""
+            fld := tp.field_of(bty, &fname)
+            if fld.offset >= 0 {
+                << tp.deref(fld.ty)
+            }
+        }
+        if k == ast.NK_INDEX {
+            if bty == 3 {
+                << 10
+            }
+            if types.is_array_type(bty) {
+                << tp.deref(tp.elem_of(bty))
+            }
+            if types.is_raw_ptr_type(bty) {
+                << tp.deref(tp.deref_ptr(bty))
+            }
+            if types.is_map_type(bty) {
+                << tp.deref(map_val_ty(tp, bty))
+            }
+        }
+    }
+    if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
+        << tp.deref_ptr(w.place_type(p, tp, p.nodes[n].a))
+    }
+    << tp.deref(tp.type_of(n))
+}
+
+fn (w $&Lw) anf_root_eval_base(p &ast.Program, tp &types.TypedProgram, n int) AnfPlace {
+    $pl := anf_place_empty()
+    pl.root_node = n
+    pl.root_ty = tp.deref(tp.deref(w.place_type(p, tp, n)))
+    if w.expr_is_ref(p, tp, n) {
+        ptr := w.lower_expr(p, tp, n)
+        $sid := 0
+        if ptr >= 0 && ptr < w.temp_scope.len && w.temp_scope[ptr] > 0 {
+            sid = w.temp_scope[ptr]
+        }
+        pslot := w.new_local(1, 1, "anf_ptr")
+        w.store_local(pslot, 0, ptr)
+        pl.root_kind = AROOT_PTR_SLOT
+        pl.root_slot = pslot
+        pl.root_scope = sid
+        << pl
+    }
+    addr := w.lower_addr(p, tp, n)
+    bty := tp.deref(tp.deref(tp.type_of(n)))
+    if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, n) {
+        w.defer_temp(tp, addr, bty)
+        pl.root_kind = AROOT_TEMP_ADDR
+    } else {
+        pl.root_kind = AROOT_PTR_SLOT
+    }
+    pslot := w.new_local(1, 1, "anf_base")
+    w.store_local(pslot, 0, addr)
+    pl.root_slot = pslot
+    << pl
+}
+
+// Phase 1: Walk place AST `n` in strict source L-to-R order, saving only value
+// coordinates (index integers, map keys, explicit pointer values) into local
+// slots. Never loads a container's interior buffer pointer.
+fn (w $&Lw) prepare_anf_place(p &ast.Program, tp &types.TypedProgram, n int) AnfPlace {
+    if n < 0 {
+        << anf_place_empty()
+    }
+    k := p.nodes[n].kind
+    if k == ast.NK_IDENT {
+        id := tp.local_of(n)
+        if id >= 0 {
+            slot := w.ensure_local(tp, id)
+            lty := w.local_type(tp, id)
+            $rk := AROOT_LOCAL
+            if types.is_ref_type(lty) { rk = AROOT_REF_LOCAL }
+            $sid := 0
+            if id < w.lscope.len && w.lscope[id] > 0 { sid = w.lscope[id] }
+            << AnfPlace{
+                root_kind: rk,
+                root_id: id,
+                root_slot: slot,
+                root_ty: tp.deref(lty),
+                root_scope: sid,
+                root_node: n,
+                root_is_map_handle: false,
+                steps: []AnfStep{}
+            }
+        }
+        gid := tp.global_of(n)
+        if gid >= 0 {
+            << AnfPlace{
+                root_kind: AROOT_GLOBAL,
+                root_id: gid,
+                root_slot: -1,
+                root_ty: tp.deref(tp.globals[gid].ty),
+                root_scope: 0,
+                root_node: n,
+                root_is_map_handle: false,
+                steps: []AnfStep{}
+            }
+        }
+        cid := tp.const_of(n)
+        if cid >= 0 {
+            << AnfPlace{
+                root_kind: AROOT_CONST,
+                root_id: cid,
+                root_slot: -1,
+                root_ty: tp.deref(tp.const_tys[cid]),
+                root_scope: 0,
+                root_node: n,
+                root_is_map_handle: false,
+                steps: []AnfStep{}
+            }
+        }
+        << w.anf_root_eval_base(p, tp, n)
+    }
+    if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
+        base := p.nodes[n].a
+        ptr := w.lower_expr(p, tp, base)
+        $sid := 0
+        if ptr >= 0 && ptr < w.temp_scope.len && w.temp_scope[ptr] > 0 {
+            sid = w.temp_scope[ptr]
+        }
+        if sid == 0 && base >= 0 && p.nodes[base].kind == ast.NK_IDENT {
+            aid := tp.local_of(base)
+            if aid >= 0 && aid < w.lscope.len && w.lscope[aid] > 0 {
+                sid = w.lscope[aid]
+            }
+        }
+        pslot := w.new_local(1, 1, "anf_drf")
+        w.store_local(pslot, 0, ptr)
+        << AnfPlace{
+            root_kind: AROOT_PTR_SLOT,
+            root_id: -1,
+            root_slot: pslot,
+            root_ty: tp.deref_ptr(w.place_type(p, tp, base)),
+            root_scope: sid,
+            root_node: n,
+            root_is_map_handle: false,
+            steps: []AnfStep{}
+        }
+    }
+    if k == ast.NK_FIELD {
+        gid := tp.global_of(n)
+        if gid >= 0 {
+            << AnfPlace{
+                root_kind: AROOT_GLOBAL,
+                root_id: gid,
+                root_slot: -1,
+                root_ty: tp.deref(tp.globals[gid].ty),
+                root_scope: 0,
+                root_node: n,
+                root_is_map_handle: false,
+                steps: []AnfStep{}
+            }
+        }
+        base := p.nodes[n].a
+        bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
+        if !types.is_struct_type(bty) {
+            << w.anf_root_eval_base(p, tp, n)
+        }
+        fname := p.nodes[n].sval + ""
+        fld := tp.field_of(bty, &fname)
+        if fld.offset < 0 {
+            w.fail(p, n, "unresolved field '" + fname + "'")
+            << anf_place_empty()
+        }
+        $pl := anf_place_empty()
+        if is_anf_place_node(p, tp, base) {
+            pl = w.prepare_anf_place(p, tp, base)
+        } else {
+            pl = w.anf_root_eval_base(p, tp, base)
+        }
+        $st := anf_step_zero(ASTEP_FIELD)
+        st.byte_off = fld.offset
+        st.raw_ty = fld.ty
+        st.ty = tp.deref(fld.ty)
+        st.container_ty = bty
+        st.bit_width = fld.bit_width
+        st.bit_off = fld.bit_off
+        st.bit_unit = fld.bit_unit
+        st.fld_node = n
+        pl.steps.push(st)
+        << pl
+    }
+    if k == ast.NK_INDEX {
+        base := p.nodes[n].a
+        key := p.nodes[n].b
+        bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
+        if types.is_raw_ptr_type(bty) {
+            ptr := w.lower_expr(p, tp, base)
+            pslot := w.new_local(1, 1, "anf_rp")
+            w.store_local(pslot, 0, ptr)
+            idx := w.lower_expr(p, tp, key)
+            islot := w.new_local(1, 1, "anf_ri")
+            w.store_local(islot, 0, idx)
+            rty := tp.deref_ptr(bty)
+            ety := tp.deref(rty)
+            $st := anf_step_zero(ASTEP_RAW_IDX)
+            st.slot = islot
+            st.elem_size = tp.size_of(ety)
+            st.raw_ty = rty
+            st.ty = ety
+            st.container_ty = bty
+            st.fld_node = n
+            << AnfPlace{
+                root_kind: AROOT_PTR_SLOT,
+                root_id: -1,
+                root_slot: pslot,
+                root_ty: bty,
+                root_scope: 0,
+                root_node: base,
+                root_is_map_handle: false,
+                steps: [st]
+            }
+        }
+        if tp.call_of(n) == -77 || tp.call_of(n) == -78 {
+            $pl := anf_place_empty()
+            if !w.fresh_temp(p, tp, base) && is_anf_place_node(p, tp, base) {
+                pl = w.prepare_anf_place(p, tp, base)
+            } else {
+                m := w.map_handle(p, tp, base)
+                if w.fresh_temp(p, tp, base) {
+                    w.defer_temp_val(tp, m, tp.deref(tp.type_of(base)))
+                }
+                mslot := w.new_local(1, 1, "anf_mh")
+                w.store_local(mslot, 0, m)
+                pl.root_kind = AROOT_PTR_SLOT
+                pl.root_slot = mslot
+                pl.root_ty = bty
+                pl.root_node = base
+                pl.root_is_map_handle = true
+            }
+            kty := map_key_ty(tp, bty)
+            $kv := 0
+            $k_lit := false
+            $k_fresh := false
+            if kty == 3 {
+                kv = w.base_addr(p, tp, key)
+                k_lit = p.nodes[key].kind == ast.NK_STR
+                if !k_lit {
+                    k_fresh = w.fresh_str(p, tp, key)
+                    if !k_fresh {
+                        kv = w.clone_value(tp, kv, 3)
+                    }
+                    w.defer_temp(tp, kv, 3)
+                }
+            } else {
+                kv = w.map_key_int_val(p, tp, key)
+            }
+            kslot := w.new_local(1, 1, "anf_mk")
+            w.store_local(kslot, 0, kv)
+            $st := anf_step_zero(ASTEP_MAP_KEY)
+            st.slot = kslot
+            st.raw_ty = map_val_ty(tp, bty)
+            st.ty = tp.deref(st.raw_ty)
+            st.container_ty = bty
+            st.key_ty = kty
+            st.key_is_lit = k_lit
+            st.key_fresh = k_fresh
+            st.fld_node = n
+            pl.steps.push(st)
+            << pl
+        }
+        $pl := anf_place_empty()
+        if !w.fresh_temp(p, tp, base) && is_anf_place_node(p, tp, base) {
+            pl = w.prepare_anf_place(p, tp, base)
+        } else {
+            pl = w.anf_root_eval_base(p, tp, base)
+        }
+        idx := w.lower_expr(p, tp, key)
+        islot := w.new_local(1, 1, "anf_idx")
+        w.store_local(islot, 0, idx)
+        fl := fixed_len_of(tp, bty)
+        if fl > 0 {
+            rty := tp.elem_of(bty)
+            ety := tp.deref(rty)
+            $st := anf_step_zero(ASTEP_FIXED_IDX)
+            st.slot = islot
+            st.fixed_len = fl
+            st.elem_size = tp.size_of(ety)
+            st.raw_ty = rty
+            st.ty = ety
+            st.container_ty = bty
+            st.fld_node = n
+            pl.steps.push(st)
+        } else {
+            $rty := 10
+            $ety := 10
+            $esz := 1
+            if bty != 3 {
+                rty = tp.elem_of(bty)
+                ety = tp.deref(rty)
+                esz = tp.size_of(ety)
+            }
+            $st := anf_step_zero(ASTEP_SLICE_IDX)
+            st.slot = islot
+            st.elem_size = esz
+            st.raw_ty = rty
+            st.ty = ety
+            st.container_ty = bty
+            st.fld_node = n
+            pl.steps.push(st)
+        }
+        << pl
+    }
+    << w.anf_root_eval_base(p, tp, n)
+}
+
+fn (w $&Lw) anf_root_addr(tp &types.TypedProgram, pl &AnfPlace) int {
+    rk := pl.root_kind
+    if rk == AROOT_LOCAL {
+        << w.local_addr(pl.root_slot)
+    }
+    if rk == AROOT_REF_LOCAL {
+        << w.load_local(pl.root_slot, 0)
+    }
+    if rk == AROOT_GLOBAL {
+        << w.lower_global_addr(tp, pl.root_id)
+    }
+    if rk == AROOT_CONST {
+        ty := tp.const_tys[pl.root_id]
+        v := w.lower_const(tp, pl.root_id)
+        if types.is_vec_type(ty) {
+            << w.vcopy_to_scratch(tp, v, ty)
+        }
+        if is_wide(tp, ty) {
+            << v
+        }
+        a := w.scratch(tp, ty)
+        w.store_ptr(a, 0, v, width_of(tp, ty))
+        << a
+    }
+    if rk == AROOT_PTR_SLOT || rk == AROOT_TEMP_ADDR {
+        << w.load_local(pl.root_slot, 0)
+    }
+    << w.konst(0)
+}
+
+// Phase 2: Materialize physical address for steps [0 .. stop_before).
+// Strictly reads live container len/ptr or map handles AFTER all side effects.
+fn (w $&Lw) materialize_anf_place_prefix(p &ast.Program, tp &types.TypedProgram, pl &AnfPlace, stop_before int, for_write_str bool) int {
+    $cur_ty := pl.root_ty
+    $is_const_root := pl.root_kind == AROOT_CONST
+    $const_id := pl.root_id
+    $addr := -1
+
+    // Handle constant root with string fixups identically to lower_place_addr.
+    $start := 0
+    if is_const_root && stop_before > 0 && const_id >= 0 && const_id < tp.const_fix_count.len && tp.const_fix_count[const_id] > 0 {
+        st0 := &pl.steps[0]
+        if st0.kind == ASTEP_FIELD {
+            if st0.ty == 3 {
+                fix_st := tp.const_fix_start[const_id]
+                fix_cnt := tp.const_fix_count[const_id]
+                $s := ""
+                for fi in fix_st:(fix_st + fix_cnt) {
+                    if tp.const_fix_off[fi] == st0.byte_off {
+                        sid := tp.const_fix_sid[fi]
+                        if sid >= 0 && sid < tp.strings.len {
+                            s = tp.strings[sid] + ""
+                        }
+                        <-
+                    }
+                }
+                addr = w.lower_str_lit(s)
+                cur_ty = st0.ty
+                start = 1
+            } else {
+                $sub_offs := []int{}
+                collect_str_field_offs(tp, st0.ty, 0, $&sub_offs)
+                if sub_offs.len == 0 && const_id < tp.const_blobs.len && tp.const_blobs[const_id].len > 0 {
+                    blob := tp.const_blobs[const_id] + ""
+                    ba := w.lower_str_bytes(&blob, 8)
+                    if st0.byte_off == 0 {
+                        addr = ba
+                    } else {
+                        addr = w.bin(mir.BIN_ADD, ba, w.konst(st0.byte_off))
+                    }
+                    cur_ty = st0.ty
+                    start = 1
+                }
+            }
+        } else if st0.kind == ASTEP_FIXED_IDX {
+            idx := w.load_local(st0.slot, 0)
+            fast := w.lower_const_fix_index_addr_val(tp, const_id, st0.container_ty, idx)
+            if fast >= 0 {
+                addr = fast
+                cur_ty = st0.ty
+                start = 1
+            }
+        }
+    }
+
+    if addr < 0 {
+        addr = w.anf_root_addr(tp, pl)
+    }
+
+    for i in start:stop_before {
+        st := &pl.steps[i]
+        // Dereference reference-valued intermediate root/field/element when stepping through it.
+        if i == 0 && !pl.root_is_map_handle {
+            $rty := pl.root_ty
+            while types.is_ref_type(rty) {
+                addr = w.load_ptr(addr, 0, 8)
+                rty = tp.deref(rty)
+            }
+        } else if i > 0 {
+            $rty := pl.steps[i - 1].raw_ty
+            while types.is_ref_type(rty) {
+                addr = w.load_ptr(addr, 0, 8)
+                rty = tp.deref(rty)
+            }
+        }
+        if st.kind == ASTEP_FIELD {
+            if st.byte_off != 0 {
+                addr = w.bin(mir.BIN_ADD, addr, w.konst(st.byte_off))
+            }
+            cur_ty = st.ty
+        } else if st.kind == ASTEP_RAW_IDX {
+            idx := w.load_local(st.slot, 0)
+            if st.elem_size == 1 {
+                addr = w.bin(mir.BIN_ADD, addr, idx)
+            } else if st.elem_size > 1 {
+                addr = w.bin(mir.BIN_ADD, addr, w.bin(mir.BIN_MUL, idx, w.konst(st.elem_size)))
+            }
+            cur_ty = st.ty
+        } else if st.kind == ASTEP_FIXED_IDX {
+            idx := w.load_local(st.slot, 0)
+            w.bounds_check(idx, w.konst(st.fixed_len))
+            if st.elem_size == 1 {
+                addr = w.bin(mir.BIN_ADD, addr, idx)
+            } else if st.elem_size > 1 {
+                addr = w.bin(mir.BIN_ADD, addr, w.bin(mir.BIN_MUL, idx, w.konst(st.elem_size)))
+            }
+            cur_ty = st.ty
+        } else if st.kind == ASTEP_SLICE_IDX {
+            idx := w.load_local(st.slot, 0)
+            if st.container_ty == 3 && for_write_str && i == stop_before - 1 {
+                $sargs := []int{}
+                sargs.push(addr)
+                w.call_core("str_ensure_owned", &sargs)
+            }
+            n_len := w.load_ptr(addr, 8, 8)
+            w.bounds_check(idx, n_len)
+            data := w.load_ptr(addr, 0, 8)
+            if st.elem_size == 1 {
+                addr = w.bin(mir.BIN_ADD, data, idx)
+            } else {
+                addr = w.bin(mir.BIN_ADD, data, w.bin(mir.BIN_MUL, idx, w.konst(st.elem_size)))
+            }
+            cur_ty = st.ty
+        } else if st.kind == ASTEP_MAP_KEY {
+            $mh := addr
+            if !(i == 0 && pl.root_is_map_handle) {
+                mh = w.load_ptr(addr, 0, 8)
+            }
+            kv := w.load_local(st.slot, 0)
+            $pa := []int{}
+            pa.push(mh)
+            pa.push(kv)
+            if st.key_ty == 3 {
+                addr = w.call_core("map_val_ptr_str_direct", &pa)
+            } else {
+                addr = w.call_core("map_val_ptr_int_val", &pa)
+            }
+            cur_ty = st.ty
+        }
+        _ := cur_ty
+    }
+    << addr
+}
+
+fn (w $&Lw) materialize_anf_place_addr(p &ast.Program, tp &types.TypedProgram, pl &AnfPlace, for_write_str bool) int {
+    << w.materialize_anf_place_prefix(p, tp, pl, pl.steps.len, for_write_str)
+}
+
+// Like materialize_anf_place_addr, but also dereferences the final step when its
+// raw type is a reference (&T / $&T), yielding the target value's address.
+fn (w $&Lw) materialize_anf_place_deref_addr(p &ast.Program, tp &types.TypedProgram, pl &AnfPlace, for_write_str bool) int {
+    $addr := w.materialize_anf_place_prefix(p, tp, pl, pl.steps.len, for_write_str)
+    if pl.steps.len > 0 {
+        last_i := pl.steps.len - 1
+        $rty := pl.steps[last_i].raw_ty
+        while types.is_ref_type(rty) {
+            addr = w.load_ptr(addr, 0, 8)
+            rty = tp.deref(rty)
+        }
+    } else if !pl.root_is_map_handle {
+        $rty := pl.root_ty
+        while types.is_ref_type(rty) {
+            addr = w.load_ptr(addr, 0, 8)
+            rty = tp.deref(rty)
+        }
+    }
+    << addr
+}
+
+fn (w $&Lw) materialize_anf_map_handle(p &ast.Program, tp &types.TypedProgram, pl &AnfPlace, stop_before int) int {
+    if stop_before == 0 && pl.root_is_map_handle {
+        << w.load_local(pl.root_slot, 0)
+    }
+    $addr := w.materialize_anf_place_prefix(p, tp, pl, stop_before, false)
+    if stop_before == 0 && pl.root_kind == AROOT_LOCAL && !w.byref(pl.root_slot) {
+        << w.load_local(pl.root_slot, 0)
+    }
+    if stop_before > 0 {
+        prev_i := stop_before - 1
+        $rty := pl.steps[prev_i].raw_ty
+        while types.is_ref_type(rty) {
+            addr = w.load_ptr(addr, 0, 8)
+            rty = tp.deref(rty)
+        }
+    } else if !pl.root_is_map_handle {
+        $rty := pl.root_ty
+        while types.is_ref_type(rty) {
+            addr = w.load_ptr(addr, 0, 8)
+            rty = tp.deref(rty)
+        }
+    }
+    << w.load_ptr(addr, 0, 8)
+}
+
+// ===== moved from lower.xu for line-budget compliance =====
+
+fn collect_str_field_offs(tp &types.TypedProgram, ty int, base_off int, out $&[]int) {
+    if ty == 3 {
+        out.push(base_off)
+        <<
+    }
+    if types.is_array_type(ty) {
+        ai := types.array_index(ty)
+        fl := tp.arrays[ai].fixed_len
+        if fl > 0 {
+            ety := tp.arrays[ai].elem_ty
+            eb := tp.arrays[ai].elem_bytes
+            for i in 0:fl {
+                collect_str_field_offs(tp, ety, base_off + i * eb, out)
+            }
+        }
+        <<
+    }
+    if types.is_struct_type(ty) {
+        si := types.struct_index(ty)
+        if si >= 0 && si < tp.structs.len && !tp.structs[si].is_union {
+            st := &tp.structs[si]
+            for fi in 0:st.fields.len {
+                collect_str_field_offs(tp, st.fields[fi].ty, base_off + st.fields[fi].offset, out)
+            }
+        }
+    }
+}
+
+fn push_u32_le_bytes(bytes $&[]int, v int) {
+    bytes.push(v & 255)
+    bytes.push((v >> 8) & 255)
+    bytes.push((v >> 16) & 255)
+    bytes.push((v >> 24) & 255)
+}
+
+fn (w $&Lw) lower_const_fix_index_addr_val(tp &types.TypedProgram, ci int, bty int, idx int) int {
+    fl := fixed_len_of(tp, bty)
+    if fl <= 0 || ci < 0 || ci >= tp.const_fix_count.len || tp.const_fix_count[ci] <= 0 {
+        << -1
+    }
+    ety := tp.elem_of(bty)
+    esize := tp.size_of(ety)
+    if esize <= 0 {
+        << -1
+    }
+    $rel_offs := []int{}
+    collect_str_field_offs(tp, ety, 0, $&rel_offs)
+    k_cnt := rel_offs.len
+    if k_cnt == 0 {
+        << -1
+    }
+    fix_st := tp.const_fix_start[ci]
+    fix_cnt := tp.const_fix_count[ci]
+    $sids := []int{}
+    total_slots := fl * k_cnt
+    for _ in 0:total_slots {
+        sids.push(-1)
+    }
+    for fi in fix_st:(fix_st + fix_cnt) {
+        if fi >= 0 && fi < tp.const_fix_off.len {
+            off := tp.const_fix_off[fi]
+            elem_i := off / esize
+            rem := off - elem_i * esize
+            if elem_i >= 0 && elem_i < fl {
+                for ki in 0:k_cnt {
+                    if rel_offs[ki] == rem {
+                        sids[elem_i * k_cnt + ki] = tp.const_fix_sid[fi]
+                        <-
+                    }
+                }
+            }
+        }
+    }
+    $packed_bytes := []int{}
+    $meta_bytes := []int{}
+    for si in 0:total_slots {
+        sid := sids[si]
+        if sid >= 0 && sid < tp.strings.len {
+            s := &tp.strings[sid]
+            if s.len > 0 {
+                soff := packed_bytes.len
+                for bi in 0:s.len {
+                    packed_bytes.push((*s)[bi] & 255)
+                }
+                push_u32_le_bytes($&meta_bytes, soff)
+                push_u32_le_bytes($&meta_bytes, s.len)
+            } else {
+                push_u32_le_bytes($&meta_bytes, 0)
+                push_u32_le_bytes($&meta_bytes, 0)
+            }
+        } else {
+            push_u32_le_bytes($&meta_bytes, 0)
+            push_u32_le_bytes($&meta_bytes, 0)
+        }
+    }
+    packed_str := string_from_bytes(packed_bytes)
+    meta_str := string_from_bytes(meta_bytes)
+    w.bounds_check(idx, w.konst(fl))
+    packed_base := w.lower_str_bytes(&packed_str, 1)
+    meta_base := w.lower_str_bytes(&meta_str, 8)
+    if ety == 3 && k_cnt == 1 {
+        maddr := w.bin(mir.BIN_ADD, meta_base, w.bin(mir.BIN_MUL, idx, w.konst(8)))
+        soff := w.load_ptr(maddr, 0, 4)
+        slen := w.load_ptr(maddr, 4, 4)
+        sptr := w.bin(mir.BIN_ADD, packed_base, soff)
+        out := w.scratch_words(3)
+        w.store_ptr(out, 0, sptr, 8)
+        w.store_ptr(out, 8, slen, 8)
+        w.store_ptr(out, 16, w.konst(0), 8)
+        << out
+    }
+    out := w.scratch(tp, ety)
+    $blob := ""
+    if ci < tp.const_blobs.len {
+        blob = tp.const_blobs[ci] + ""
+    }
+    if blob.len > 0 {
+        blob_base := w.lower_str_bytes(&blob, 8)
+        src_elem := w.bin(mir.BIN_ADD, blob_base, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
+        w.copy_mem_aligned(out, src_elem, esize, tp.align_of(ety))
+    }
+    meta_elem := w.bin(mir.BIN_ADD, meta_base, w.bin(mir.BIN_MUL, idx, w.konst(k_cnt * 8)))
+    for ki in 0:k_cnt {
+        $maddr := meta_elem
+        if ki > 0 {
+            maddr = w.bin(mir.BIN_ADD, meta_elem, w.konst(ki * 8))
+        }
+        soff := w.load_ptr(maddr, 0, 4)
+        slen := w.load_ptr(maddr, 4, 4)
+        sptr := w.bin(mir.BIN_ADD, packed_base, soff)
+        $faddr := out
+        if rel_offs[ki] > 0 {
+            faddr = w.bin(mir.BIN_ADD, out, w.konst(rel_offs[ki]))
+        }
+        w.store_ptr(faddr, 0, sptr, 8)
+        w.store_ptr(faddr, 8, slen, 8)
+        w.store_ptr(faddr, 16, w.konst(0), 8)
+    }
+    << out
+}
+
+fn (w $&Lw) lower_const_fix_index_addr(p &ast.Program, tp &types.TypedProgram, ci int, bty int, idx_node int) int {
+    idx := w.lower_expr(p, tp, idx_node)
+    << w.lower_const_fix_index_addr_val(tp, ci, bty, idx)
+}
+
+// Address of a field or element place.
+fn (w $&Lw) lower_place_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
+    k := p.nodes[n].kind
+    base := p.nodes[n].a
+    bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
+    if k == ast.NK_FIELD {
+        if types.is_struct_type(bty) {
+            fname := p.nodes[n].sval + ""
+            fld := tp.field_of(bty, &fname)
+            if fld.offset < 0 {
+                w.fail(p, n, "unresolved field '" + fname + "'")
+                << w.konst(0)
+            }
+            ci := tp.const_of(base)
+            if ci >= 0 && ci < tp.const_fix_count.len && tp.const_fix_count[ci] > 0 {
+                if fld.ty == 3 {
+                    fix_st := tp.const_fix_start[ci]
+                    fix_cnt := tp.const_fix_count[ci]
+                    $s := ""
+                    for fi in fix_st:(fix_st + fix_cnt) {
+                        if tp.const_fix_off[fi] == fld.offset {
+                            sid := tp.const_fix_sid[fi]
+                            if sid >= 0 && sid < tp.strings.len {
+                                s = tp.strings[sid] + ""
+                            }
+                            <-
+                        }
+                    }
+                    << w.lower_str_lit(s)
+                }
+                $sub_offs := []int{}
+                collect_str_field_offs(tp, fld.ty, 0, $&sub_offs)
+                if sub_offs.len == 0 && ci < tp.const_blobs.len && tp.const_blobs[ci].len > 0 {
+                    blob := tp.const_blobs[ci] + ""
+                    ba := w.lower_str_bytes(&blob, 8)
+                    if fld.offset == 0 {
+                        << ba
+                    }
+                    << w.bin(mir.BIN_ADD, ba, w.konst(fld.offset))
+                }
+            }
+            ba := w.base_addr(p, tp, base)
+            if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
+                w.defer_temp(tp, ba, bty)
+            }
+            off := fld.offset
+            if off == 0 {
+                << ba
+            }
+            << w.bin(mir.BIN_ADD, ba, w.konst(off))
+        }
+        w.fail(p, n, "field access on a non-struct value")
+        << w.konst(0)
+    }
+    if tp.call_of(n) == -77 || tp.call_of(n) == -78 {
+        << w.map_elem_addr(p, tp, n)
+    }
+    if types.is_raw_ptr_type(bty) {
+        ptr := w.place_operand(p, tp, base)
+        idx := w.place_operand(p, tp, p.nodes[n].b)
+        esize := tp.size_of(tp.deref_ptr(bty))
+        if esize == 0 {
+            << ptr
+        }
+        if esize == 1 {
+            << w.bin(mir.BIN_ADD, ptr, idx)
+        }
+        << w.bin(mir.BIN_ADD, ptr, w.bin(mir.BIN_MUL, idx, w.konst(esize)))
+    }
+    fl := fixed_len_of(tp, bty)
+    if fl > 0 {
+        ci := tp.const_of(base)
+        if ci >= 0 {
+            fast := w.lower_const_fix_index_addr(p, tp, ci, bty, p.nodes[n].b)
+            if fast >= 0 {
+                << fast
+            }
+        }
+        data := w.base_addr(p, tp, base)
+        if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
+            w.defer_temp(tp, data, bty)
+        }
+        idx := w.place_operand(p, tp, p.nodes[n].b)
+        w.bounds_check(idx, w.konst(fl))
+        esize := tp.size_of(tp.elem_of(bty))
+        if esize == 1 {
+            << w.bin(mir.BIN_ADD, data, idx)
+        }
+        scaled := w.bin(mir.BIN_MUL, idx, w.konst(esize))
+        << w.bin(mir.BIN_ADD, data, scaled)
+    }
+    d := w.array_desc(p, tp, base, bty)
+    if w.needs_drop(tp, bty) && w.fresh_temp(p, tp, base) {
+        w.defer_temp(tp, d, bty)
+    }
+    idx := w.place_operand(p, tp, p.nodes[n].b)
+    n_len := w.load_ptr(d, 8, 8)
+    w.bounds_check(idx, n_len)
+    data := w.load_ptr(d, 0, 8)
+    $esize := 1
+    if bty != 3 {
+        esize = tp.size_of(tp.elem_of(bty))
+    }
+    if esize == 1 {
+        << w.bin(mir.BIN_ADD, data, idx)
+    }
+    scaled := w.bin(mir.BIN_MUL, idx, w.konst(esize))
+    << w.bin(mir.BIN_ADD, data, scaled)
+}
+
+// Descriptor address for array or string expression n of type ty. A
+// fixed-size array is stored inline, so it gets a {data, N, N} view.
+fn (w $&Lw) array_desc(p &ast.Program, tp &types.TypedProgram, n int, ty int) int {
+    base := w.base_addr(p, tp, n)
+    fl := fixed_len_of(tp, ty)
+    if fl <= 0 {
+        << base
+    }
+    d := w.scratch_words(3)
+    w.store_ptr(d, 0, base, 8)
+    w.store_ptr(d, 8, w.konst(fl), 8)
+    w.store_ptr(d, 16, w.konst(fl), 8)
+    << d
+}
+
+// ===== unified two-phase ANF assignment lowering =====
+
+fn (w $&Lw) lower_assign(p &ast.Program, tp &types.TypedProgram, s int) {
+    tm := w.temp_mark()
+    target := p.nodes[s].a
+    aop := p.nodes[s].ival
+    tty := w.place_type(p, tp, target)
+    mark := w.place_arg_count
+    w.lower_assign_inner(p, tp, s)
+    w.place_arg_count = mark
+    keep_ref := aop == ast.AS_ASSIGN && w.type_contains_ref(tp, tty, 0) && w.expr_is_ref(p, tp, target) && w.expr_is_ref(p, tp, p.nodes[s].b)
+    if !keep_ref {
+        w.end_temp_scope(tm)
+    }
+}
+
+fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
+    target := p.nodes[s].a
+    aop := p.nodes[s].ival
+    tk := p.nodes[target].kind
+    tty := w.place_type(p, tp, target)
+
+    // Reference rebind: evaluate LHS coordinates L-to-R, then RHS, then materialize target slot.
+    if aop == ast.AS_ASSIGN && (tk == ast.NK_IDENT || tk == ast.NK_FIELD || tk == ast.NK_INDEX) && w.expr_is_ref(p, tp, target) && w.expr_is_ref(p, tp, p.nodes[s].b) {
+        if tk == ast.NK_IDENT && tp.local_of(target) >= 0 {
+            v := w.lower_expr(p, tp, p.nodes[s].b)
+            w.store_local(w.ensure_local(tp, tp.local_of(target)), 0, v)
+        } else {
+            pl := w.prepare_anf_place(p, tp, target)
+            v := w.lower_expr(p, tp, p.nodes[s].b)
+            addr := w.materialize_anf_place_addr(p, tp, &pl, false)
+            w.store_ptr(addr, 0, v, 8)
+        }
+        <<
+    }
+
+    // Fast path for direct non-ref local bindings (preserves loop capacity reuse & sink overwrite).
+    if tk == ast.NK_IDENT && tp.local_of(target) >= 0 && !types.is_ref_type(w.local_type(tp, tp.local_of(target))) {
+        id := tp.local_of(target)
+        lty := w.local_type(tp, id)
+        if lty == 3 && aop == ast.AS_ADD {
+            slot := w.ensure_local(tp, id)
+            d := w.local_addr(slot)
+            rhs := w.base_addr(p, tp, p.nodes[s].b)
+            $args := []int{}
+            args.push(d)
+            args.push(rhs)
+            w.call_core("str_push", &args)
+            w.drop_fresh_str(p, tp, p.nodes[s].b, rhs)
+            <<
+        }
+        if aop == ast.AS_ASSIGN && w.loop_depth > 0 && w.owns(id) && !w.no_slice_reuse &&
+           p.nodes[p.nodes[s].b].kind == ast.NK_EMPTY_ARRAY &&
+           types.is_array_type(lty) && fixed_len_of(tp, lty) == 0 && !w.needs_drop(tp, tp.elem_of(lty)) {
+            slot := w.ensure_local(tp, id)
+            if !w.byref(slot) {
+                w.emit_de_marker(DE_OP_OVERWRITE, w.elab_oid_of_local(id), 1)
+                <<
+            }
+        }
+        if aop == ast.AS_ASSIGN && w.loop_depth > 0 && w.owns(id) && !w.no_slice_reuse &&
+           lty == 3 && p.nodes[p.nodes[s].b].kind == ast.NK_STR && p.nodes[p.nodes[s].b].sval.len == 0 {
+            slot := w.ensure_local(tp, id)
+            if !w.byref(slot) {
+                w.emit_de_marker(DE_OP_OVERWRITE, w.elab_oid_of_local(id), 1)
+                <<
+            }
+        }
+        if aop == ast.AS_ASSIGN && w.try_lower_sink_overwrite(p, tp, id, lty, p.nodes[s].b) {
+            <<
+        }
+        $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), lty)
+        if aop > ast.AS_ASSIGN {
+            old := w.lower_ident(p, tp, target)
+            if types.is_vec_type(lty) {
+                v = w.lower_vec_assign_op(aop, lty, old, v)
+            } else {
+                v = w.checked_bin(assign_op_code(lty, aop), old, v, lty)
+            }
+        }
+        if aop == ast.AS_ASSIGN && w.owns(id) {
+            oid := w.elab_oid_of_local(id)
+            w.emit_de_marker(DE_OP_OVERWRITE, oid, 0)
+            w.store_to_local(tp, id, v)
+            w.emit_de_marker(DE_OP_INIT, oid, 0)
+            <<
+        }
+        w.store_to_local(tp, id, v)
+        <<
+    }
+
+    valid_tgt := (tk == ast.NK_IDENT || tk == ast.NK_FIELD) && tp.global_of(target) >= 0 ||
+                 tk == ast.NK_IDENT || tk == ast.NK_FIELD || tk == ast.NK_INDEX ||
+                 (tk == ast.NK_UN_OP && p.nodes[target].ival == ast.UN_DEREF)
+    if !valid_tgt {
+        w.fail(p, s, "assignment target " + types.ast_kind_name(tk) + " is not supported yet")
+        <<
+    }
+
+    // Two-phase ANF assignment for ALL projected, indexed, map, bitfield, global, and deref targets:
+    //   1. Prepare LHS coordinates in strict L-to-R order (no interior buffer pointers loaded).
+    //   2. Evaluate RHS completely (may grow slices, rehash maps, or throw `>>`).
+    //   3. Materialize target address strictly AFTER RHS and perform store / op=.
+    pl := w.prepare_anf_place(p, tp, target)
+
+    nsteps := pl.steps.len
+    if nsteps > 0 {
+        last_si := nsteps - 1
+        if pl.steps[last_si].kind == ASTEP_MAP_KEY && aop == ast.AS_ASSIGN {
+            mst := &pl.steps[last_si]
+        vty := mst.ty
+        needs_drop := w.needs_drop(tp, vty)
+        owner_mark := w.scope_ids.len
+        $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), vty)
+        if needs_drop {
+            slot := w.own_temp_slot(tp, vty, "map_rhs")
+            w.store_map_value_slot(tp, slot, v, vty)
+            v = w.map_value_at(tp, w.addr_local(slot), vty)
+        } else if is_wide(tp, vty) {
+            held := w.scratch(tp, vty)
+            w.copy_mem(held, v, tp.size_of(vty))
+            v = held
+        }
+        m := w.materialize_anf_map_handle(p, tp, &pl, nsteps - 1)
+        $existed := 0
+        if needs_drop {
+            existed = w.scratch_words(1)
+        } else {
+            existed = w.konst(0)
+        }
+        kv := w.load_local(mst.slot, 0)
+        $pa := []int{}
+        pa.push(m)
+        pa.push(kv)
+        pa.push(existed)
+        $dst := 0
+        if mst.key_ty == 3 {
+            dst = w.call_core("map_put_str_has_direct", &pa)
+        } else {
+            dst = w.call_core("map_put_int_val", &pa)
+        }
+        if needs_drop {
+            drop_b := w.new_block()
+            store_b := w.new_block()
+            w.branch(w.load_ptr(existed, 0, 8), drop_b, store_b)
+            w.f.active_bb = drop_b
+            w.drop_value(tp, dst, vty)
+            w.jump(store_b)
+            w.f.active_bb = store_b
+        }
+        w.store_value(tp, dst, 0, v, vty)
+            if needs_drop {
+                w.drop_owned_from(owner_mark + 1)
+                w.scope_truncate(owner_mark)
+            }
+            <<
+        }
+    }
+
+    if nsteps > 0 {
+        last_si := nsteps - 1
+        if pl.steps[last_si].kind == ASTEP_FIELD && pl.steps[last_si].bit_width > 0 {
+            bst := &pl.steps[last_si]
+        $v := w.lower_expr(p, tp, p.nodes[s].b)
+        $baddr := w.materialize_anf_place_prefix(p, tp, &pl, nsteps - 1, false)
+        if nsteps > 1 {
+            prev_i := nsteps - 2
+            $rty := pl.steps[prev_i].raw_ty
+            while types.is_ref_type(rty) {
+                baddr = w.load_ptr(baddr, 0, 8)
+                rty = tp.deref(rty)
+            }
+        } else if !pl.root_is_map_handle {
+            $rty := pl.root_ty
+            while types.is_ref_type(rty) {
+                baddr = w.load_ptr(baddr, 0, 8)
+                rty = tp.deref(rty)
+            }
+        }
+        fld_bf := types.TField{
+            name: "",
+            ty: bst.ty,
+            offset: bst.byte_off,
+            bit_width: bst.bit_width,
+            bit_off: bst.bit_off,
+            bit_unit: bst.bit_unit,
+            tag: ""
+        }
+        if aop > ast.AS_ASSIGN {
+            old := w.lower_bitfield_read(baddr, &fld_bf)
+            v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
+        }
+            w.lower_bitfield_write(baddr, &fld_bf, v)
+            <<
+        }
+    }
+
+    is_str_add := tty == 3 && aop == ast.AS_ADD
+    $v := -1
+    if is_str_add {
+        v = w.base_addr(p, tp, p.nodes[s].b)
+    } else {
+        v = w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), tty)
+    }
+
+    addr := w.materialize_anf_place_deref_addr(p, tp, &pl, aop == ast.AS_ASSIGN && nsteps > 0 && pl.steps[nsteps - 1].kind == ASTEP_SLICE_IDX && pl.steps[nsteps - 1].container_ty == 3)
+
+    if is_str_add {
+        $args := []int{}
+        args.push(addr)
+        args.push(v)
+        w.call_core("str_push", &args)
+        w.drop_fresh_str(p, tp, p.nodes[s].b, v)
+        <<
+    }
+    if aop == ast.AS_ASSIGN && w.needs_drop(tp, tty) {
+        w.drop_value(tp, addr, tty)
+    }
+
+    $width := width_of(tp, tty)
+    if tk == ast.NK_INDEX && tp.deref(tp.deref(w.place_type(p, tp, p.nodes[target].a))) == 3 {
+        width = 1
+    }
+    $target_al := tp.align_of(tty)
+    if tk == ast.NK_FIELD || tk == ast.NK_INDEX {
+        target_al = place_align(p, tp, target)
+    }
+    if types.is_vec_type(tty) {
+        if aop > ast.AS_ASSIGN {
+            v = w.lower_vec_assign_op(aop, tty, w.vload128(addr, 0, 0), v)
+        }
+        w.vstore128(addr, v, 0, 0)
+        <<
+    }
+    if is_wide(tp, tty) {
+        $cal := tp.align_of(tty)
+        if target_al < cal { cal = target_al }
+        w.copy_mem_aligned(addr, v, tp.size_of(tty), cal)
+        <<
+    }
+    if aop > ast.AS_ASSIGN {
+        $old := 0
+        if target_al < width_abs(width) {
+            old = w.load_unaligned_scalar(addr, 0, width)
+        } else {
+            old = w.load_ptr(addr, 0, width)
+        }
+        v = w.checked_bin(assign_op_code(tty, aop), old, v, tp.deref(tty))
+    }
+    if target_al < width_abs(width) {
+        w.store_unaligned_scalar(addr, 0, v, width)
+    } else {
+        w.store_ptr(addr, 0, v, width)
+    }
+    if tk == ast.NK_UN_OP && p.nodes[target].ival == ast.UN_DEREF && pl.root_scope > 0 {
+        last_i := w.f.instrs.len - 1
+        if last_i >= 0 && w.f.instrs[last_i].kind == mir.MI_STORE_PTR {
+            w.f.instrs[last_i].scope_id = pl.root_scope
+        }
+    }
+}
