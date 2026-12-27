@@ -1696,7 +1696,7 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     }
     errs.push(w.errors)
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 // Lower every concrete function. Returns the number of reported errors.

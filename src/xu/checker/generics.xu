@@ -323,8 +323,23 @@ fn (c $&Checker) prepare_instance(p &ast.Program, fi int) {
     c.clear_subst()
 }
 
-// Lowest and highest node ids reachable from declaration d. Every child
-// field is followed, so the range may over-approximate the subtree.
+fn (c $&Checker) span_push(n int, st int, y int, lo $&int, hi $&int, stack $&[]int, sp $&int) {
+    if y >= 0 && y < n && c.env.span_mark[y] != st {
+        c.set_span_mark(y, st)
+        if y < *lo { *lo = y }
+        if y > *hi { *hi = y }
+        if *sp < stack.len {
+            idx := *sp
+            stack[idx] = y
+        } else {
+            stack.push(y)
+        }
+        *sp += 1
+    }
+}
+
+// Lowest and highest node ids reachable from declaration d. Skips integer
+// payload fields (`NK_FFI.c`, `NK_ARM_RANGE.d`/`e`) so spans stay tight.
 fn (c $&Checker) decl_span(p &ast.Program, d int) []int {
     n := p.nodes.len
     while c.env.span_mark.len < n {
@@ -339,30 +354,26 @@ fn (c $&Checker) decl_span(p &ast.Program, d int) []int {
     $x := d
     $first := true
     while true {
-        $kids := []int{}
-        kids.push(p.nodes[x].a)
-        kids.push(p.nodes[x].b)
-        kids.push(p.nodes[x].c)
-        kids.push(p.nodes[x].d)
-        kids.push(p.nodes[x].e)
+        nk := p.nodes[x].kind
+        ka := p.nodes[x].a
+        kb := p.nodes[x].b
+        kc := p.nodes[x].c
+        kd := p.nodes[x].d
+        ke := p.nodes[x].e
+        kn := p.nodes[x].next
+        c.span_push(n, st, ka, $&lo, $&hi, $&stack, $&sp)
+        c.span_push(n, st, kb, $&lo, $&hi, $&stack, $&sp)
+        if nk != ast.NK_FFI {
+            c.span_push(n, st, kc, $&lo, $&hi, $&stack, $&sp)
+        }
+        if nk != ast.NK_ARM_RANGE {
+            c.span_push(n, st, kd, $&lo, $&hi, $&stack, $&sp)
+            c.span_push(n, st, ke, $&lo, $&hi, $&stack, $&sp)
+        }
         if !first {
-            kids.push(p.nodes[x].next)
+            c.span_push(n, st, kn, $&lo, $&hi, $&stack, $&sp)
         }
         first = false
-        for k in 0:kids.len {
-            y := kids[k]
-            if y >= 0 && y < n && c.env.span_mark[y] != st {
-                c.set_span_mark(y, st)
-                if y < lo { lo = y }
-                if y > hi { hi = y }
-                if sp < stack.len {
-                    stack[sp] = y
-                } else {
-                    stack.push(y)
-                }
-                sp += 1
-            }
-        }
         if sp == 0 {
             <-
         }

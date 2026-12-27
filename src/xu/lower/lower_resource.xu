@@ -340,7 +340,7 @@ fn lower_resource_drop(tp &types.TypedProgram, ty int, os int, arch int,
     }
     w.ret(w.konst(0))
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 // ===== clone glue =====
@@ -393,7 +393,7 @@ fn lower_clone_glue(tp &types.TypedProgram, ty int, os int, arch int,
     w.clone_into(tp, w.load_local(dslot, 0), w.load_local(sslot, 0), ty)
     w.ret(w.konst(0))
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 // ===== shared heap boxes =====

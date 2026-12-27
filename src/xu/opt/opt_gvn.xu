@@ -486,17 +486,25 @@ pub fn gvn_work_take(w $&GvnWork) GvnWork {
 }
 
 pub fn gvn_work_new() GvnWork {
+    << gvn_work_new_sized(true)
+}
+
+fn gvn_work_dummy() GvnWork {
+    << gvn_work_new_sized(false)
+}
+
+fn gvn_work_new_sized(init_tables bool) GvnWork {
     $buckets := []int{}
-    for _ in 0:GVN_BUCKETS {
-        buckets.push(-1)
-    }
     $const_ht_gen := []int{}
     $const_ht_val := []int{}
     $const_ht_canon := []int{}
-    for _ in 0:GVN_CONST_HT {
-        const_ht_gen.push(0)
-        const_ht_val.push(0)
-        const_ht_canon.push(0)
+    if init_tables {
+        for _ in 0:GVN_BUCKETS { buckets.push(-1) }
+        for _ in 0:GVN_CONST_HT {
+            const_ht_gen.push(0)
+            const_ht_val.push(0)
+            const_ht_canon.push(0)
+        }
     }
     << GvnWork{
         call_effects: mir.label_index_new(0),

@@ -109,7 +109,7 @@ fn licm_store_is_self_step(w &LicmWork, f &mir.MFn, ins &mir.MInstr, nt int) boo
 }
 
 fn licm_build_alias_info(f &mir.MFn, w $&LicmWork, sdesc_roots $&[]int, sdesc_offs $&[]int, out_any_unk $&bool, out_fresh_base $&int) {
-    dummy_gw := gvn_work_new()
+    dummy_gw := gvn_work_dummy()
     licm_build_alias_info_with_calls(f, w, sdesc_roots, sdesc_offs, out_any_unk, out_fresh_base, false, &dummy_gw)
 }
 

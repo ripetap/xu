@@ -1002,7 +1002,7 @@ fn lower_ffi_adapter(tp &types.TypedProgram, fi int, label &string, tgt_os int, 
         w.lbyref.push(false)
     }
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 // Generic adapter for closure/dynamic callback signature `sig`:
@@ -1035,7 +1035,7 @@ fn lower_ffi_sig_adapter(tp &types.TypedProgram, sig int, label &string, tgt_os 
         w.lbyref.push(false)
     }
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 fn (w $&Lw) ffi_take_stack_mem(cc $&FfiCc, dst int, size int, align int) {

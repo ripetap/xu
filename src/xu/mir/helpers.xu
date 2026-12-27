@@ -239,6 +239,144 @@ pub fn mfn_take(f $&MFn) MFn {
     }
 }
 
+// Right-size dynamically grown slices to exact length, drop lowering-only hash
+// tables (`sval_slots`/`const_slots`), and move strings without heap cloning.
+pub fn mfn_finish_lower(f $&MFn) MFn {
+    $out := mfn_new(core.string_take($&f.name), core.string_take($&f.label))
+    out.ret = f.ret
+    out.ret_nslots = f.ret_nslots
+    out.err_ok_width = f.err_ok_width
+    out.nparams = f.nparams
+    out.scalar_params = f.scalar_params
+    out.receiver = f.receiver
+    out.is_extern = f.is_extern
+    out.is_pub = f.is_pub
+    out.is_exported = f.is_exported
+    out.is_weak = f.is_weak
+    out.is_naked = f.is_naked
+    out.is_interrupt = f.is_interrupt
+    out.is_interrupt_machine = f.is_interrupt_machine
+    out.is_noinline = f.is_noinline
+    out.is_used = f.is_used
+    out.is_pcc = f.is_pcc
+    out.is_kernel = f.is_kernel
+    out.kernel_threads = f.kernel_threads
+    out.grad_target = core.string_take($&f.grad_target)
+    out.custom_vjp = core.string_take($&f.custom_vjp)
+    if f.ami_param_tys.len > 0 {
+        out.ami_param_tys.reserve(f.ami_param_tys.len)
+        for i in 0:f.ami_param_tys.len { out.ami_param_tys.push(f.ami_param_tys[i]) }
+    }
+    out.is_pure = f.is_pure
+    out.is_single_thread = f.is_single_thread
+    out.param_excl_mask = f.param_excl_mask
+    out.param_ro_mask = f.param_ro_mask
+    out.param_sdesc_mask = f.param_sdesc_mask
+    out.param_unit_stride_mask = f.param_unit_stride_mask
+    out.param_ptr_align_mask = f.param_ptr_align_mask
+    if f.param_align.len > 0 {
+        out.param_align.reserve(f.param_align.len)
+        for i in 0:f.param_align.len { out.param_align.push(f.param_align[i]) }
+    }
+    if f.param_const_len.len > 0 {
+        out.param_const_len.reserve(f.param_const_len.len)
+        for i in 0:f.param_const_len.len { out.param_const_len.push(f.param_const_len[i]) }
+    }
+    out.align_bytes = f.align_bytes
+    out.section_name = core.string_take($&f.section_name)
+    if f.local_names.len > 0 {
+        out.local_names.reserve(f.local_names.len)
+        for i in 0:f.local_names.len {
+            out.local_names.push(core.string_take($&f.local_names[i]))
+        }
+    }
+    nloc := f.locals.len
+    if nloc > 0 {
+        out.locals.reserve(nloc)
+        out.locals_nslots.reserve(nloc)
+        out.locals_owning.reserve(nloc)
+        for i in 0:nloc {
+            out.locals.push(f.locals[i])
+            if i < f.locals_nslots.len { out.locals_nslots.push(f.locals_nslots[i]) } else { out.locals_nslots.push(1) }
+            if i < f.locals_owning.len { out.locals_owning.push(f.locals_owning[i]) } else { out.locals_owning.push(false) }
+        }
+    }
+    ntmp := f.temps.len
+    if ntmp > 0 {
+        out.temps.reserve(ntmp)
+        out.temps_nslots.reserve(ntmp)
+        for i in 0:ntmp {
+            out.temps.push(f.temps[i])
+            if i < f.temps_nslots.len { out.temps_nslots.push(f.temps_nslots[i]) } else { out.temps_nslots.push(1) }
+        }
+    }
+    nins := f.instrs.len
+    if nins > 0 {
+        out.instrs.reserve(nins)
+        for i in 0:nins {
+            src := &f.instrs[i]
+            out.instrs.push(MInstr{
+                kind: src.kind, a: src.a, b: src.b, c: src.c, d: src.d,
+                sym: src.sym, next: src.next, line: src.line, scope_id: src.scope_id
+            })
+        }
+    }
+    nmarg := f.margs.len
+    if nmarg > 0 {
+        out.margs.reserve(nmarg)
+        for i in 0:nmarg { out.margs.push(MArg{v: f.margs[i].v, next: f.margs[i].next}) }
+    }
+    nblk := f.blocks.len
+    if nblk > 0 {
+        out.blocks.reserve(nblk)
+        for i in 0:nblk {
+            sb := &f.blocks[i]
+            out.blocks.push(MBlock{
+                head: sb.head, tail: sb.tail, tkind: sb.tkind, ta: sb.ta, tb: sb.tb, tc: sb.tc,
+                line: sb.line, pgo_ordinal: sb.pgo_ordinal, keep_branch: sb.keep_branch,
+                blk_freq: sb.blk_freq, is_cold: sb.is_cold
+            })
+        }
+    }
+    if f.consts.len > 0 {
+        out.consts.reserve(f.consts.len)
+        for i in 0:f.consts.len { out.consts.push(f.consts[i]) }
+    }
+    $sv := []string{}
+    if f.svals.len > 0 {
+        sv.reserve(f.svals.len)
+        for i in 0:f.svals.len {
+            sv.push(core.string_take($&f.svals[i]))
+        }
+    }
+    out.svals = ~sv
+    out.active_bb = f.active_bb
+    out.src_file = f.src_file
+    out.src_line = f.src_line
+    if f.param_locals.len > 0 {
+        out.param_locals.reserve(f.param_locals.len)
+        for i in 0:f.param_locals.len { out.param_locals.push(f.param_locals[i]) }
+    }
+    nsw := f.switch_min.len
+    if nsw > 0 {
+        out.switch_min.reserve(nsw)
+        out.switch_off.reserve(nsw)
+        out.switch_len.reserve(nsw)
+        for i in 0:nsw {
+            out.switch_min.push(f.switch_min[i])
+            if i < f.switch_off.len { out.switch_off.push(f.switch_off[i]) } else { out.switch_off.push(0) }
+            if i < f.switch_len.len { out.switch_len.push(f.switch_len[i]) } else { out.switch_len.push(0) }
+        }
+    }
+    if f.switch_tgts.len > 0 {
+        out.switch_tgts.reserve(f.switch_tgts.len)
+        for i in 0:f.switch_tgts.len { out.switch_tgts.push(f.switch_tgts[i]) }
+    }
+    f.sval_slots = []int{}
+    f.const_slots = []int{}
+    << out
+}
+
 pub fn mfn_release_pools(f $&MFn, drop_local_names bool) {
     f.sval_slots = []int{}
     f.const_slots = []int{}

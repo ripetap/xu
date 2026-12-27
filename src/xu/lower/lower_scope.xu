@@ -377,7 +377,7 @@ fn lower_scope_wrap(tp &types.TypedProgram, target_fi int, os int, arch int, cor
     w.f.active_bb = done_b
     w.ret(w.konst(0))
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }
 
 fn lower_det_wrap(tp &types.TypedProgram, target_fi int, os int, arch int, core_lut $&CoreLut) mir.MFn {
@@ -414,5 +414,5 @@ fn lower_det_wrap(tp &types.TypedProgram, target_fi int, os int, arch int, core_
     w.drop_xu_call_result(tp, tfn, res, out_slot, ok_ty)
     w.ret(w.konst(0))
     core_lut_move(core_lut, $&w.core_lut)
-    << mir.mfn_copy(&w.f)
+    << mir.mfn_finish_lower($&w.f)
 }

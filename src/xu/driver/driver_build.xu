@@ -82,11 +82,10 @@ fn parse_base_addr_arg(s &string) BaseAddrParse {
     << BaseAddrParse{ok: true, val: int(v)}
 }
 
-fn elf_syms_push_unique(sy $&obj.ElfSyms, name string, off int, is_weak bool) {
+fn elf_syms_push_unique(sy $&obj.ElfSyms, seen $&ds.StrMap, name string, off int, is_weak bool) {
     if off < 0 || name.len == 0 { << }
-    for i in 0:sy.names.len {
-        if sy.names[i] == name { << }
-    }
+    if seen.lookup(&name) >= 0 { << }
+    seen.put(name + "", 1)
     sy.names.push(name)
     sy.offs.push(off)
     sy.weak.push(is_weak)
@@ -94,6 +93,7 @@ fn elf_syms_push_unique(sy $&obj.ElfSyms, name string, off int, is_weak bool) {
 
 fn collect_elf_syms(mir_unit &mir.Mir, syms &mc.SymbolTable, weak_stubs bool) obj.ElfSyms {
     $sy := obj.elf_syms_empty()
+    $seen := ds.new_strmap()
     for mfi in 0:mir_unit.fns.len {
         off := syms.lookup_offset(mir_unit.fns[mfi].label)
         $sym_weak := mir_unit.fns[mfi].is_weak
@@ -104,7 +104,7 @@ fn collect_elf_syms(mir_unit &mir.Mir, syms &mc.SymbolTable, weak_stubs bool) ob
                 sym_weak = true
             }
         }
-        elf_syms_push_unique($&sy, mir_unit.fns[mfi].label + "", off, sym_weak)
+        elf_syms_push_unique($&sy, $&seen, mir_unit.fns[mfi].label + "", off, sym_weak)
     }
     stub_names := ["__xu_start", "_start", "__xu_task_switch", "switch_context",
                    "__xu_thread_entry", "__xu_m0_g0_entry",
@@ -162,7 +162,7 @@ fn collect_elf_syms(mir_unit &mir.Mir, syms &mc.SymbolTable, weak_stubs bool) ob
         } else if has_panic_hook && (sname == "_runtime_core_missing_rt_panic" || sname == "_runtime_core_missing_index_panic" || sname == "_runtime_core_missing_type_assert_fail" || sname == "_runtime_core_missing_assert_fail" || sname == "_runtime_core_missing_intrin_assert_fail" || sname == "_runtime_core_missing_iface_tag_panic" || sname == "_runtime_core_missing_fnval_error_panic") {
             sw = false
         }
-        elf_syms_push_unique($&sy, stub_names[sni] + "", off, sw)
+        elf_syms_push_unique($&sy, $&seen, stub_names[sni] + "", off, sw)
     }
     << sy
 }

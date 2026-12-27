@@ -154,6 +154,9 @@ pub fn opt_inline_cached_ex(unit $&mir.Mir, native_entries &[]bool, no_inline_ca
             leaves.put(&unit.fns[fi].label, fi)
         }
     }
+    $snap_idx := []int{}
+    for _ in 0:unit.fns.len { snap_idx.push(-1) }
+    $leaf_snaps := []mir.MFn{}
     for fi in 0:unit.fns.len {
         if fi < skip_callers.len && skip_callers[fi] { -> }
         if fi < native_entries.len && native_entries[fi] { -> }
@@ -167,9 +170,13 @@ pub fn opt_inline_cached_ex(unit $&mir.Mir, native_entries &[]bool, no_inline_ca
                 $tail := ii
                 if unit.fns[fi].instrs[ii].kind == mir.MI_CALL && unit.fns[fi].instrs.len < limit {
                     callee := leaves.get(mir.mfn_sval_ref(&unit.fns[fi], unit.fns[fi].instrs[ii].sym))
-                    if callee >= 0 {
-                        leaf := mir.mfn_copy(&unit.fns[callee])
-                        tail = inline_leaf_at($&unit.fns[fi], bi, ii, prev, &leaf)
+                    if callee >= 0 && callee != fi {
+                        if snap_idx[callee] < 0 {
+                            snap_idx[callee] = leaf_snaps.len
+                            leaf_snaps.push(mir.mfn_copy(&unit.fns[callee]))
+                        }
+                        si := snap_idx[callee]
+                        tail = inline_leaf_at($&unit.fns[fi], bi, ii, prev, &leaf_snaps[si])
                     }
                 }
                 prev = tail

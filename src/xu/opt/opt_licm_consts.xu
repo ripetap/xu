@@ -1584,7 +1584,7 @@ pub fn opt_loop_promote_with_calls(f $&mir.MFn, w $&LicmWork, wide_regs bool, us
 }
 
 pub fn opt_loop_promote_with_arch(f $&mir.MFn, w $&LicmWork, wide_regs bool) bool {
-    dummy_gw := gvn_work_new()
+    dummy_gw := gvn_work_dummy()
     << opt_loop_promote_with_calls(f, w, wide_regs, false, &dummy_gw)
 }
 

@@ -186,6 +186,9 @@ fn x64_try_xmm_fneg_fabs(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInf
     } else {
         << false
     }
+    if x64_freg(fr, ra, ins.a) < 0 && x64_freg(fr, ra, ins.c) < 0 && x64_freg(fr, ra, ins.d) < 0 {
+        << false
+    }
     $val := -1
     if x64_is_const_val(f, ra, ins.d, magic) {
         val = ins.c
