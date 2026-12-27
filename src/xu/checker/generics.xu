@@ -449,8 +449,6 @@ fn (c $&Checker) fix_inst_fnlocals(fi int) {
         $ty := c.env.fnlocals[fi][j]
         if types.is_param_type(ty) {
             ty = t0
-        } else if ty == 3 && t0 == 4 {
-            ty = t0
         } else if types.is_ref_type(ty) {
             inner := c.ref_inner_type(ty)
             if types.is_array_type(inner) {

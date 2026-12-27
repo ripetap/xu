@@ -95,7 +95,8 @@ fn require_proxy_read(url &string, dest &string, limit int) int {
             <<< 1 }
         << REQUIRE_HTTP_OK
     }
-    $command := exec.command("curl", "-sSL", "--connect-timeout", REQUIRE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS, "--max-time", REQUIRE_DOWNLOAD_TIMEOUT_SECONDS, "--max-filesize", str(limit), "--proto", "=http,https", "--proto-redir", "=http,https", "--write-out", "%{http_code}", "-o", dest + "", "--", url + "")
+    proto := require_curl_proto(url)
+    $command := exec.command("curl", "-sSL", "--connect-timeout", REQUIRE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS, "--max-time", REQUIRE_DOWNLOAD_TIMEOUT_SECONDS, "--max-filesize", str(limit), "--proto", str_clone(&proto), "--proto-redir", str_clone(&proto), "--write-out", "%{http_code}", "-o", dest + "", "--", url + "")
     status := command.output() >>> (err) { << -1 }
     $code := 0
     if status.len != 3 { << -1 }

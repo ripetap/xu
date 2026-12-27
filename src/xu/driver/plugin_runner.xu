@@ -208,11 +208,13 @@ fn run_plugins_and_merge(plugins &[]string, ir_json &string, diag_format int, p 
     if plugins.len == 0 {
         << 0
     }
-    td := os.temp_dir()
-    tbase := abs_path(&td)
-    stamp := str(os.getpid()) + "-" + str(now_ns())
-    ir_path := tbase + "/xu-plugin-ir-" + stamp + ".json"
+    pdir := os.mkdir_temp("", "xu-plugin-*") >>> (err) {
+        eprintln("xu plugin: failed to create temp directory: " + err.msg())
+        << 1
+    }
+    ir_path := pdir + "/ir.json"
     os.write(ir_path + "", *ir_json + "") >>> (err) {
+        os.remove_all(str_clone(&pdir)) >>> (cerr) {}
         eprintln("xu plugin: failed to write Typed IR temp file: " + err.msg())
         << 1
     }
@@ -221,7 +223,7 @@ fn run_plugins_and_merge(plugins &[]string, ir_json &string, diag_format int, p 
     $err_count := 0
     for pi in 0:plugins.len {
         cmd_path := plugins[pi] + ""
-        out_path := tbase + "/xu-plugin-out-" + stamp + "-" + str(pi) + ".json"
+        out_path := pdir + "/out-" + str(pi) + ".json"
         plugin_remove_quiet(out_path + "")
         $cmd_ok := true
         $cmd_err := ""
@@ -234,18 +236,18 @@ fn run_plugins_and_merge(plugins &[]string, ir_json &string, diag_format int, p 
             resp = file_body
         }
         if !plugin_process_response(&cmd_path, &resp, diag_format, $&gen_names, $&gen_sources, $&err_count) {
-            plugin_remove_quiet(ir_path + "")
+            os.remove_all(str_clone(&pdir)) >>> (cerr) {}
             << 1
         }
         if !cmd_ok {
             if err_count == 0 {
                 eprintln("xu plugin '" + cmd_path + "' failed: " + cmd_err)
             }
-            plugin_remove_quiet(ir_path + "")
+            os.remove_all(str_clone(&pdir)) >>> (cerr) {}
             << 1
         }
     }
-    plugin_remove_quiet(ir_path + "")
+    os.remove_all(str_clone(&pdir)) >>> (cerr) {}
     if err_count > 0 {
         << 1
     }

@@ -97,35 +97,120 @@ fn require_publish(stage string, root string) {
  <<< 1 }
 }
 
-fn require_archive_check(dest &string) {
-    $listing := exec.command("tar", "-tzf", str_clone(dest))
-    body := listing.output() >>> (err) { eprintln("require: cannot list archive")
- <<< 1 }
-    names := split_lines(body)
-    if names.len == 0 { eprintln("require: empty archive")
- <<< 1 }
+fn require_url_host_is_loopback(url &string) bool {
+    $start := -1
+    if val_has_prefix(url, "http://") {
+        start = 7
+    } else if val_has_prefix(url, "https://") {
+        start = 8
+    } else {
+        << false
+    }
+    $end := url.len
+    for i in start:url.len {
+        c := url[i]
+        if c == 47 || c == 63 || c == 35 {
+            end = i
+            <-
+        }
+    }
+    hostport := url[start:end]
+    if val_has_prefix(&hostport, "[::1]") {
+        if hostport.len == 5 { << true }
+        << hostport[5] == 58
+    }
+    $host := hostport + ""
+    for i in 0:hostport.len {
+        if hostport[i] == 58 {
+            host = hostport[0:i]
+            <-
+        }
+    }
+    << host == "127.0.0.1" || host == "localhost"
+}
+
+fn require_curl_proto(url &string) string {
+    if require_url_host_is_loopback(url) || env_get("XU_INSECURE_HTTP") == "1" {
+        << "=http,https"
+    }
+    << "=https"
+}
+
+fn require_cleanup_stage(stage &string) {
+    if stage.len > 0 {
+        os.remove_all(str_clone(stage)) >>> (err) {}
+    }
+}
+
+fn require_stage_bytes(dir &string, limit int) int {
+    $total := 0
+    listing := os.listdir(str_clone(dir)) >>> (err) {
+        << -1
+    }
+    names := split_lines(listing)
     for i in 0:names.len {
         nm := names[i]
-        if nm.len == 0 || nm[0] == 47 { eprintln("require: unsafe archive path")
+        if nm.len == 0 { -> }
+        if nm.len == 1 && nm[0] == 46 { -> }
+        if nm.len == 2 && nm[0] == 46 && nm[1] == 46 { -> }
+        child := path_join(dir, &nm)
+        info := os.lstat(str_clone(&child)) >>> (err) {
+            << -1
+        }
+        if info.is_dir {
+            sub := require_stage_bytes(&child, limit - total)
+            if sub < 0 { << -1 }
+            total += sub
+        } else {
+            if info.size < 0 || info.size > limit - total { << -1 }
+            total += info.size
+        }
+        if total > limit { << -1 }
+    }
+    << total
+}
+
+fn require_archive_check(dest &string, stage &string) {
+    $listing := exec.command("tar", "-tzf", str_clone(dest))
+    body := listing.output() >>> (err) { require_cleanup_stage(stage)
+        eprintln("require: cannot list archive")
+ <<< 1 }
+    names := split_lines(body)
+    if names.len == 0 { require_cleanup_stage(stage)
+        eprintln("require: empty archive")
+ <<< 1 }
+    if names.len > REQUIRE_EXTRACT_MAX_ENTRIES {
+        require_cleanup_stage(stage)
+        eprintln("require: archive has too many entries")
+ <<< 1
+    }
+    for i in 0:names.len {
+        nm := names[i]
+        if nm.len == 0 || nm[0] == 47 { require_cleanup_stage(stage)
+            eprintln("require: unsafe archive path")
  <<< 1 }
         $start := 0
         for j in 0:nm.len + 1 {
             if j == nm.len || nm[j] == 47 || nm[j] == 92 {
                 seg := nm[start:j]
-                if seg == ".." { eprintln("require: unsafe archive path")
+                if seg == ".." { require_cleanup_stage(stage)
+                    eprintln("require: unsafe archive path")
  <<< 1 }
                 start = j + 1
-            } else if nm[j] == 58 { eprintln("require: unsafe archive path")
+            } else if nm[j] == 58 { require_cleanup_stage(stage)
+                eprintln("require: unsafe archive path")
  <<< 1 }
         }
     }
     $verbose := exec.command("tar", "-tvzf", str_clone(dest))
-    kinds := verbose.output() >>> (err) { eprintln("require: cannot inspect archive types")
+    kinds := verbose.output() >>> (err) { require_cleanup_stage(stage)
+        eprintln("require: cannot inspect archive types")
  <<< 1 }
     rows := split_lines(kinds)
     for i in 0:rows.len {
         row := rows[i]
         if row.len == 0 || (row[0] != 45 && row[0] != 100) {
+            require_cleanup_stage(stage)
             eprintln("require: archive links and special files are not allowed")
  <<< 1
         }
@@ -167,14 +252,22 @@ fn fetch_remote_require(project &string, mod_id string, url string) string {
         mkdir_all(parent)
     }
     require_arg(&dest)
-    $cmd := exec.command("curl", "-fsSL", "--connect-timeout", REQUIRE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS, "--max-time", REQUIRE_DOWNLOAD_TIMEOUT_SECONDS, "--proto", "=http,https", "--proto-redir", "=http,https", "-o", str_clone(&dest), "--", str_clone(&url))
-    cmd.run() >>> (err) { eprintln("require '" + mod_id + "': curl download failed for " + url)
+    proto := require_curl_proto(&url)
+    $cmd := exec.command("curl", "-fsSL", "--connect-timeout", REQUIRE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS, "--max-time", REQUIRE_DOWNLOAD_TIMEOUT_SECONDS, "--max-filesize", str(REQUIRE_PROXY_MAX_BYTES), "--proto", str_clone(&proto), "--proto-redir", str_clone(&proto), "-o", str_clone(&dest), "--", str_clone(&url))
+    cmd.run() >>> (err) { require_cleanup_stage(&stage)
+        eprintln("require '" + mod_id + "': curl download failed for " + url)
  <<< 1 }
     if !ok_xu {
-        require_archive_check(&dest)
-        $unpack := exec.command("tar", "-xzf", str_clone(&dest), "-C", str_clone(&stage))
-        unpack.run() >>> (err) { eprintln("require '" + mod_id + "': tar extract failed")
+        require_archive_check(&dest, &stage)
+        $unpack := exec.command("tar", "-xzf", str_clone(&dest), "--no-same-owner", "--no-same-permissions", "-C", str_clone(&stage))
+        unpack.run() >>> (err) { require_cleanup_stage(&stage)
+            eprintln("require '" + mod_id + "': tar extract failed")
  <<< 1 }
+        if require_stage_bytes(&stage, REQUIRE_EXTRACT_MAX_BYTES) < 0 {
+            require_cleanup_stage(&stage)
+            eprintln("require '" + mod_id + "': extracted archive exceeds size limit")
+ <<< 1
+        }
     }
     require_publish(stage, str_clone(&root))
     require_verify_cache(project, &mod_id, &url, &root)
@@ -233,10 +326,12 @@ fn fetch_git_require(project &string, mod_id string, spec string) string {
     }
     stage := require_stage(&root)
     $clone := exec.command("git", "-c", "protocol.ext.allow=never", "clone", "--no-checkout", "--", str_clone(&url), str_clone(&stage))
-    clone.run() >>> (err) { eprintln("require '" + mod_id + "': git clone failed for " + url)
+    clone.run() >>> (err) { require_cleanup_stage(&stage)
+        eprintln("require '" + mod_id + "': git clone failed for " + url)
  <<< 1 }
     $checkout := exec.command("git", "-C", str_clone(&stage), "checkout", "--detach", str_clone(&ref), "--")
-    checkout.run() >>> (err) { eprintln("require '" + mod_id + "': git checkout failed for ref " + ref)
+    checkout.run() >>> (err) { require_cleanup_stage(&stage)
+        eprintln("require '" + mod_id + "': git checkout failed for ref " + ref)
  <<< 1 }
     require_publish(stage, str_clone(&root))
     require_verify_cache(project, &mod_id, &spec, &root)
