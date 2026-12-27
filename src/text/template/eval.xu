@@ -260,7 +260,7 @@ fn compile_block_rec(
                 if dr.stop_kind != STOP_END {
                     >> errors.new("template: block missing end")
                 }
-                def_register(def_names, def_starts, def_lens, inv[0] + "", dr.c_start, dr.c_len, false)
+                def_register(def_names, def_starts, def_lens, inv[0] + "", dr.c_start, dr.c_len, true)
                 $n := make_node(NK_TEMPLATE)
                 n.text = inv[0] + ""
                 n.expr_id = arg_eid
