@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 12
+const XUFC_FORMAT_VERSION = 13
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -1134,7 +1134,7 @@ fn fn_arm64_cache_align(mf &mir.MFn) int {
     if al >= 8 { << al }
     for ii in 0:mf.instrs.len {
         k := mf.instrs[ii].kind
-        if k == mir.MI_LOAD_FN_ADDR || (k == mir.MI_STR_CONST && mf.instrs[ii].d == 8) {
+        if k == mir.MI_STR_CONST && mf.instrs[ii].d == 8 {
             << 8
         }
     }

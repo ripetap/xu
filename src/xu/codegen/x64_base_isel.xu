@@ -410,6 +410,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
         fpool_ok := opt && !no_sse && (opt_size == 0 || (depth.len == nb_fn && depth[bi] > 0))
         $next_bi := -1
         if oi + 1 < order.len { next_bi = order[oi + 1] }
+        x64_align_loop_header(cb, f, bi, oi, opt, opt_size, pgo_map, &depth, &order, &blk_pos)
         syms.define_label(f.label + ".bb" + str(bi), cb.len())
         if bi < sw_tgts.len && sw_tgts[bi] { x64_endbr64(cb) }
         cb_blk_start := cb.len()

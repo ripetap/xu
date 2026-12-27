@@ -36,6 +36,8 @@ pub const RELOC_RISCV_HI20 = 20
 pub const RELOC_RISCV_LO12_I = 21
 // LoongArch single-instruction 26-bit PC-relative bl / b (+/- 128 MiB).
 pub const RELOC_LOONG_B26 = 22
+// ARM64 8-byte PC-relative symbol address: ADR + NOP (<=1 MiB) or ADR + ADD/SUB #hi, LSL #12 ([-17821696, +17821695]).
+pub const RELOC_ARM64_PCREL = 23
 
 pub struct Reloc {
     pub offset int
@@ -70,7 +72,31 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
     // Check the site before adding the instruction width. The target may
     // be in another section, so only the write must lie inside this buffer.
     if pc < 0 || pc > buf.bytes.len { << false }
-    if r.kind == RELOC_ARM64_CALL26 || r.kind == RELOC_ARM64_COND_BR19 {
+    if r.kind == RELOC_ARM64_PCREL {
+        if (pc & 3) == 0 && pc <= buf.bytes.len - 8 {
+            rd := int(buf.bytes[pc]) & 31
+            disp := target_offset + r.addend - pc
+            if disp < -17821696 || disp > 17821695 { << false }
+            if disp >= -1048576 && disp <= 1048575 {
+                buf.patch_u32_le(pc, 0x10000000 | ((disp & 3) << 29) | (((disp >> 2) & 0x7ffff) << 5) | rd)
+                buf.patch_u32_le(pc + 4, 0xD503201F) // nop
+            } else if disp > 1048575 {
+                $hi := disp >> 12
+                if hi > 4095 { hi = 4095 }
+                lo := disp - (hi << 12)
+                buf.patch_u32_le(pc, 0x10000000 | ((lo & 3) << 29) | (((lo >> 2) & 0x7ffff) << 5) | rd)
+                buf.patch_u32_le(pc + 4, 0x91400000 | ((hi & 0xfff) << 10) | (rd << 5) | rd)
+            } else {
+                neg := 0 - disp
+                $hi := neg >> 12
+                if hi > 4095 { hi = 4095 }
+                lo := 0 - (neg - (hi << 12))
+                buf.patch_u32_le(pc, 0x10000000 | ((lo & 3) << 29) | (((lo >> 2) & 0x7ffff) << 5) | rd)
+                buf.patch_u32_le(pc + 4, 0xD1400000 | ((hi & 0xfff) << 10) | (rd << 5) | rd)
+            }
+            << true
+        }
+    } else if r.kind == RELOC_ARM64_CALL26 || r.kind == RELOC_ARM64_COND_BR19 {
         conditional := r.kind == RELOC_ARM64_COND_BR19
         disp := target_offset + r.addend - pc
         if (pc & 3) != 0 || pc > buf.bytes.len - 4 || !arm64_branch_fits(disp, conditional) {

@@ -296,23 +296,15 @@ fn a64_branch_reloc(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, word int, label str
     relocs.push(mc.reloc_new(off, label + "", kind, 0))
 }
 
-// rd = run-time address of label: adr of this point plus a link-time
-// displacement literal (ABS64 with addend -here yields label - here),
-// using caller-specified scratch register `sc` (must satisfy sc != rd).
+// rd = run-time address of label in 8 bytes (0 branches, 0 literal loads, 0 scratch reg):
+// emits ADRP+ADD placeholders patched by RELOC_ARM64_PCREL to ADR+NOP or ADR+ADD/SUB #hi, LSL #12
+// for linked executables, or expanded to ADR_PAGE21+ADD_LO12 for unresolved object imports.
 fn a64_fn_addr_sc(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, rd int, label string, sc int) {
-    // Keep the inline 8-byte literal at (here + 12) 8-byte aligned so
-    // baremetal targets with the MMU off never fault on ldr sc.
-    if cb.len() % 8 == 0 {
-        e32(cb, 0xD503201F) // nop
-    }
-    here := cb.len()
-    e32(cb, 0x10000000 | rd)
-    e32(cb, 0x58000040 | sc)
-    e32(cb, 0x14000003)
-    relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_ABS64, 0 - here))
-    e32(cb, 0)
-    e32(cb, 0)
-    a64_rrr(cb, 0x8B000000, rd, rd, sc)
+    _ := sc
+    off := cb.len()
+    e32(cb, 0x90000000 | rd)
+    e32(cb, 0x91000000 | (rd << 5) | rd)
+    relocs.push(mc.reloc_new(off, label + "", mc.RELOC_ARM64_PCREL, 0))
 }
 
 fn a64_fn_addr(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, rd int, label string) {

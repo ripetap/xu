@@ -1703,7 +1703,7 @@ fn object_import(r &mc.Reloc, tgt_os int, arch int, link_ui bool, link_phone boo
         << false
     }
     if r.symbol_name == codegen.FFI_STATE_LABEL {
-        if arch == target.ARCH_ARM64 && (r.kind == mc.RELOC_ARM64_ADR_PAGE21 || r.kind == mc.RELOC_ARM64_ADD_LO12) { << true }
+        if arch == target.ARCH_ARM64 && (r.kind == mc.RELOC_ARM64_ADR_PAGE21 || r.kind == mc.RELOC_ARM64_ADD_LO12 || r.kind == mc.RELOC_ARM64_PCREL) { << true }
         if arch == target.ARCH_X64 && r.kind == mc.RELOC_X64_DATA_PC32 { << true }
         << false
     }

@@ -596,3 +596,46 @@ fn x64_emit_udiv_umod(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, 
     x64_set_temp_rax_ex(cb, fr, ra, ins.a, res_r, rax_t, use_avx)
     if is_mod { *rax_t = -1 }
 }
+
+fn x64_emit_nop_chunk(cb $&mc.CodeBuffer, n int) {
+    if n == 1 { xb(cb, 0x90) }
+    else if n == 2 { xb(cb, 0x66) xb(cb, 0x90) }
+    else if n == 3 { xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x00) }
+    else if n == 4 { xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x40) xb(cb, 0x00) }
+    else if n == 5 { xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x44) xb(cb, 0x00) xb(cb, 0x00) }
+    else if n == 6 { xb(cb, 0x66) xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x44) xb(cb, 0x00) xb(cb, 0x00) }
+    else if n == 7 { xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x80) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) }
+    else if n == 8 { xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x84) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) }
+    else if n >= 9 { xb(cb, 0x66) xb(cb, 0x0F) xb(cb, 0x1F) xb(cb, 0x84) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) xb(cb, 0x00) }
+}
+
+fn x64_is_backedge_header(f &mir.MFn, bi int, oi int, blk_pos &[]int) bool {
+    nb := f.blocks.len
+    for pi in 0:nb {
+        if pi >= blk_pos.len || blk_pos[pi] < oi { -> }
+        tk := f.blocks[pi].tkind
+        if tk == mir.TKIND_JUMP && f.blocks[pi].ta == bi { << true }
+        if tk == mir.TKIND_BRANCH && (f.blocks[pi].tb == bi || f.blocks[pi].tc == bi) { << true }
+    }
+    << false
+}
+
+fn x64_align_loop_header(cb $&mc.CodeBuffer, f &mir.MFn, bi int, oi int, opt bool, opt_size int, pgo_map bool, depth &[]int, order &[]int, blk_pos &[]int) {
+    if !opt || opt_size != 0 || pgo_map || oi <= 0 || depth.len != f.blocks.len || depth[bi] <= 0 { << }
+    pad := (16 - (cb.len() & 15)) & 15
+    if pad == 0 { << }
+    $max_pad := 15
+    prev_bi := order[oi - 1]
+    if prev_bi >= 0 && prev_bi < depth.len && depth[prev_bi] >= depth[bi] {
+        max_pad = 7
+    }
+    if pad > max_pad { << }
+    if !x64_is_backedge_header(f, bi, oi, blk_pos) { << }
+    $rem := pad
+    while rem > 0 {
+        $step := rem
+        if step > 9 { step = 9 }
+        x64_emit_nop_chunk(cb, step)
+        rem -= step
+    }
+}
