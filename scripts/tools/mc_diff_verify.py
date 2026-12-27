@@ -1170,6 +1170,11 @@ class X64CryptoEmulator:
                     if self._cc_holds(op2 & 0xF):
                         pc += rel
                     continue
+                if op2 == 0x1F:  # multi-byte NOP (0F 1F /0)
+                    sub, _, pc, _ = self._decode_modrm_ea(code, pc, rex_b, rex_x)
+                    if sub != 0:
+                        raise RuntimeError(f"unhandled x64 0F 1F /{sub}")
+                    continue
                 if op2 == 0xB6:  # movzx r, r/m8
                     reg, target, pc, is_reg = self._decode_modrm_ea(code, pc, rex_b, rex_x)
                     rfull = reg | (rex_r << 3)

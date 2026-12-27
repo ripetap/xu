@@ -317,6 +317,8 @@ def decode_x64(chunk: bytes) -> tuple[list[tuple[int, int, str]], set[str], int]
                 pos = _skip_modrm(chunk, pos)
             elif op2 == 0x1E and pos < n and chunk[pos] == 0xFA:
                 pos += 1  # endbr64 (F3 0F 1E FA) Intel CET IBT landing pad
+            elif op2 == 0x1F and pos < n and ((chunk[pos] >> 3) & 7) == 0:
+                pos = _skip_modrm(chunk, pos)  # multi-byte NOP (0F 1F /0)
             else:
                 fail(f"unrecognized x64 0F opcode 0x0f {op2:#04x} at offset {start:#x}")
         elif op in (0x01, 0x03, 0x09, 0x0B, 0x21, 0x23, 0x29, 0x2B, 0x31, 0x33,
@@ -548,6 +550,8 @@ def decode_x64_wipe(chunk: bytes) -> set[str]:
                         prims.add("heap_store")
             elif op2 == 0x1E and pos < n and chunk[pos] == 0xFA:
                 pos += 1
+            elif op2 == 0x1F and pos < n and ((chunk[pos] >> 3) & 7) == 0:
+                pos = _skip_modrm(chunk, pos)  # multi-byte NOP (0F 1F /0)
             else:
                 fail(f"unrecognized x64 wipe 0F opcode 0x0f {op2:#04x} at offset {start:#x}")
         elif op in (0x01, 0x03, 0x09, 0x0B, 0x21, 0x23, 0x29, 0x2B, 0x31, 0x33,
