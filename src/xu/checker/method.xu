@@ -640,7 +640,12 @@ fn (c $&Checker) check_method_special(p &ast.Program, n int, ot int, base_ty int
     }
     mt := c.peel_map(ot)
     if mt >= 0 {
-        << c.check_method_native_map(p, n, ot, mt)
+        result := c.check_method_native_map(p, n, ot, mt)
+        if !types.is_error_type(result) && p.nodes[n].b >= 0 {
+            c.check_map_receiver_live(p, p.nodes[n].a)
+            if c.fn_failed() { << types.ERROR_TY }
+        }
+        << result
     }
     << -1 // fall through to user method
 }

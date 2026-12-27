@@ -169,54 +169,65 @@ fn (w $&Lw) map_value_at(tp &types.TypedProgram, addr int, vty int) int {
     << w.load_ptr(addr, 0, width_of(tp, vty))
 }
 
-fn (w $&Lw) map_key_call_on(m int, p &ast.Program, tp &types.TypedProgram, mt int, key int, name string) int {
-    kty := map_key_ty(tp, mt)
-    if name == "map_val_ptr" || name == "map_has" || name == "map_find_val" {
-        saved := w.saved_place_operand(key)
-        if saved != -1 {
-            args := [m, saved]
-            if kty == 3 { << w.call_core(name + "_str_direct", &args) }
-            << w.call_core(name + "_int_val", &args)
-        }
-        if kty == 3 {
-            k := w.base_addr(p, tp, key)
-            $args := []int{}
-            args.push(m)
-            args.push(k)
-            res := w.call_core(name + "_str_direct", &args)
-            w.drop_fresh_str(p, tp, key, k)
-            << res
-        }
-        kv := w.map_key_int_val(p, tp, key)
-        $args := []int{}
-        args.push(m)
-        args.push(kv)
-        << w.call_core(name + "_int_val", &args)
+// Local field and index chains can be resolved again after a call.
+fn map_receiver_place(p &ast.Program, recv int) bool {
+    $base := recv
+    while p.nodes[base].kind == ast.NK_FIELD || p.nodes[base].kind == ast.NK_INDEX {
+        base = p.nodes[base].a
     }
-    k := w.map_key_addr(p, tp, key, kty)
-    $args := []int{}
-    args.push(m)
-    args.push(k)
-    res := w.call_core(name, &args)
-    if kty == 3 {
-        w.drop_fresh_str(p, tp, key, k)
-    }
-    << res
+    << p.nodes[base].kind == ast.NK_IDENT
 }
 
-fn (w $&Lw) map_key_call(p &ast.Program, tp &types.TypedProgram, recv int, key int, name string) int {
-    mt := tp.type_of(recv)
-    m := w.map_handle(p, tp, recv)
-    if w.fresh_temp(p, tp, recv) {
-        w.defer_temp_val(tp, m, tp.deref(mt))
+// A key or default expression can replace a table or grow the array
+// containing it. Save the indices of a local place, then reload its handle
+// after the arguments. Keep temporary receivers alive across early exits.
+fn (w $&Lw) begin_map_access(p &ast.Program, tp &types.TypedProgram, recv int, key int) int {
+    fresh := w.fresh_temp(p, tp, recv)
+    if !fresh && map_receiver_place(p, recv) && w.saved_place_operand(key) == -1 {
+        if p.nodes[recv].kind != ast.NK_IDENT {
+            w.prepare_compound_place(p, tp, recv)
+        }
+        << -1
     }
-    << w.map_key_call_on(m, p, tp, mt, key, name)
+    m := w.map_handle(p, tp, recv)
+    if fresh { w.defer_temp_val(tp, m, tp.deref(tp.type_of(recv))) }
+    << m
+}
+
+fn (w $&Lw) resolve_map_handle(p &ast.Program, tp &types.TypedProgram, recv int, held int, mark int) int {
+    $m := held
+    if m == -1 { m = w.map_handle(p, tp, recv) }
+    w.place_arg_count = mark
+    << m
+}
+
+fn (w $&Lw) map_key_call(p &ast.Program, tp &types.TypedProgram, recv int, key int, name string, held int, mark int) int {
+    kty := map_key_ty(tp, tp.type_of(recv))
+    saved := w.saved_place_operand(key)
+    $k := saved
+    if k == -1 {
+        if kty == 3 {
+            k = w.base_addr(p, tp, key)
+        } else {
+            k = w.map_key_int_val(p, tp, key)
+        }
+    }
+    m := w.resolve_map_handle(p, tp, recv, held, mark)
+    args := [m, k]
+    if kty == 3 {
+        res := w.call_core(name + "_str_direct", &args)
+        if saved == -1 { w.drop_fresh_str(p, tp, key, k) }
+        << res
+    }
+    << w.call_core(name + "_int_val", &args)
 }
 
 // Address of the value stored under m[k] for index node n; a missing key
 // ends the program.
 fn (w $&Lw) map_elem_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
-    << w.map_key_call(p, tp, p.nodes[n].a, p.nodes[n].b, "map_val_ptr")
+    mark := w.place_arg_count
+    held := w.begin_map_access(p, tp, p.nodes[n].a, p.nodes[n].b)
+    << w.map_key_call(p, tp, p.nodes[n].a, p.nodes[n].b, "map_val_ptr", held, mark)
 }
 
 fn (w $&Lw) map_index(p &ast.Program, tp &types.TypedProgram, n int) int {
@@ -224,10 +235,10 @@ fn (w $&Lw) map_index(p &ast.Program, tp &types.TypedProgram, n int) int {
     mt := tp.type_of(recv)
     vty := map_val_ty(tp, mt)
     if !is_wide(tp, vty) && !w.needs_drop(tp, vty) && !types.is_ref_type(vty) && w.fresh_temp(p, tp, recv) {
-        m := w.map_handle(p, tp, recv)
-        addr := w.map_key_call_on(m, p, tp, mt, p.nodes[n].b, "map_val_ptr")
+        tm := w.temp_mark()
+        addr := w.map_elem_addr(p, tp, n)
         val := w.load_ptr(addr, 0, width_of(tp, vty))
-        w.drop_temp(p, tp, recv, m, tp.deref(mt))
+        w.end_temp_scope(tm)
         << val
     }
     addr := w.map_elem_addr(p, tp, n)
@@ -238,7 +249,15 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
     target := p.nodes[s].a
     vty := map_val_ty(tp, tp.type_of(p.nodes[target].a))
     $v := w.own_val(p, tp, p.nodes[s].b, w.lower_expr(p, tp, p.nodes[s].b), vty)
-    if is_wide(tp, vty) {
+    needs_drop := w.needs_drop(tp, vty)
+    owner_mark := w.scope_ids.len
+    if needs_drop {
+        // The RHS belongs to this expression until the store succeeds.
+        // Evaluating the receiver or key can propagate an error.
+        slot := w.own_temp_slot(tp, vty, "map_rhs")
+        w.store_map_value_slot(tp, slot, v, vty)
+        v = w.map_value_at(tp, w.addr_local(slot), vty)
+    } else if is_wide(tp, vty) {
         // `m[a] = m[b]` reads a value in the slot buffer; map_put may
         // rehash and release that buffer before the value is stored.
         held := w.scratch(tp, vty)
@@ -249,8 +268,8 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
     key := p.nodes[target].b
     mt := tp.type_of(recv)
     kty := map_key_ty(tp, mt)
-    m := w.map_handle(p, tp, recv)
-    needs_drop := w.needs_drop(tp, vty)
+    mark := w.place_arg_count
+    held := w.begin_map_access(p, tp, recv, key)
     // Only the old value's destructor needs the existence flag.
     $existed := 0
     if needs_drop {
@@ -261,6 +280,7 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
     $dst := 0
     if kty == 3 {
         k := w.base_addr(p, tp, key)
+        m := w.resolve_map_handle(p, tp, recv, held, mark)
         $pa := []int{}
         pa.push(m)
         pa.push(k)
@@ -269,6 +289,7 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
         w.drop_fresh_str(p, tp, key, k)
     } else {
         kv := w.map_key_int_val(p, tp, key)
+        m := w.resolve_map_handle(p, tp, recv, held, mark)
         $pa := []int{}
         pa.push(m)
         pa.push(kv)
@@ -285,6 +306,11 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
         w.f.active_bb = store_b
     }
     w.store_value(tp, dst, 0, v, vty)
+    if needs_drop {
+        // The table owns the RHS now.
+        w.drop_owned_from(owner_mark + 1)
+        w.scope_truncate(owner_mark)
+    }
 }
 
 fn (w $&Lw) map_expr(p &ast.Program, tp &types.TypedProgram, n int) int {
@@ -307,6 +333,14 @@ fn (w $&Lw) map_expr(p &ast.Program, tp &types.TypedProgram, n int) int {
     << w.call_core("map_new", &args)
 }
 
+fn (w $&Lw) store_map_value_slot(tp &types.TypedProgram, slot int, value int, vty int) {
+    if is_wide(tp, vty) {
+        w.copy_mem(w.addr_local(slot), value, tp.size_of(vty))
+    } else {
+        w.store_local(slot, 0, value)
+    }
+}
+
 fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code int) int {
     if code < -88 || code > -84 {
         << NOT_HANDLED
@@ -323,17 +357,20 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
         << res
     }
     if code == -84 {
-        mt := tp.type_of(recv)
-        m := w.map_handle(p, tp, recv)
-        res := w.map_key_call_on(m, p, tp, mt, arg, "map_has")
-        w.drop_temp(p, tp, recv, m, tp.deref(mt))
+        tm := w.temp_mark()
+        mark := w.place_arg_count
+        held := w.begin_map_access(p, tp, recv, arg)
+        res := w.map_key_call(p, tp, recv, arg, "map_has", held, mark)
+        w.end_temp_scope(tm)
         << res
     }
     if code == -86 {
         mt := tp.type_of(recv)
         kty := map_key_ty(tp, mt)
-        m := w.map_handle(p, tp, recv)
+        mark := w.place_arg_count
+        held := w.begin_map_access(p, tp, recv, arg)
         k := w.map_key_addr(p, tp, arg, kty)
+        m := w.resolve_map_handle(p, tp, recv, held, mark)
         if w.needs_drop(tp, vty) {
             $fa := []int{}
             fa.push(m)
@@ -354,14 +391,15 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
         if kty == 3 {
             w.drop_fresh_str(p, tp, arg, k)
         }
-        w.drop_temp(p, tp, recv, m, tp.deref(mt))
         << w.konst(0)
     }
     if code == -88 {
         mt := tp.type_of(recv)
         kty := map_key_ty(tp, mt)
-        m := w.map_handle(p, tp, recv)
+        mark := w.place_arg_count
+        held := w.begin_map_access(p, tp, recv, arg)
         k := w.map_key_addr(p, tp, arg, kty)
+        m := w.resolve_map_handle(p, tp, recv, held, mark)
         $dst := -1
         if is_wide(tp, vty) {
             dst = w.scratch(tp, vty)
@@ -377,23 +415,17 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
             w.drop_fresh_str(p, tp, arg, k)
         }
         val := w.map_value_at(tp, dst, vty)
-        w.drop_temp(p, tp, recv, m, tp.deref(mt))
         << val
     }
-    // get_or
+    // get_or evaluates the receiver, key and default before lookup. Only
+    // materialize a literal default on a miss, as it has no side effects.
     mt := tp.type_of(recv)
-    m_mark := w.scope_ids.len
-    m := w.map_handle(p, tp, recv)
-    $mslot := -1
-    if w.fresh_temp(p, tp, recv) {
-        mslot = w.own_temp_slot(tp, tp.deref(mt), "mgo")
-    } else {
-        mslot = w.new_local(1, 1, "mgo")
-    }
-    w.store_local(mslot, 0, m)
-    found := w.map_key_call_on(w.load_local(mslot, 0), p, tp, mt, arg, "map_find_val")
-    fslot := w.new_local(1, 1, "mf")
-    w.store_local(fslot, 0, found)
+    dn := p.nodes[arg].next
+    kind := p.nodes[dn].kind
+    literal := kind == ast.NK_INT || kind == ast.NK_BOOL || kind == ast.NK_STR || kind == ast.NK_FLOAT
+    tm := w.temp_mark()
+    mark := w.place_arg_count
+    held := w.begin_map_access(p, tp, recv, arg)
     wide := is_wide(tp, vty)
     $res := -1
     if wide {
@@ -401,14 +433,25 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
     } else {
         res = w.new_local(vty, 1, "mg")
     }
+    if !literal {
+        // The default may mutate the key or rehash the table. Capture the
+        // key now and keep the owned default as the result on the miss path.
+        w.save_place_operand(arg, w.prepare_map_key(p, tp, arg, mt))
+        dv := w.own_val(p, tp, dn, w.lower_expr(p, tp, dn), vty)
+        w.store_map_value_slot(tp, res, dv, vty)
+    }
+    found := w.map_key_call(p, tp, recv, arg, "map_find_val", held, mark)
+    fslot := w.new_local(1, 1, "mf")
+    w.store_local(fslot, 0, found)
     hit_b := w.new_block()
-    miss_b := w.new_block()
     done_b := w.new_block()
-    moved := w.lmoved[0:w.lmoved.len]
+    $miss_b := done_b
+    if literal { miss_b = w.new_block() }
     w.branch(w.bin(mir.BIN_NE, found, w.konst(0)), hit_b, miss_b)
     w.f.active_bb = hit_b
     // get_or returns a value of its own: the entry stays in the map.
     if w.needs_drop(tp, vty) {
+        if !literal { w.drop_value(tp, w.addr_local(res), vty) }
         w.clone_into(tp, w.addr_local(res), w.load_local(fslot, 0), vty)
     } else if wide {
         w.copy_mem(w.addr_local(res), w.load_local(fslot, 0), tp.size_of(vty))
@@ -416,21 +459,14 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
         w.store_local(res, 0, w.load_ptr(w.load_local(fslot, 0), 0, width_of(tp, vty)))
     }
     w.jump(done_b)
-    w.f.active_bb = miss_b
-    dn := p.nodes[arg].next
-    dv := w.own_val(p, tp, dn, w.lower_expr(p, tp, dn), vty)
-    if wide {
-        w.copy_mem(w.addr_local(res), dv, tp.size_of(vty))
-    } else {
-        w.store_local(res, 0, dv)
+    if literal {
+        w.f.active_bb = miss_b
+        dv := w.lower_expr(p, tp, dn)
+        w.store_map_value_slot(tp, res, dv, vty)
+        w.jump(done_b)
     }
-    w.check_cond_moves(&moved)
-    w.jump(done_b)
     w.f.active_bb = done_b
-    if w.scope_ids.len > m_mark {
-        w.drop_owned_from(m_mark)
-        w.scope_truncate(m_mark)
-    }
+    w.end_temp_scope(tm)
     if wide {
         << w.addr_local(res)
     }

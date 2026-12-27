@@ -241,6 +241,8 @@ fn (c $&Checker) check_index_expr(p &ast.Program, n int) int {
         if it != wantk {
             << c.fail_expr(p, p.nodes[n].b, "type mismatch: expected " + c.diag_type_display(wantk) + ", found " + c.diag_type_display(it) + c.borrow_type_hint(p, p.nodes[n].b, wantk, it))
         }
+        c.check_map_receiver_live(p, oa)
+        if c.fn_failed() { << types.ERROR_TY }
         c.set_ncall(n, -77)
         vt := c.env.maps[types.map_index(mt)].val_ty
         c.set_ntype(n, vt)

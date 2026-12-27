@@ -391,6 +391,7 @@ fn (c $&Checker) check_assign_index(p &ast.Program, n int, t int, aop int) {
             c.set_ncall(t, -78)
             c.set_ncall(n, -78)
             c.move_of(p, p.nodes[n].b, vty, false)
+            c.check_map_receiver_live(p, p.nodes[t].a)
             c.set_ntype(t, want)
             <<
         }

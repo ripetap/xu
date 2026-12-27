@@ -1422,6 +1422,25 @@ fn (c &Checker) as_move_root_local(p &ast.Program, n int) int {
     << -1
 }
 
+// Map operations use the receiver after evaluating the key and other
+// arguments. A nested call may have consumed it or an enclosing field.
+fn (c $&Checker) check_map_receiver_live(p &ast.Program, recv int) {
+    root := c.borrow_root_local(p, recv)
+    if root < 0 || root >= c.lmoved.len || c.fn_failed() { << }
+    c.check_not_moved(p, root, recv)
+    if p.nodes[recv].kind == ast.NK_IDENT { << }
+    if (root >= c.lfcons.len || c.lfcons[root] == 0) && !c.lp_any(root) { << }
+    $part := recv
+    while p.nodes[part].kind == ast.NK_FIELD || p.nodes[part].kind == ast.NK_INDEX {
+        path := c.as_place_path(p, part)
+        if path != 0 {
+            c.check_path_not_moved(p, root, path, recv)
+            <<
+        }
+        part = p.nodes[part].a
+    }
+}
+
 fn (c $&Checker) check_not_moved(p &ast.Program, id int, n int) {
     if c.lmoved[id] != 0 {
         if !c.fn_failed() {
