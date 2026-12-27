@@ -1187,142 +1187,285 @@ fn ts_a64_emit_dot_q6_k_q8_k(cb $&mc.CodeBuffer) {
 }
 
 pub fn emit_arm64_tensor_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
-    syms.define_label("__xu_tensor_mul_add_f32", cb.len())
-    ts_a64_emit_mul_add(cb, false)
-    syms.define_label("__xu_tensor_mul_add_fma_f32", cb.len())
-    ts_a64_emit_mul_add(cb, true)
-    syms.define_label("__xu_tensor_add_sqsum_f32", cb.len())
-    ts_a64_emit_add_sqsum(cb, false)
-    syms.define_label("__xu_tensor_add_sqsum_fast_f32", cb.len())
-    ts_a64_emit_add_sqsum(cb, true)
-    syms.define_label("__xu_tensor_norm_f32", cb.len())
-    ts_a64_emit_norm(cb)
-    syms.define_label("__xu_tensor_dot_f32", cb.len())
-    ts_a64_emit_dot(cb, false)
-    syms.define_label("__xu_tensor_dot_fast_f32", cb.len())
-    ts_a64_emit_dot(cb, true)
-    syms.define_label("__xu_tensor_axpy_f32", cb.len())
-    ts_a64_emit_axpy(cb, false)
-    syms.define_label("__xu_tensor_axpy_fma_f32", cb.len())
-    ts_a64_emit_axpy(cb, true)
-    syms.define_label("__xu_tensor_vadd_inplace_f32", cb.len())
-    ts_a64_emit_vadd_inplace(cb)
-    syms.define_label("__xu_tensor_vmul_f32", cb.len())
-    ts_a64_emit_vmul_f32(cb)
-    syms.define_label("__xu_tensor_vsub_f32", cb.len())
-    ts_a64_emit_vsub_f32(cb)
-    syms.define_label("__xu_tensor_dot_q4_0_f32", cb.len())
-    ts_a64_emit_dot_q4_0(cb, false)
-    syms.define_label("__xu_tensor_dot_q4_0_fast_f32", cb.len())
-    ts_a64_emit_dot_q4_0(cb, true)
-    syms.define_label("__xu_tensor_gemv4_f32", cb.len())
-    ts_a64_emit_gemv4_f32(cb, false)
-    syms.define_label("__xu_tensor_gemv4_fast_f32", cb.len())
-    ts_a64_emit_gemv4_f32(cb, true)
-    syms.define_label("__xu_tensor_dot_q4_0_q8_0_f32", cb.len())
-    ts_a64_emit_dot_q4_0_q8_0(cb, false)
-    syms.define_label("__xu_tensor_dot_q4_0_q8_0_fast_f32", cb.len())
-    ts_a64_emit_dot_q4_0_q8_0(cb, true)
-    syms.define_label("__xu_tensor_gemv4_q4_0_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_q8_0(cb, false)
-    syms.define_label("__xu_tensor_gemv4_q4_0_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_q8_0(cb, true)
-    syms.define_label("__xu_tensor_quantize_q8_0", cb.len())
-    ts_a64_emit_quantize_q8_0(cb, false)
-    syms.define_label("__xu_tensor_quantize_q8_0_fast", cb.len())
-    ts_a64_emit_quantize_q8_0(cb, true)
-    syms.define_label("__xu_tensor_gemv4_q8_0_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_q8_0(cb, false)
-    syms.define_label("__xu_tensor_gemv4_q8_0_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_q8_0(cb, true)
-    syms.define_label("__xu_tensor_gemm4x4_f32", cb.len())
-    ts_a64_emit_gemm4x4_f32(cb, false)
-    syms.define_label("__xu_tensor_gemm4x4_fast_f32", cb.len())
-    ts_a64_emit_gemm4x4_f32(cb, true)
-    syms.define_label("__xu_tensor_gemm4x4_q4_0_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x4_q4_0_q8_0(cb, false)
-    syms.define_label("__xu_tensor_gemm4x4_q4_0_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x4_q4_0_q8_0(cb, true)
-    syms.define_label("__xu_tensor_swiglu_f32", cb.len())
-    ts_a64_emit_swiglu(cb, false)
-    syms.define_label("__xu_tensor_swiglu_fast_f32", cb.len())
-    ts_a64_emit_swiglu(cb, true)
-    syms.define_label("__xu_tensor_argmax_f32", cb.len())
-    ts_a64_emit_argmax_f32(cb)
-    syms.define_label("__xu_tensor_rope_f32", cb.len())
-    ts_a64_emit_rope_f32(cb)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, false, false)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, true, false)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, false, false)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, true, false)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, false, false)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, true, false)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, false, true)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, true, true)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, false, true)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, true, true)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, false, true)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, true, true)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, false, false)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, false, true)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, true, false)
-    syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, true, true)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4k4_q8_0(cb, false)
-    syms.define_label("__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemv4_q8_0_p4k4_q8_0(cb, true)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, false, false)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, true, false)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, false, false)
-    syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, true, false)
-    syms.define_label("__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, false, true)
-    syms.define_label("__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_fast_f32", cb.len())
-    ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, false, true)
-    syms.define_label("__xu_tensor_pack_q4_0_p4k4", cb.len())
-    ts_a64_emit_pack_p4k4(cb, false, false)
-    syms.define_label("__xu_tensor_pack_q4_0_p4k4_signed", cb.len())
-    ts_a64_emit_pack_p4k4(cb, false, true)
-    syms.define_label("__xu_tensor_pack_q8_0_p4k4", cb.len())
-    ts_a64_emit_pack_p4k4(cb, true, false)
-    syms.define_label("__xu_tensor_dot_q4_k_q8_k_f32", cb.len())
-    ts_a64_emit_dot_q4k_or_q5k_q8_k(cb, false)
-    syms.define_label("__xu_tensor_dot_q5_k_q8_k_f32", cb.len())
-    ts_a64_emit_dot_q4k_or_q5k_q8_k(cb, true)
-    syms.define_label("__xu_tensor_dot_q6_k_q8_k_f32", cb.len())
-    ts_a64_emit_dot_q6_k_q8_k(cb)
-    syms.define_label("__xu_tensor_attn_scores_paged_f32", cb.len())
-    ts_a64_emit_attn_scores_paged(cb, false)
-    syms.define_label("__xu_tensor_attn_scores_paged_fast_f32", cb.len())
-    ts_a64_emit_attn_scores_paged(cb, true)
-    syms.define_label("__xu_tensor_softmax_scaled_f32", cb.len())
-    ts_a64_emit_softmax_scaled(cb, false)
-    syms.define_label("__xu_tensor_softmax_scaled_fast_f32", cb.len())
-    ts_a64_emit_softmax_scaled(cb, true)
-    syms.define_label("__xu_tensor_attn_vsum_paged_f32", cb.len())
-    ts_a64_emit_attn_vsum_paged(cb, false)
-    syms.define_label("__xu_tensor_attn_vsum_paged_fast_f32", cb.len())
-    ts_a64_emit_attn_vsum_paged(cb, true)
+    empty := []mc.Reloc{}
+    emit_arm64_tensor_stubs_needed(cb, syms, &empty, true)
+}
+
+pub fn emit_arm64_tensor_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, emit_all bool) {
+    $wanted := []string{}
+    if !emit_all { wanted = stub_collect_prefix(relocs, "__xu_tensor_") }
+    if stub_want(&wanted, "__xu_tensor_mul_add_f32", emit_all) {
+        syms.define_label("__xu_tensor_mul_add_f32", cb.len())
+        ts_a64_emit_mul_add(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_mul_add_fma_f32", emit_all) {
+        syms.define_label("__xu_tensor_mul_add_fma_f32", cb.len())
+        ts_a64_emit_mul_add(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_add_sqsum_f32", emit_all) {
+        syms.define_label("__xu_tensor_add_sqsum_f32", cb.len())
+        ts_a64_emit_add_sqsum(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_add_sqsum_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_add_sqsum_fast_f32", cb.len())
+        ts_a64_emit_add_sqsum(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_norm_f32", emit_all) {
+        syms.define_label("__xu_tensor_norm_f32", cb.len())
+        ts_a64_emit_norm(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_f32", cb.len())
+        ts_a64_emit_dot(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_fast_f32", cb.len())
+        ts_a64_emit_dot(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_axpy_f32", emit_all) {
+        syms.define_label("__xu_tensor_axpy_f32", cb.len())
+        ts_a64_emit_axpy(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_axpy_fma_f32", emit_all) {
+        syms.define_label("__xu_tensor_axpy_fma_f32", cb.len())
+        ts_a64_emit_axpy(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_vadd_inplace_f32", emit_all) {
+        syms.define_label("__xu_tensor_vadd_inplace_f32", cb.len())
+        ts_a64_emit_vadd_inplace(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_vmul_f32", emit_all) {
+        syms.define_label("__xu_tensor_vmul_f32", cb.len())
+        ts_a64_emit_vmul_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_vsub_f32", emit_all) {
+        syms.define_label("__xu_tensor_vsub_f32", cb.len())
+        ts_a64_emit_vsub_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q4_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q4_0_f32", cb.len())
+        ts_a64_emit_dot_q4_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q4_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q4_0_fast_f32", cb.len())
+        ts_a64_emit_dot_q4_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_f32", cb.len())
+        ts_a64_emit_gemv4_f32(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_fast_f32", cb.len())
+        ts_a64_emit_gemv4_f32(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q4_0_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q4_0_q8_0_f32", cb.len())
+        ts_a64_emit_dot_q4_0_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q4_0_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q4_0_q8_0_fast_f32", cb.len())
+        ts_a64_emit_dot_q4_0_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_quantize_q8_0", emit_all) {
+        syms.define_label("__xu_tensor_quantize_q8_0", cb.len())
+        ts_a64_emit_quantize_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_quantize_q8_0_fast", emit_all) {
+        syms.define_label("__xu_tensor_quantize_q8_0_fast", cb.len())
+        ts_a64_emit_quantize_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x4_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x4_f32", cb.len())
+        ts_a64_emit_gemm4x4_f32(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x4_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x4_fast_f32", cb.len())
+        ts_a64_emit_gemm4x4_f32(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x4_q4_0_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x4_q4_0_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x4_q4_0_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x4_q4_0_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x4_q4_0_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x4_q4_0_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_swiglu_f32", emit_all) {
+        syms.define_label("__xu_tensor_swiglu_f32", cb.len())
+        ts_a64_emit_swiglu(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_swiglu_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_swiglu_fast_f32", cb.len())
+        ts_a64_emit_swiglu(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_argmax_f32", emit_all) {
+        syms.define_label("__xu_tensor_argmax_f32", cb.len())
+        ts_a64_emit_argmax_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_rope_f32", emit_all) {
+        syms.define_label("__xu_tensor_rope_f32", cb.len())
+        ts_a64_emit_rope_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4_q8_0(cb, true, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4_q8_0(cb, true, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x8_q4_0_p4_q8_0(cb, true, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q4_0_p4k4_signed_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q4_0_p4k4_q8_0(cb, true, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4k4_q8_0(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemv4_q8_0_p4k4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemv4_q8_0_p4k4_q8_0(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q4_0_p4k4_signed_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, false, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_gemm4x8_q8_0_p4k4_f16_q8_0_fast_f32", cb.len())
+        ts_a64_emit_gemm4x8_p4k4_q8_0(cb, true, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_pack_q4_0_p4k4", emit_all) {
+        syms.define_label("__xu_tensor_pack_q4_0_p4k4", cb.len())
+        ts_a64_emit_pack_p4k4(cb, false, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_pack_q4_0_p4k4_signed", emit_all) {
+        syms.define_label("__xu_tensor_pack_q4_0_p4k4_signed", cb.len())
+        ts_a64_emit_pack_p4k4(cb, false, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_pack_q8_0_p4k4", emit_all) {
+        syms.define_label("__xu_tensor_pack_q8_0_p4k4", cb.len())
+        ts_a64_emit_pack_p4k4(cb, true, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q4_k_q8_k_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q4_k_q8_k_f32", cb.len())
+        ts_a64_emit_dot_q4k_or_q5k_q8_k(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q5_k_q8_k_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q5_k_q8_k_f32", cb.len())
+        ts_a64_emit_dot_q4k_or_q5k_q8_k(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_dot_q6_k_q8_k_f32", emit_all) {
+        syms.define_label("__xu_tensor_dot_q6_k_q8_k_f32", cb.len())
+        ts_a64_emit_dot_q6_k_q8_k(cb)
+    }
+    if stub_want(&wanted, "__xu_tensor_attn_scores_paged_f32", emit_all) {
+        syms.define_label("__xu_tensor_attn_scores_paged_f32", cb.len())
+        ts_a64_emit_attn_scores_paged(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_attn_scores_paged_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_attn_scores_paged_fast_f32", cb.len())
+        ts_a64_emit_attn_scores_paged(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_softmax_scaled_f32", emit_all) {
+        syms.define_label("__xu_tensor_softmax_scaled_f32", cb.len())
+        ts_a64_emit_softmax_scaled(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_softmax_scaled_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_softmax_scaled_fast_f32", cb.len())
+        ts_a64_emit_softmax_scaled(cb, true)
+    }
+    if stub_want(&wanted, "__xu_tensor_attn_vsum_paged_f32", emit_all) {
+        syms.define_label("__xu_tensor_attn_vsum_paged_f32", cb.len())
+        ts_a64_emit_attn_vsum_paged(cb, false)
+    }
+    if stub_want(&wanted, "__xu_tensor_attn_vsum_paged_fast_f32", emit_all) {
+        syms.define_label("__xu_tensor_attn_vsum_paged_fast_f32", cb.len())
+        ts_a64_emit_attn_vsum_paged(cb, true)
+    }
 }
 
 // ===== x86-64 SSE encoding & branch helpers =====

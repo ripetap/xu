@@ -211,37 +211,76 @@ fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, a
     }
     d_w8($&header, 0)
 
-    addresses.reserve(di.rows.len + 1)
+    addresses.reserve(4)
     $prog := []u8{}
-    prog.reserve(di.rows.len * 16 + 16)
+    prog.reserve(di.rows.len * 3 + 32)
+    $have_addr := false
+    $cur_off := 0
     $cur_line := 1
     $cur_file := 1
     for r in 0:di.rows.len {
         row := &di.rows[r]
-        d_w8($&prog, 0)
-        d_w8($&prog, 9)
-        d_w8($&prog, 2)
-        addresses.push(10 + header.len + prog.len)
-        d_w64($&prog, code_vaddr + row.offset)
         file := row.file + 1
         if file != cur_file {
             d_w8($&prog, 4)
             d_uleb($&prog, file)
             cur_file = file
         }
-        delta := row.line - cur_line
-        if delta != 0 {
-            d_w8($&prog, 3)
-            d_sleb($&prog, delta)
+        if !have_addr || row.offset < cur_off {
+            d_w8($&prog, 0)
+            d_w8($&prog, 9)
+            d_w8($&prog, 2)
+            addresses.push(10 + header.len + prog.len)
+            d_w64($&prog, code_vaddr + row.offset)
+            cur_off = row.offset
+            have_addr = true
+            delta := row.line - cur_line
+            if delta != 0 {
+                d_w8($&prog, 3)
+                d_sleb($&prog, delta)
+                cur_line = row.line
+            }
+            d_w8($&prog, 1)
+        } else {
+            addr_delta := row.offset - cur_off
+            $line_delta := row.line - cur_line
+            cur_off = row.offset
             cur_line = row.line
+            if line_delta < -5 || line_delta > 8 {
+                d_w8($&prog, 3)
+                d_sleb($&prog, line_delta)
+                line_delta = 0
+            }
+            ld := line_delta + 5
+            spec := ld + 14 * addr_delta + 13
+            if spec <= 255 {
+                d_w8($&prog, spec)
+            } else if addr_delta >= 17 && ld + 14 * (addr_delta - 17) + 13 <= 255 {
+                d_w8($&prog, 8)
+                d_w8($&prog, ld + 14 * (addr_delta - 17) + 13)
+            } else {
+                d_w8($&prog, 2)
+                d_uleb($&prog, addr_delta)
+                if line_delta == 0 {
+                    d_w8($&prog, 1)
+                } else {
+                    d_w8($&prog, ld + 13)
+                }
+            }
         }
-        d_w8($&prog, 1)
     }
-    d_w8($&prog, 0)
-    d_w8($&prog, 9)
-    d_w8($&prog, 2)
-    addresses.push(10 + header.len + prog.len)
-    d_w64($&prog, code_vaddr + code_len)
+    if have_addr && code_len >= cur_off {
+        if code_len > cur_off {
+            d_w8($&prog, 2)
+            d_uleb($&prog, code_len - cur_off)
+        }
+    } else {
+        d_w8($&prog, 0)
+        d_w8($&prog, 9)
+        d_w8($&prog, 2)
+        addresses.push(10 + header.len + prog.len)
+        d_w64($&prog, code_vaddr + code_len)
+    }
     d_w8($&prog, 0)
     d_w8($&prog, 1)
     d_w8($&prog, 1)
@@ -418,7 +457,12 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
     $local_str := 1 + di.funcs.len
     for i in 0:di.funcs.len {
         fn_row := &di.funcs[i]
-        d_w8($&body, 2)
+        has_children := fn_row.locals.len > 0
+        if has_children {
+            d_w8($&body, 2)
+        } else {
+            d_w8($&body, 11)
+        }
         strings.push(4 + body.len)
         d_w32($&body, str_offs[1 + i])
         addresses.push(4 + body.len)
@@ -450,7 +494,9 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
             d_sleb($&body, loc.fp_off)
             d_w32($&body, loc.line)
         }
-        d_w8($&body, 0)
+        if has_children {
+            d_w8($&body, 0)
+        }
     }
     d_w8($&body, 0)
 
@@ -482,7 +528,7 @@ fn d_abbrev(out $&[]u8, code int, tag int, children bool, attrs &[]int) {
 
 fn d_encode_abbrev() []u8 {
     $out := []u8{}
-    out.reserve(108)
+    out.reserve(128)
     a1 := [3, 14, 17, 1, 18, 1, 16, 23, 19, 5]
     d_abbrev($&out, 1, 0x11, true, &a1)
     a2 := [3, 14, 17, 1, 18, 1, 58, 15, 59, 6, 63, 12, 64, 24]
@@ -503,6 +549,7 @@ fn d_encode_abbrev() []u8 {
     d_abbrev($&out, 9, 0x01, true, &a9)
     a10 := [73, 19, 55, 6]
     d_abbrev($&out, 10, 0x21, false, &a10)
+    d_abbrev($&out, 11, 0x2e, false, &a2)
     d_w8($&out, 0)
     << out
 }

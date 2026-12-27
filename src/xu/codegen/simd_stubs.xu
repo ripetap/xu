@@ -776,23 +776,75 @@ pub fn ss_a64_emit_bt709_row8(cb $&mc.CodeBuffer) {
     e32(cb, 0xd65f03c0) // ret
 }
 
+fn stub_collect_prefix(relocs &[]mc.Reloc, prefix string) []string {
+    $out := []string{}
+    plen := prefix.len
+    for i in 0:relocs.len {
+        nm := &relocs[i].symbol_name
+        if nm.len >= plen && (*nm)[0:plen] == prefix {
+            $dup := false
+            for j in 0:out.len {
+                if out[j] == *nm {
+                    dup = true
+                    <-
+                }
+            }
+            if !dup {
+                out.push(*nm + "")
+            }
+        }
+    }
+    << out
+}
+
+fn stub_want(names &[]string, sym string, emit_all bool) bool {
+    if emit_all { << true }
+    for i in 0:names.len {
+        if names[i] == sym { << true }
+    }
+    << false
+}
+
 pub fn emit_arm64_simd_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
-    syms.define_label("__xu_simd_sad_u8", cb.len())
-    ss_a64_emit_sad_u8(cb)
-    syms.define_label("__xu_simd_ssd_u8", cb.len())
-    ss_a64_emit_ssd_u8(cb)
-    syms.define_label("__xu_simd_dot_f32", cb.len())
-    ss_a64_emit_dot_f32(cb)
-    syms.define_label("__xu_simd_sum_sq_f32", cb.len())
-    ss_a64_emit_sum_sq_f32(cb)
-    syms.define_label("__xu_simd_rgb24_to_rgba32", cb.len())
-    ss_a64_emit_rgb24_to_rgba32(cb)
-    syms.define_label("__xu_simd_rgba32_to_rgb24", cb.len())
-    ss_a64_emit_rgba32_to_rgb24(cb)
-    syms.define_label("__xu_simd_u8_to_f32_norm", cb.len())
-    ss_a64_emit_u8_to_f32_norm(cb)
-    syms.define_label("__xu_simd_lut_u8", cb.len())
-    ss_a64_emit_lut_u8(cb)
+    empty := []mc.Reloc{}
+    emit_arm64_simd_stubs_needed(cb, syms, &empty, true)
+}
+
+pub fn emit_arm64_simd_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, emit_all bool) {
+    $wanted := []string{}
+    if !emit_all { wanted = stub_collect_prefix(relocs, "__xu_simd_") }
+    if stub_want(&wanted, "__xu_simd_sad_u8", emit_all) {
+        syms.define_label("__xu_simd_sad_u8", cb.len())
+        ss_a64_emit_sad_u8(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_ssd_u8", emit_all) {
+        syms.define_label("__xu_simd_ssd_u8", cb.len())
+        ss_a64_emit_ssd_u8(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_dot_f32", emit_all) {
+        syms.define_label("__xu_simd_dot_f32", cb.len())
+        ss_a64_emit_dot_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_sum_sq_f32", emit_all) {
+        syms.define_label("__xu_simd_sum_sq_f32", cb.len())
+        ss_a64_emit_sum_sq_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_rgb24_to_rgba32", emit_all) {
+        syms.define_label("__xu_simd_rgb24_to_rgba32", cb.len())
+        ss_a64_emit_rgb24_to_rgba32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_rgba32_to_rgb24", emit_all) {
+        syms.define_label("__xu_simd_rgba32_to_rgb24", cb.len())
+        ss_a64_emit_rgba32_to_rgb24(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_u8_to_f32_norm", emit_all) {
+        syms.define_label("__xu_simd_u8_to_f32_norm", cb.len())
+        ss_a64_emit_u8_to_f32_norm(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_lut_u8", emit_all) {
+        syms.define_label("__xu_simd_lut_u8", cb.len())
+        ss_a64_emit_lut_u8(cb)
+    }
 }
 
 fn ss_x64_emit_sad_u8(cb $&mc.CodeBuffer) {
@@ -1697,20 +1749,43 @@ fn ss_x64_emit_lut_u8(cb $&mc.CodeBuffer) {
 }
 
 pub fn emit_x64_simd_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
-    syms.define_label("__xu_simd_sad_u8", cb.len())
-    ss_x64_emit_sad_u8(cb)
-    syms.define_label("__xu_simd_ssd_u8", cb.len())
-    ss_x64_emit_ssd_u8(cb)
-    syms.define_label("__xu_simd_dot_f32", cb.len())
-    ss_x64_emit_dot_f32(cb)
-    syms.define_label("__xu_simd_sum_sq_f32", cb.len())
-    ss_x64_emit_sum_sq_f32(cb)
-    syms.define_label("__xu_simd_rgb24_to_rgba32", cb.len())
-    ss_x64_emit_rgb24_to_rgba32(cb)
-    syms.define_label("__xu_simd_rgba32_to_rgb24", cb.len())
-    ss_x64_emit_rgba32_to_rgb24(cb)
-    syms.define_label("__xu_simd_u8_to_f32_norm", cb.len())
-    ss_x64_emit_u8_to_f32_norm(cb)
-    syms.define_label("__xu_simd_lut_u8", cb.len())
-    ss_x64_emit_lut_u8(cb)
+    empty := []mc.Reloc{}
+    emit_x64_simd_stubs_needed(cb, syms, &empty, true)
+}
+
+pub fn emit_x64_simd_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, emit_all bool) {
+    $wanted := []string{}
+    if !emit_all { wanted = stub_collect_prefix(relocs, "__xu_simd_") }
+    if stub_want(&wanted, "__xu_simd_sad_u8", emit_all) {
+        syms.define_label("__xu_simd_sad_u8", cb.len())
+        ss_x64_emit_sad_u8(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_ssd_u8", emit_all) {
+        syms.define_label("__xu_simd_ssd_u8", cb.len())
+        ss_x64_emit_ssd_u8(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_dot_f32", emit_all) {
+        syms.define_label("__xu_simd_dot_f32", cb.len())
+        ss_x64_emit_dot_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_sum_sq_f32", emit_all) {
+        syms.define_label("__xu_simd_sum_sq_f32", cb.len())
+        ss_x64_emit_sum_sq_f32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_rgb24_to_rgba32", emit_all) {
+        syms.define_label("__xu_simd_rgb24_to_rgba32", cb.len())
+        ss_x64_emit_rgb24_to_rgba32(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_rgba32_to_rgb24", emit_all) {
+        syms.define_label("__xu_simd_rgba32_to_rgb24", cb.len())
+        ss_x64_emit_rgba32_to_rgb24(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_u8_to_f32_norm", emit_all) {
+        syms.define_label("__xu_simd_u8_to_f32_norm", cb.len())
+        ss_x64_emit_u8_to_f32_norm(cb)
+    }
+    if stub_want(&wanted, "__xu_simd_lut_u8", emit_all) {
+        syms.define_label("__xu_simd_lut_u8", cb.len())
+        ss_x64_emit_lut_u8(cb)
+    }
 }

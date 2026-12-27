@@ -1028,48 +1028,63 @@ pub fn emit_x64_ffi_thunks(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[
 }
 
 pub fn emit_x64_atomic_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
-    syms.define_label("__xu_atomic_load_i64", cb.len())
-    xb(cb, 0x48)
-    xb(cb, 0x8B)
-    xb(cb, 0x07) // mov rax, [rdi]
-    xb(cb, 0xC3) // ret
+    empty := []mc.Reloc{}
+    emit_x64_atomic_stubs_needed(cb, syms, &empty, true)
+}
 
-    syms.define_label("__xu_atomic_store_i64", cb.len())
-    xb(cb, 0x48)
-    xb(cb, 0x89)
-    xb(cb, 0xF0) // mov rax, rsi
-    xb(cb, 0x48)
-    xb(cb, 0x87)
-    xb(cb, 0x07) // xchg [rdi], rax
-    xb(cb, 0xC3) // ret
+pub fn emit_x64_atomic_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, emit_all bool) {
+    $wanted := []string{}
+    if !emit_all { wanted = stub_collect_prefix(relocs, "__xu_atomic_") }
+    if stub_want(&wanted, "__xu_atomic_load_i64", emit_all) {
+        syms.define_label("__xu_atomic_load_i64", cb.len())
+        xb(cb, 0x48)
+        xb(cb, 0x8B)
+        xb(cb, 0x07) // mov rax, [rdi]
+        xb(cb, 0xC3) // ret
+    }
 
-    syms.define_label("__xu_atomic_add_i64", cb.len())
-    xb(cb, 0x48)
-    xb(cb, 0x89)
-    xb(cb, 0xF0) // mov rax, rsi
-    xb(cb, 0xF0)
-    xb(cb, 0x48)
-    xb(cb, 0x0F)
-    xb(cb, 0xC1)
-    xb(cb, 0x07) // lock xadd [rdi], rax
-    xb(cb, 0xC3) // ret
+    if stub_want(&wanted, "__xu_atomic_store_i64", emit_all) {
+        syms.define_label("__xu_atomic_store_i64", cb.len())
+        xb(cb, 0x48)
+        xb(cb, 0x89)
+        xb(cb, 0xF0) // mov rax, rsi
+        xb(cb, 0x48)
+        xb(cb, 0x87)
+        xb(cb, 0x07) // xchg [rdi], rax
+        xb(cb, 0xC3) // ret
+    }
 
-    syms.define_label("__xu_atomic_cas_i64", cb.len())
-    xb(cb, 0x48)
-    xb(cb, 0x89)
-    xb(cb, 0xF0) // mov rax, rsi
-    xb(cb, 0xF0)
-    xb(cb, 0x48)
-    xb(cb, 0x0F)
-    xb(cb, 0xB1)
-    xb(cb, 0x17) // lock cmpxchg [rdi], rdx
-    xb(cb, 0x0F)
-    xb(cb, 0x94)
-    xb(cb, 0xC0) // sete al
-    xb(cb, 0x0F)
-    xb(cb, 0xB6)
-    xb(cb, 0xC0) // movzx eax, al
-    xb(cb, 0xC3) // ret
+    if stub_want(&wanted, "__xu_atomic_add_i64", emit_all) {
+        syms.define_label("__xu_atomic_add_i64", cb.len())
+        xb(cb, 0x48)
+        xb(cb, 0x89)
+        xb(cb, 0xF0) // mov rax, rsi
+        xb(cb, 0xF0)
+        xb(cb, 0x48)
+        xb(cb, 0x0F)
+        xb(cb, 0xC1)
+        xb(cb, 0x07) // lock xadd [rdi], rax
+        xb(cb, 0xC3) // ret
+    }
+
+    if stub_want(&wanted, "__xu_atomic_cas_i64", emit_all) {
+        syms.define_label("__xu_atomic_cas_i64", cb.len())
+        xb(cb, 0x48)
+        xb(cb, 0x89)
+        xb(cb, 0xF0) // mov rax, rsi
+        xb(cb, 0xF0)
+        xb(cb, 0x48)
+        xb(cb, 0x0F)
+        xb(cb, 0xB1)
+        xb(cb, 0x17) // lock cmpxchg [rdi], rdx
+        xb(cb, 0x0F)
+        xb(cb, 0x94)
+        xb(cb, 0xC0) // sete al
+        xb(cb, 0x0F)
+        xb(cb, 0xB6)
+        xb(cb, 0xC0) // movzx eax, al
+        xb(cb, 0xC3) // ret
+    }
 }
 
 // Shared AVX2 128B/iter YMM body for mem_zero (dst rsi, n rdx).
