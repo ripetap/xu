@@ -368,3 +368,181 @@ fn slab_free_slow(p int, strict bool) bool {
     if mt { spin_unlock(G_HEAP_LOCK) }
     << true
 }
+
+fn medium_bin_of(sz int) int {
+    if sz <= 32768 { << 0 }
+    if sz <= 65536 { << 1 }
+    if sz <= 131072 { << 2 }
+    if sz <= 262144 { << 3 }
+    if sz <= 524288 { << 4 }
+    if sz <= 1048576 { << 5 }
+    if sz <= 2097152 { << 6 }
+    << 7
+}
+
+fn medium_bin_scan_locked(b int, total int, max_reuse int, out_prev $&int, out_sz $&int) int {
+    $prev := 0
+    $cur := gword(G_MEDIUM_BINS + b)
+    $best := 0
+    $best_prev := 0
+    $best_sz := 0
+    while cur != 0 {
+        nxt := rt_load(cur, 8)
+        bsz := 0 - rt_load(cur - 16, 8)
+        if bsz == total {
+            *out_prev = prev
+            *out_sz = bsz
+            << cur
+        }
+        if bsz > total && bsz <= max_reuse && (best == 0 || bsz < best_sz) {
+            best = cur
+            best_prev = prev
+            best_sz = bsz
+        }
+        prev = cur
+        cur = nxt
+    }
+    *out_prev = best_prev
+    *out_sz = best_sz
+    << best
+}
+
+fn medium_try_alloc(total int, n int, clear bool) int {
+    max_reuse := total + (total >> 2)
+    b0 := medium_bin_of(total)
+    b1 := medium_bin_of(max_reuse)
+    mt := rt_mt_active()
+    if mt { spin_lock(G_HEAP_LOCK) }
+    $best_prev := 0
+    $best_sz := 0
+    $best_bin := b0
+    $best := medium_bin_scan_locked(b0, total, max_reuse, $&best_prev, $&best_sz)
+    if best == 0 && b1 > b0 {
+        best_bin = b1
+        best = medium_bin_scan_locked(b1, total, max_reuse, $&best_prev, $&best_sz)
+    }
+    if best != 0 {
+        bnxt := rt_load(best, 8)
+        slot := G_MEDIUM_BINS + best_bin
+        if best_prev == 0 {
+            set_gword(slot, bnxt)
+        } else {
+            rt_store(best_prev, 8, bnxt)
+        }
+        set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) - 1)
+        set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) - best_sz)
+        rt_store(best - 8, 8, TAG_LIVE)
+        if mt { spin_unlock(G_HEAP_LOCK) }
+        if clear { mem_zero(best, n) }
+        bare_heap_note(true, best_sz)
+        << best
+    }
+    if mt { spin_unlock(G_HEAP_LOCK) }
+    << 0
+}
+
+// Caller holds G_HEAP_LOCK when mt is true and has already stamped TAG_FREED on p - 8.
+fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
+    $med_lim := MEDIUM_LIMIT
+    $med_bytes_max := MEDIUM_BYTES_MAX_ST
+    $rel_thresh := MEDIUM_RELEASE_THRESH_ST
+    if mt {
+        med_lim = MEDIUM_LIMIT_MT
+        med_bytes_max = MEDIUM_BYTES_MAX_MT
+        rel_thresh = MEDIUM_RELEASE_THRESH_MT
+    }
+    cur_cnt := gword(G_MEDIUM_COUNT)
+    cur_bytes := gword(G_MEDIUM_BYTES)
+    if sz <= MEDIUM_MAX && cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
+        new_bytes := cur_bytes + sz
+        need_adv := !df && sz >= 131072 && new_bytes > rel_thresh
+        set_gword(G_MEDIUM_COUNT, cur_cnt + 1)
+        set_gword(G_MEDIUM_BYTES, new_bytes)
+        if need_adv {
+            if mt {
+                spin_unlock(G_HEAP_LOCK)
+                release_medium_pages(p, sz)
+                spin_lock(G_HEAP_LOCK)
+            } else {
+                release_medium_pages(p, sz)
+            }
+        }
+        slot := G_MEDIUM_BINS + medium_bin_of(sz)
+        rt_store(p, 8, gword(slot))
+        set_gword(slot, p)
+        if mt { spin_unlock(G_HEAP_LOCK) }
+        <<
+    }
+    if mt { spin_unlock(G_HEAP_LOCK) }
+    unmap_pages(p - 16, sz)
+}
+
+fn heap_link_tail_locked(cur int, end int) {
+    if cur != 0 && end - cur >= 4096 {
+        rt_store(cur, 8, gword(G_SLAB_TAIL))
+        rt_store(cur + 8, 8, end)
+        set_gword(G_SLAB_TAIL, cur)
+    }
+}
+
+fn heap_carve_ex(n int, locked_mt bool) int {
+    cur := gword(G_HEAP_CUR)
+    end := gword(G_HEAP_END)
+    if cur != 0 && cur + n <= end {
+        set_gword(G_HEAP_CUR, cur + n)
+        << cur
+    }
+    if cur == 0 && xu_target_os() == OS_XUOS && (xu_target_arch() == ARCH_X64 || xu_target_arch() == ARCH_ARM64) {
+        $pre_end := 0
+        pre_va := xuos_consume_prewarm_heap(n, $&pre_end)
+        if pre_va > 4096 && pre_end >= pre_va + n {
+            set_gword(G_HEAP_END, pre_end)
+            set_gword(G_HEAP_CUR, pre_va + n)
+            << pre_va
+        }
+    }
+    if cur != 0 {
+        heap_link_tail_locked(cur, end)
+        set_gword(G_HEAP_CUR, end)
+    }
+    $chunk := HEAP_CHUNK
+    if is_esp_bare() {
+        chunk = (n + 15) / 16 * 16
+    } else if xu_target_os() == OS_WASI {
+        chunk = 524288
+    } else if xu_target_os() == OS_XUOS && (xu_target_arch() == 2 || xu_target_arch() == ARCH_RISCV32) {
+        chunk = 16384
+    } else if xu_target_os() == OS_NONE {
+        chunk = 262144
+    } else if cur == 0 && host_win() && n <= 262144 {
+        chunk = 262144
+    }
+    if n > chunk {
+        if xu_target_os() == OS_WASI {
+            chunk = (n + 65535) / 65536 * 65536
+        } else {
+            chunk = (n + 16383) / 16384 * 16384
+        }
+    }
+    if locked_mt {
+        spin_unlock(G_HEAP_LOCK)
+        mapped := map_pages(chunk)
+        spin_lock(G_HEAP_LOCK)
+        rem_cur := mapped + n
+        rem_end := mapped + chunk
+        c2 := gword(G_HEAP_CUR)
+        e2 := gword(G_HEAP_END)
+        if rem_end - rem_cur >= e2 - c2 {
+            heap_link_tail_locked(c2, e2)
+            set_gword(G_HEAP_CUR, rem_cur)
+            set_gword(G_HEAP_END, rem_end)
+        } else {
+            heap_link_tail_locked(rem_cur, rem_end)
+        }
+        << mapped
+    }
+    mapped := map_pages(chunk)
+    set_gword(G_HEAP_END, mapped + chunk)
+    set_gword(G_HEAP_CUR, mapped + n)
+    << mapped
+}

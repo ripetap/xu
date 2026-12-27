@@ -93,7 +93,8 @@ const G_X509_CACHE = 116
 const G_X509_CACHE_LEN = 117
 const G_SLAB_TAIL = 118
 const G_ENVP_OWNED = 119
-// Words 120..127 reserved/free.
+// Words 120..127: 8 size-binned medium free-list heads (non-WASI hosts).
+const G_MEDIUM_BINS = 120
 // WASI-only: 256 bytes of out-parameter scratch (words 128..159); tasks never switch inside a call.
 const G_WASI_SCRATCH = 128
 // Words 160..161 reserved/free.
@@ -513,7 +514,7 @@ fn mcache_refill(mc int, c int, zero bool, n int) int {
     if need > 4096 {
         // Carve large small-classes (4KB..16KB) directly without clobbering
         // the per-M small-object bump slab.
-        slab := heap_carve(need)
+        slab := heap_carve_ex(need, true)
         spin_unlock(G_HEAP_LOCK)
         p := slab + 16
         rt_store(p - 16, 8, c)
@@ -528,7 +529,7 @@ fn mcache_refill(mc int, c int, zero bool, n int) int {
         rt_store(tslot, 8, rt_load(slab, 8))
         slab_end = rt_load(slab + 8, 8)
     } else {
-        slab = heap_carve(MCACHE_SLAB)
+        slab = heap_carve_ex(MCACHE_SLAB, true)
         slab_end = slab + MCACHE_SLAB
     }
     spin_unlock(G_HEAP_LOCK)
@@ -635,7 +636,7 @@ pub fn alloc_zeroed_tagged(size int) int {
         bare_heap_note(true, 16 + class_size(c))
         << head
     }
-    fresh := alloc_fresh_small(g, c)
+    fresh := alloc_fresh_small_ex(g, c, mt)
     if mt { spin_unlock(G_HEAP_LOCK) }
     bare_heap_note(true, 16 + class_size(c))
     << fresh
@@ -674,13 +675,17 @@ fn alloc_small_raw(c int) int {
         bare_heap_note(true, 16 + class_size(c))
         << p
     }
-    p = alloc_fresh_small(g, c)
+    p = alloc_fresh_small_ex(g, c, true)
     spin_unlock(G_HEAP_LOCK)
     bare_heap_note(true, 16 + class_size(c))
     << p
 }
 
 fn alloc_fresh_small(g int, c int) int {
+    << alloc_fresh_small_ex(g, c, false)
+}
+
+fn alloc_fresh_small_ex(g int, c int, locked_mt bool) int {
     need := 16 + class_size(c)
     cur := rt_load(g + G_HEAP_CUR * 8, 8)
     $p := 0
@@ -688,7 +693,7 @@ fn alloc_fresh_small(g int, c int) int {
         rt_store(g + G_HEAP_CUR * 8, 8, cur + need)
         p = cur + 16
     } else {
-        p = heap_carve(need) + 16
+        p = heap_carve_ex(need, locked_mt) + 16
     }
     rt_store(p - 16, 8, c)
     rt_store(p - 8, 8, TAG_LIVE)
@@ -728,7 +733,7 @@ fn alloc_unzeroed(size int) int {
         bare_heap_note(true, 16 + class_size(c))
         << head
     }
-    fresh := alloc_fresh_small(g, c)
+    fresh := alloc_fresh_small_ex(g, c, mt)
     if mt { spin_unlock(G_HEAP_LOCK) }
     bare_heap_note(true, 16 + class_size(c))
     << fresh
@@ -744,41 +749,7 @@ fn alloc_small_unzeroed(n int) int {
 }
 
 fn heap_carve(n int) int {
-    $cur := gword(G_HEAP_CUR)
-    if cur == 0 || cur + n > gword(G_HEAP_END) {
-        if cur == 0 && xu_target_os() == OS_XUOS && (xu_target_arch() == ARCH_X64 || xu_target_arch() == ARCH_ARM64) {
-            $pre_end := 0
-            pre_va := xuos_consume_prewarm_heap(n, $&pre_end)
-            if pre_va > 4096 && pre_end >= pre_va + n {
-                set_gword(G_HEAP_END, pre_end)
-                set_gword(G_HEAP_CUR, pre_va + n)
-                << pre_va
-            }
-        }
-        $chunk := HEAP_CHUNK
-        if is_esp_bare() {
-            chunk = (n + 15) / 16 * 16
-        } else if xu_target_os() == OS_WASI {
-            chunk = 524288
-        } else if xu_target_os() == OS_XUOS && (xu_target_arch() == 2 || xu_target_arch() == ARCH_RISCV32) {
-            chunk = 16384
-        } else if xu_target_os() == OS_NONE {
-            chunk = 262144
-        } else if cur == 0 && host_win() && n <= 262144 {
-            chunk = 262144
-        }
-        if n > chunk {
-            if xu_target_os() == OS_WASI {
-                chunk = (n + 65535) / 65536 * 65536
-            } else {
-                chunk = (n + 16383) / 16384 * 16384
-            }
-        }
-        cur = map_pages(chunk)
-        set_gword(G_HEAP_END, cur + chunk)
-    }
-    set_gword(G_HEAP_CUR, cur + n)
-    << cur
+    << heap_carve_ex(n, false)
 }
 
 fn alloc_big(n int, clear bool) int {
@@ -793,47 +764,10 @@ fn alloc_big(n int, clear bool) int {
         total = (n + 16 + 15) / 16 * 16
     }
     if total <= MEDIUM_MAX {
-        max_reuse := total + (total >> 1)
-        mt := rt_mt_active()
-        if mt { spin_lock(G_HEAP_LOCK) }
-        $prev := 0
-        $cur := gword(G_MEDIUM_FREE)
-        $best := 0
-        $best_prev := 0
-        $best_sz := 0
-        while cur != 0 {
-            nxt := rt_load(cur, 8)
-            bsz := 0 - rt_load(cur - 16, 8)
-            if bsz == total {
-                best = cur
-                best_prev = prev
-                best_sz = bsz
-                <-
-            }
-            if bsz > total && bsz <= max_reuse && (best == 0 || bsz < best_sz) {
-                best = cur
-                best_prev = prev
-                best_sz = bsz
-            }
-            prev = cur
-            cur = nxt
+        reused := medium_try_alloc(total, n, clear)
+        if reused != 0 {
+            << reused
         }
-        if best != 0 {
-            bnxt := rt_load(best, 8)
-            if best_prev == 0 {
-                set_gword(G_MEDIUM_FREE, bnxt)
-            } else {
-                rt_store(best_prev, 8, bnxt)
-            }
-            set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) - 1)
-            set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) - best_sz)
-            rt_store(best - 8, 8, TAG_LIVE)
-            if mt { spin_unlock(G_HEAP_LOCK) }
-            if clear { mem_zero(best, n) }
-            bare_heap_note(true, best_sz)
-            << best
-        }
-        if mt { spin_unlock(G_HEAP_LOCK) }
     }
     m := map_pages(total)
     rt_store(m, 8, 0 - total)
@@ -982,28 +916,7 @@ fn free_checked(p int, strict bool) {
             wasi_free_big_locked(p, c, mt)
             <<
         }
-        sz := 0 - c
-        $med_lim := MEDIUM_LIMIT
-        $med_bytes_max := MEDIUM_BYTES_MAX_ST
-        $rel_thresh := MEDIUM_RELEASE_THRESH_ST
-        if mt {
-            med_lim = MEDIUM_LIMIT_MT
-            med_bytes_max = MEDIUM_BYTES_MAX_MT
-            rel_thresh = MEDIUM_RELEASE_THRESH_MT
-        }
-        if sz <= MEDIUM_MAX && gword(G_MEDIUM_COUNT) < med_lim && gword(G_MEDIUM_BYTES) + sz <= med_bytes_max {
-            if !df && sz >= 131072 && gword(G_MEDIUM_BYTES) + sz > rel_thresh {
-                release_medium_pages(p, sz)
-            }
-            rt_store(p, 8, gword(G_MEDIUM_FREE))
-            set_gword(G_MEDIUM_FREE, p)
-            set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) + 1)
-            set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) + sz)
-            if mt { spin_unlock(G_HEAP_LOCK) }
-            <<
-        }
-        if mt { spin_unlock(G_HEAP_LOCK) }
-        unmap_pages(p - 16, sz)
+        medium_free_or_unmap(p, 0 - c, df, mt)
         <<
     }
     slot := g + (G_FREE + c) * 8
