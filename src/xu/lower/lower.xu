@@ -953,7 +953,7 @@ fn (w $&Lw) lower_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
 // Address of the storage behind a wide or ref-typed operand.
 fn (w $&Lw) base_addr(p &ast.Program, tp &types.TypedProgram, n int) int {
     if w.expr_is_ref(p, tp, n) {
-        << w.lower_expr(p, tp, n)
+        << w.place_operand(p, tp, n)
     }
     << w.lower_addr(p, tp, n)
 }

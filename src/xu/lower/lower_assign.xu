@@ -43,12 +43,16 @@ fn (w $&Lw) prepare_compound_place(p &ast.Program, tp &types.TypedProgram, n int
     k := p.nodes[n].kind
     base := p.nodes[n].a
     if k == ast.NK_FIELD {
-        w.prepare_compound_place(p, tp, base)
+        if base >= 0 && p.nodes[base].kind != ast.NK_IDENT && w.expr_is_ref(p, tp, base) {
+            w.save_place_operand(base, w.lower_expr(p, tp, base))
+        } else {
+            w.prepare_compound_place(p, tp, base)
+        }
     } else if k == ast.NK_UN_OP && p.nodes[n].ival == ast.UN_DEREF {
         w.save_place_operand(base, w.lower_expr(p, tp, base))
     } else if k == ast.NK_INDEX {
         bty := tp.deref(tp.deref(w.place_type(p, tp, base)))
-        if types.is_raw_ptr_type(bty) {
+        if types.is_raw_ptr_type(bty) || (base >= 0 && p.nodes[base].kind != ast.NK_IDENT && w.expr_is_ref(p, tp, base)) {
             w.save_place_operand(base, w.lower_expr(p, tp, base))
         } else {
             w.prepare_compound_place(p, tp, base)

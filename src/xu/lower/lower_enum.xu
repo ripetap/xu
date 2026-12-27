@@ -56,8 +56,20 @@ fn (w $&Lw) enum_ctor(p &ast.Program, tp &types.TypedProgram, n int, args int) i
         << w.konst(vidx)
     }
     out := w.scratch(tp, ty)
-    w.zero_mem(out, tp.size_of(ty))
+    $n_args := 0
+    $ca := args
+    while ca >= 0 {
+        n_args += 1
+        ca = p.nodes[ca].next
+    }
+    all_fields_given := ei >= 0 && ei < tp.enums.len && vidx >= 0 && vidx < tp.enums[ei].variants.len &&
+                        n_args >= tp.enums[ei].variants[vidx].fields.len
+    if !all_fields_given || (w.okp >= 0 && w.needs_drop(tp, ty)) {
+        w.zero_mem(out, tp.size_of(ty))
+    }
     w.store_ptr(out, 0, w.konst(vidx), 8)
+    track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
+    $field_flags := []int{}
     $arg := args
     $fi := 0
     while arg >= 0 {
@@ -66,9 +78,18 @@ fn (w $&Lw) enum_ctor(p &ast.Program, tp &types.TypedProgram, n int, args int) i
             off := tp.enums[ei].variants[vidx].offsets[fi]
             v := w.own_val(p, tp, arg, w.lower_expr(p, tp, arg), fty)
             w.store_value(tp, out, off, v, fty)
+            if track_fields && w.needs_drop(tp, fty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+                $faddr := out
+                if off != 0 { faddr = w.bin(mir.BIN_ADD, out, w.konst(off)) }
+                w.defer_temp(tp, faddr, fty)
+                field_flags.push(w.temp_flags[w.temp_flags.len - 1])
+            }
         }
         fi += 1
         arg = p.nodes[arg].next
+    }
+    for di in 0:field_flags.len {
+        w.store_local(field_flags[di], 0, w.konst(0))
     }
     << out
 }

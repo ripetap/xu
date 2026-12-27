@@ -1173,6 +1173,7 @@ fn (b &BorrowCtx) borrow_frozen_held_path(e &typeenv.TypeEnv, src int, rel_path 
     if src < 0 { << false }
     // Shared references remain usable while shared descendants are live.
     if !types.is_mut_ref_type(e.ltype[src]) { << false }
+    if b.borrow_frozen_scoped(src, rel_path, exclusive_only) { << true }
     for r in 0:b.breb.len {
         if b.borrow_live(e, r, stmt_id) && (!exclusive_only || b.bexcl[r] != 0) && b.reborrow_reaches(e, r, src) {
             if b.borrow_src_overlaps_desc(src, rel_path, b.bowner[r], b.bpath_of(r)) {

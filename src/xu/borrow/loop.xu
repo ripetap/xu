@@ -281,6 +281,13 @@ fn (b $&BorrowCtx) borrow_strip_and_check_loop_edge(e $&typeenv.TypeEnv, p &ast.
             }
         }
     }
+    for k in 0:b.bscope_owner.len {
+        so := b.bscope_owner[k]
+        if so >= 0 && so < inner.len && inner[so] != 0 {
+            e.fail_node(p, diag_node, "scoped xu task borrows a value that does not outlive the xu.scope block")
+            <<
+        }
+    }
     b.borrow_compact_bf()
 }
 

@@ -144,6 +144,7 @@ fn (w $&Lw) fn_addr(label string) int {
 
 fn tiny_type_disallowed(tp &types.TypedProgram, ty int) bool {
     if ty <= 0 { << false }
+    if tp.size_of(ty) > 1024 { << true }
     if types.is_struct_type(ty) {
         si := types.struct_index(ty)
         if si >= 0 && si < tp.structs.len && tp.structs[si].shared_elem > 0 {
@@ -151,6 +152,7 @@ fn tiny_type_disallowed(tp &types.TypedProgram, ty int) bool {
         }
     }
     << type_has_drop_hook_mir(tp, ty) ||
+       resource_drop_type(tp, ty) ||
        types.is_map_type(ty) ||
        types.is_interface_type(ty) ||
        types.is_fn_type(ty) ||
@@ -175,15 +177,34 @@ fn collect_callees_in_node(p &ast.Program, tp &types.TypedProgram, root int, cal
         if k == ast.NK_IF && (p.nodes[curr].sval == "xu_scope" || p.nodes[curr].sval == "unsafe") {
             << false
         }
+        if k == ast.NK_FOR && p.nodes[curr].sval2 == "const" {
+            << false
+        }
+        if k == ast.NK_FOR_EACH && p.nodes[curr].ival == 1 && (p.nodes[curr].sval2 == "@fields" || p.nodes[curr].sval2 == "@variants") {
+            << false
+        }
         if k == ast.NK_INLINE_ASM || k == ast.NK_SELECT || k == ast.NT_FN_LIT ||
            k == ast.NK_OR_CATCH || k == ast.NK_CLONE || k == ast.NK_SLICE ||
            k == ast.NK_MAP_INIT || k == ast.NK_FFI || k == ast.NK_THROW ||
-           k == ast.NK_TYPE_AS || k == ast.NK_COALESCE {
+           k == ast.NK_TYPE_AS || k == ast.NK_COALESCE || k == ast.NK_ARM_STR {
             << false
         }
         nty := tp.type_of(curr)
         if tiny_type_disallowed(tp, nty) {
             << false
+        }
+        if k == ast.NK_BIN_OP {
+            bop := p.nodes[curr].ival
+            if (bop == ast.OP_DIV || bop == ast.OP_MOD) && tp.deref(nty) == 13 {
+                << false
+            }
+            if bop == ast.OP_EQ || bop == ast.OP_NE {
+                la := p.nodes[curr].a
+                if la >= 0 && tp.deref(tp.type_of(la)) == 3 {
+                    *extra_frame += 64
+                    if *extra_frame > 6144 { << false }
+                }
+            }
         }
         if k == ast.NK_CHAN_INIT {
             if nty <= 0 || !types.is_chan_type(nty) {
@@ -223,6 +244,18 @@ fn collect_callees_in_node(p &ast.Program, tp &types.TypedProgram, root int, cal
                 work.push(nn)
             }
             ->
+        }
+        if tp.call_of(curr) == -30 && nty > 0 && is_wide(tp, nty) {
+            $sz := tp.size_of(nty)
+            if sz < 8 { sz = 8 }
+            *extra_frame += ((sz + 7) / 8) * 8 * 2
+            if *extra_frame > 6144 { << false }
+        }
+        if tp.const_of(curr) >= 0 && nty > 0 && is_wide(tp, nty) {
+            $sz := tp.size_of(nty)
+            if sz < 8 { sz = 8 }
+            *extra_frame += ((sz + 7) / 8) * 8 * 2
+            if *extra_frame > 6144 { << false }
         }
         if k == ast.NK_ARRAY_LIT || k == ast.NK_EMPTY_ARRAY {
             if nty > 0 && types.is_array_type(nty) {

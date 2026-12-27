@@ -165,6 +165,50 @@ fn (w $&Lw) defer_temp_val(tp &types.TypedProgram, v int, ty int) {
     w.defer_temp(tp, a, ty)
 }
 
+// Conservative check whether any AST node in the sibling chain starting at
+// `head` (or its nested sub-expressions, excluding closure bodies) can unwind
+// out of the enclosing function.
+fn expr_chain_may_unwind(p &ast.Program, tp &types.TypedProgram, head int) bool {
+    if head < 0 {
+        << false
+    }
+    $stack := []int{}
+    stack.push(head)
+    while stack.len > 0 {
+        $u := stack[stack.len - 1]
+        stack = stack[0:stack.len - 1]
+        while u >= 0 {
+            k := p.nodes[u].kind
+            if k != ast.NT_FN_LIT {
+                if k == ast.NK_THROW {
+                    << true
+                }
+                if k == ast.NK_OR_CATCH {
+                    // The outer expression's own throw is caught here; only
+                    // nested expressions inside its operands and the catch body
+                    // can still unwind outward.
+                    a := p.nodes[u].a
+                    if a >= 0 {
+                        if p.nodes[a].a >= 0 { stack.push(p.nodes[a].a) }
+                        if p.nodes[a].b >= 0 { stack.push(p.nodes[a].b) }
+                        if p.nodes[a].c >= 0 { stack.push(p.nodes[a].c) }
+                    }
+                    if p.nodes[u].c >= 0 { stack.push(p.nodes[u].c) }
+                } else {
+                    if tp.call_of(u) == -83 {
+                        << true
+                    }
+                    if p.nodes[u].a >= 0 { stack.push(p.nodes[u].a) }
+                    if p.nodes[u].b >= 0 { stack.push(p.nodes[u].b) }
+                    if p.nodes[u].c >= 0 { stack.push(p.nodes[u].c) }
+                }
+            }
+            u = p.nodes[u].next
+        }
+    }
+    << false
+}
+
 fn (w $&Lw) temp_truncate(mark int) {
     if w.temp_ptrs.len > mark {
         w.temp_drop_labels = w.temp_drop_labels[0:w.temp_ostart[mark]]
@@ -1064,6 +1108,8 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
     si := types.struct_index(ty)
     out := w.scratch(tp, ty)
     w.zero_mem(out, tp.size_of(ty))
+    track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
+    $field_flags := []int{}
     $fld := p.nodes[n].a
     while fld >= 0 {
         fname := p.nodes[fld].sval
@@ -1082,10 +1128,20 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
             if tp.structs[si].fields[fi].bit_width > 0 {
                 w.lower_bitfield_write(out, &tp.structs[si].fields[fi], v)
             } else {
-                w.store_value_aligned(tp, out, tp.structs[si].fields[fi].offset, v, fty, tp.align_of(ty))
+                off := tp.structs[si].fields[fi].offset
+                w.store_value_aligned(tp, out, off, v, fty, tp.align_of(ty))
+                if track_fields && w.needs_drop(tp, fty) && expr_chain_may_unwind(p, tp, p.nodes[fld].next) {
+                    $faddr := out
+                    if off != 0 { faddr = w.bin(mir.BIN_ADD, out, w.konst(off)) }
+                    w.defer_temp(tp, faddr, fty)
+                    field_flags.push(w.temp_flags[w.temp_flags.len - 1])
+                }
             }
         }
         fld = p.nodes[fld].next
+    }
+    for di in 0:field_flags.len {
+        w.store_local(field_flags[di], 0, w.konst(0))
     }
     << out
 }
@@ -1101,11 +1157,19 @@ fn (w $&Lw) lower_array_lit(p &ast.Program, tp &types.TypedProgram, n int) int {
         << out
     }
     ety := tp.elem_of(ty)
+    $arr_flag := -1
+    if w.okp >= 0 && w.needs_drop(tp, ty) && p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[p.nodes[n].a].next) {
+        w.defer_temp(tp, out, ty)
+        arr_flag = w.temp_flags[w.temp_flags.len - 1]
+    }
     $e := p.nodes[n].a
     while e >= 0 {
         v := w.own_val(p, tp, e, w.lower_expr(p, tp, e), ety)
         w.push_value(tp, out, v, ety)
         e = p.nodes[e].next
+    }
+    if arr_flag >= 0 {
+        w.store_local(arr_flag, 0, w.konst(0))
     }
     << out
 }
@@ -1165,7 +1229,20 @@ fn (w $&Lw) lower_fixed_array_elems_into(p &ast.Program, tp &types.TypedProgram,
 // [N]T{...}: elements stored inline; missing trailing elements are zero.
 fn (w $&Lw) lower_fixed_array_lit(p &ast.Program, tp &types.TypedProgram, n int, ty int) int {
     out := w.scratch(tp, ty)
-    w.zero_mem(out, tp.size_of(ty))
+    fl := fixed_len_of(tp, ty)
+    $full_init := false
+    if p.nodes[n].kind == ast.NK_ARRAY_LIT && fl > 0 && (w.okp < 0 || !w.needs_drop(tp, tp.elem_of(ty))) {
+        $ec := 0
+        $ae := p.nodes[n].a
+        while ae >= 0 {
+            ec += 1
+            ae = p.nodes[ae].next
+        }
+        if ec >= fl { full_init = true }
+    }
+    if !full_init {
+        w.zero_mem(out, tp.size_of(ty))
+    }
     if p.nodes[n].kind == ast.NK_ARRAY_LIT {
         w.lower_fixed_array_elems_into(p, tp, n, ty, out)
     }
@@ -1258,17 +1335,30 @@ fn (w $&Lw) finish_call(tp &types.TypedProgram, callee int, args []int) int {
     << w.call(label, &args)
 }
 
+fn (w $&Lw) disarm_temp_flags(flags &[]int) {
+    for i in 0:flags.len {
+        w.store_local(flags[i], 0, w.konst(0))
+    }
+}
+
 // Arguments starting at node arg for user function fi; the trailing
 // arguments of a variadic function are packed into its []T parameter.
-fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, fi int, skip int, args $&[]int) {
+fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, fi int, skip int, args $&[]int, owned_flags $&[]int) {
     $fixed := tp.fns[fi].params.len
     if tp.fns[fi].variadic {
         fixed -= 1
     }
+    track := w.okp >= 0
     $arg := first
     $pi := skip
     while arg >= 0 && pi < fixed {
-        args.push(w.lower_arg(p, tp, arg, tp.fns[fi].params[pi]))
+        pty := tp.fns[fi].params[pi]
+        av := w.lower_arg(p, tp, arg, pty)
+        if track && !types.is_ref_type(pty) && !types.is_vec_type(pty) && w.needs_drop(tp, pty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+            w.defer_temp_val(tp, av, pty)
+            owned_flags.push(w.temp_flags[w.temp_flags.len - 1])
+        }
+        args.push(av)
         pi += 1
         arg = p.nodes[arg].next
     }
@@ -1277,7 +1367,12 @@ fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, f
     }
     pack := w.scratch_words(3)
     w.zero_mem(pack, 24)
-    ety := tp.elem_of(tp.fns[fi].params[fixed])
+    pack_ty := tp.fns[fi].params[fixed]
+    if track && w.needs_drop(tp, pack_ty) && arg >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+        w.defer_temp(tp, pack, pack_ty)
+        owned_flags.push(w.temp_flags[w.temp_flags.len - 1])
+    }
+    ety := tp.elem_of(pack_ty)
     while arg >= 0 {
         $v := w.lower_expr(p, tp, arg)
         if w.needs_drop(tp, ety) {
@@ -1296,7 +1391,9 @@ fn (w $&Lw) lower_user_call(p &ast.Program, tp &types.TypedProgram, n int, fi in
         if ffi >= 0 { << w.lower_ffi_call(p, tp, n, fi, ffi) }
     }
     $args := []int{}
-    w.lower_call_args(p, tp, p.nodes[n].a, fi, 0, $&args)
+    $owned_flags := []int{}
+    w.lower_call_args(p, tp, p.nodes[n].a, fi, 0, $&args, $&owned_flags)
+    w.disarm_temp_flags(&owned_flags)
     << w.finish_call(tp, fi, args)
 }
 
@@ -1365,7 +1462,9 @@ fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int
         args.push(w.konst(tp.local_of(n)))
         skip = 2
     }
-    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, $&args)
+    $owned_flags := []int{}
+    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, $&args, $&owned_flags)
+    w.disarm_temp_flags(&owned_flags)
     << w.finish_call(tp, fi, args)
 }
 

@@ -1753,6 +1753,11 @@ fn (c &Checker) fn_body_is_locally_pure(p &ast.Program, fi int) bool {
         if !cg_param_allows_purity(f.params[pi]) { << false }
     }
     if fi >= c.env.fndecl.len { << false }
+    is_inst := fi < c.env.is_inst.len && c.env.is_inst[fi] != 0
+    if is_inst {
+        if fi >= c.inst_snap_ready.len || c.inst_snap_ready[fi] == 0 { << false }
+        if fi >= c.inst_snap_local.len || fi >= c.inst_snap_call.len || fi >= c.inst_snap_lo.len { << false }
+    }
     d := c.env.fndecl[fi]
     if d < 0 || d >= p.nodes.len { << false }
     body := p.nodes[d].c
@@ -1775,7 +1780,7 @@ fn (c &Checker) fn_body_is_locally_pure(p &ast.Program, fi int) bool {
            k == ast.NK_CHAN_INIT || k == ast.NK_MAP_INIT || k == ast.NT_FN_LIT {
             << false
         }
-        if k == ast.NK_IF && p.nodes[u].sval == "unsafe" {
+        if k == ast.NK_IF && (p.nodes[u].sval == "unsafe" || p.nodes[u].sval == "xu_scope") {
             << false
         }
         if k == ast.NK_IDENT || k == ast.NK_FIELD {
@@ -1784,16 +1789,37 @@ fn (c &Checker) fn_body_is_locally_pure(p &ast.Program, fi int) bool {
         if k == ast.NK_ASSIGN {
             t := p.nodes[u].a
             if t < 0 || t >= p.nodes.len || p.nodes[t].kind != ast.NK_IDENT { << false }
-            if t >= c.env.nlocal.len || c.env.nlocal[t] < 0 { << false }
+            $tl := -1
+            if is_inst {
+                ti := t - c.inst_snap_lo[fi]
+                if ti >= 0 && ti < c.inst_snap_local[fi].len { tl = c.inst_snap_local[fi][ti] }
+            } else if t < c.env.nlocal.len {
+                tl = c.env.nlocal[t]
+            }
+            if tl < 0 { << false }
         }
         if k == ast.NK_CALL || k == ast.NK_METHOD_CALL {
-            if u >= c.env.ncall.len || c.env.ncall[u] < 0 { << false }
+            $uc := -1
+            if is_inst {
+                ui := u - c.inst_snap_lo[fi]
+                if ui >= 0 && ui < c.inst_snap_call[fi].len { uc = c.inst_snap_call[fi][ui] }
+            } else if u < c.env.ncall.len {
+                uc = c.env.ncall[u]
+            }
+            if uc < 0 { << false }
         }
         a := p.nodes[u].a
         b := p.nodes[u].b
         cc := p.nodes[u].c
         if k == ast.NK_CALL || k == ast.NK_ARRAY_LIT || k == ast.NK_IF {
             $ch := a
+            while ch >= 0 {
+                stk.push(ch)
+                ch = p.nodes[ch].next
+            }
+        } else if k == ast.NK_OR_CATCH {
+            if a >= 0 { stk.push(a) }
+            $ch := cc
             while ch >= 0 {
                 stk.push(ch)
                 ch = p.nodes[ch].next

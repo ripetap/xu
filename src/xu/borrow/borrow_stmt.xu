@@ -347,10 +347,30 @@ fn (b $&BorrowCtx) borrow_check_stmt(e $&typeenv.TypeEnv, p &ast.Program, n int)
     b.bcontrol = old_control
 }
 
+fn (b &BorrowCtx) borrow_frozen_scoped(src int, rel_path int, exclusive_only bool) bool {
+    if b.borrow_has_scoped_any_path(src, rel_path) {
+        << true
+    }
+    if src >= 0 && src < b.bowner.len && b.bowner[src] >= 0 {
+        if b.borrow_has_scoped_any_path(b.bowner[src], path_concat(b.bpath_of(src), rel_path)) {
+            << true
+        }
+    }
+    for j in 0:b.bf_holder.len {
+        if b.bf_holder[j] == src && b.bf_owner[j] >= 0 {
+            if b.borrow_has_scoped_any_path(b.bf_owner[j], path_concat(b.bf_path_of(j), rel_path)) {
+                << true
+            }
+        }
+    }
+    _ := exclusive_only
+    << false
+}
+
 fn (b $&BorrowCtx) borrow_check_stmt_inner(e $&typeenv.TypeEnv, p &ast.Program, n int) {
     stmt_id := b.bstmt_get_or0(n)
-    b.btmp_start = 0
     if !b.bfallback {
+        b.btmp_start = 0
         b.btmp_reb = []int{}
         b.btmp_node = []int{}
         b.btmp_reserved = []int{}
@@ -379,6 +399,29 @@ fn (b $&BorrowCtx) borrow_check_stmt_inner(e $&typeenv.TypeEnv, p &ast.Program, 
         if b.bfallback && e.type_contains_ref(target_ty) {
             e.fail_node(p, n, "cannot rebind a reference-bearing value in an error fallback without expression-level loan tracking")
             <<
+        }
+        if root < 0 && b.place_writes_through_ref(&*e, p, target) {
+            $cur := target
+            while cur >= 0 {
+                ck := p.nodes[cur].kind
+                if ck == ast.NK_UN_OP && p.nodes[cur].ival == ast.UN_DEREF {
+                    deref_root := b.borrow_root_local(&*e, p, p.nodes[cur].a)
+                    if deref_root >= 0 {
+                        if b.borrow_has_scoped_any_path(deref_root, tgt_path) ||
+                           (deref_root < b.bowner.len && b.bowner[deref_root] >= 0 && b.borrow_has_scoped_any_path(b.bowner[deref_root], path_concat(b.bpath_of(deref_root), tgt_path))) {
+                            e.fail_node(p, n, "cannot mutate '" + e.lname[deref_root] + "' while it is borrowed by a scoped xu task")
+                            <<
+                        }
+                        if (e.ncall[n] == -78 || e.ncall[target] == -78) && b.borrow_has_any_path(&*e, deref_root, tgt_path, stmt_id) {
+                            e.fail_node(p, n, "cannot mutate '" + e.lname[deref_root] + "' while it is borrowed" + b.borrow_conflict_timeline(&*e, p, deref_root, tgt_path, false, stmt_id))
+                            <<
+                        }
+                    }
+                    <-
+                }
+                if ck != ast.NK_FIELD && ck != ast.NK_INDEX { <- }
+                cur = p.nodes[cur].a
+            }
         }
         if e.ncall[n] == -78 || e.ncall[target] == -78 {
             if root >= 0 && b.borrow_has_any_path(&*e, root, tgt_path, stmt_id) {
@@ -950,6 +993,12 @@ fn (b $&BorrowCtx) borrow_check_match(e $&typeenv.TypeEnv, p &ast.Program, n int
         }
     }
     is_expr := n < e.ntype.len && e.ntype[n] > 0
+    old_fb := b.bfallback
+    outer_tmp_len := b.btmp_owner.len
+    outer_tmp_start := b.btmp_start
+    if is_expr {
+        b.bfallback = true
+    }
     incoming := b.borrow_snapshot(&*e)
     $end := stmt_id
     $complete := subj_enum || subj_bool || is_expr
@@ -1002,6 +1051,14 @@ fn (b $&BorrowCtx) borrow_check_match(e $&typeenv.TypeEnv, p &ast.Program, n int
         ar = p.nodes[ar].next
     }
     if have_join { b.borrow_restore(e, &joined) } else { b.borrow_restore(e, &incoming) }
+    if is_expr {
+        b.bfallback = old_fb
+        for ti in outer_tmp_len:b.btmp_owner.len {
+            typeenv.checker_set_i($&b.btmp_owner, ti, -1)
+            typeenv.checker_set_i($&b.btmp_reb, ti, -1)
+        }
+        b.btmp_start = outer_tmp_start
+    }
 }
 
 fn (b $&BorrowCtx) borrow_check_block(e $&typeenv.TypeEnv, p &ast.Program, head int) {
