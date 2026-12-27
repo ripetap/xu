@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.0
+
+- **Compile Speed & Compiler Memory**:
+  - Transferred surviving MIR function ownership instead of cloning in dead-function elimination (`src/xu/opt/opt_dce.xu`), added single-pass Tarjan SCC dependency hashing for function caching (`src/xu/driver/fn_cache_graph.xu`, `src/xu/driver/fn_cache.xu`), and released MIR bodies immediately on cache hit (`mfn_release_body` in `src/xu/driver/driver.xu`).
+  - Pruned redundant mid-eval unwind drop flags via `expr_chain_may_unwind` (`src/xu/lower/lower_stmt.xu`, `src/xu/lower/lower_enum.xu`), deduplicated resource drop glue (`src/xu/lower/lower_resource.xu`, `src/xu/lower/lower_expr.xu`), switched closure tracking to a cursor (`src/xu/checker/closure.xu`), replaced quadratic sorts with `O(N log N)` merge sort in `src/xu/driver/runtime_symtab.xu` and `src/xu/driver/size_report.xu`, reused prefix-shared backtrace symbol tables, and pruned implicit `core_crypto` when unused (`src/xu/driver/source.xu`).
+  - Verified self-compile improvements vs `0.20.28`: warm `$GEN1_SRCS` Peak RSS **`-51.6%`** (`1,158.8 → 560.6 MiB`), cold Peak RSS **`-39.5%`** (`1,026.5 → 620.7 MiB`), and `fn_cache` planning phase **`-72.8%`** (`854 → 232 ms`).
+- **Runtime, Allocator & Standard Library Performance**:
+  - Added lock-free per-M thread-local small-object cache (`mcache`) for `alloc(1..64)` / `free_checked` (`src/runtime/core/core.xu`, `src/runtime/core/heap_release.xu`), improving 4-worker concurrent interface boxing (`4 × 250k`) by **`-91.8%`** (`84.86 → 7.00 ms`, **`12.1×`** faster).
+  - Deferred empty map slot-table allocation until first insert (`src/runtime/core/map.xu`, `-86.1%` Peak RSS on 64k sparse sub-maps: `72.6 → 10.1 MiB`), and reused allocator tail slack (`block_payload_size`) in `desc_reserve` / `str_grow_for_append` (`-46.1%` Peak RSS on 8 MiB+1 append: `17.41 → 9.38 MiB`, `-14.8%` time).
+  - Added 64-bit word-parallel limited single-byte replacement `string_replace_byte_n` (`src/runtime/core/heap_release.xu`, `src/strings/mod.xu`, **`-86.8%`** on 512 KiB dense limited replace: `44.67 → 5.90 ms`, **`7.6×`** faster), exact byte-count pre-reservation in `strings.replace`, `core.str_range_eq` prefix/suffix helpers, and in-place prefix compaction `string_compact_for_write` for `bytes.Buffer` and `io.Buffer` (`src/runtime/core/core_extra.xu`, `src/bytes/mod.xu`, `src/io/mod.xu`, `-31.2%` Peak RSS / `-18.3%` time).
+  - Enabled zero-copy POSIX `pread` & `IOV_MAX` `writev` (`src/runtime/core/host_fs.xu`), WASI runtime split (`src/runtime/core/core_wasi.xu`), codec extraction (`src/runtime/core/host_codecs_extra.xu`), and RV64/LoongArch64 scalar and inline optimization pipelines (`src/xu/driver/driver.xu`, shrinking `linux-riscv64/xu` by `-194 KiB`).
+- **Correctness, Memory Safety & Cross-Target ABI Fixes**:
+  - Enforced left-to-right single evaluation for compound assignments and ref-returning bases (`src/xu/lower/lower_expr.xu`, `lower_assign.xu`), verified user-package and stdlib AST caches against actual source bytes (`src/xu/driver/ast_cache.xu` v11, `fn_cache.xu` v10), and retained hosted builtin runtime dependencies under implicit error propagation (`src/xu/checker/throw.xu`).
+  - Fixed unsigned vs signed MIR semantics in GVN, Jump Threading, and SCEV/VRA (`src/xu/opt/opt_gvn_mem.xu`, `opt_jump_thread_run.xu`, `opt_scev_vra.xu`), escape `-1` mask decoding & `MI_SELECT` escape propagation (`src/xu/opt/opt_gvn.xu`, `opt_addr.xu`), nonreturning-call dominance in `XU_VERIFY_MIR=1` (`src/xu/opt/analysis.xu`), slice-narrowing reassignment/wrap proofs (`src/xu/opt/opt_local*.xu`), and impure `NK_OR_CATCH` purity snapshots (`src/xu/checker/diag.xu`).
+  - Fixed `map.get_or` default side-effect evaluation and rehash safety, added `check_map_receiver_live` to reject receiver UAM across index/method/assign args, reloaded local map handles after key/arg evaluation to eliminate UAF, and dropped throwing-key map-assignment RHS temporaries (`src/xu/checker/{expr,method,scope_move,stmt}.xu`, `src/xu/lower/lower_map.xu`, cutting 512×256 KiB throwing-assign RSS from `137.36 → 1.63 MiB`).
+  - Tightened `xu.scope` borrow-escape and `match` ref-rebind checks (`src/xu/borrow/`), ensured mid-eval throw drops across calls/structs/enums/arrays, added MT unbuffered `select` send rendezvous (`src/runtime/core/chan.xu`), guarded 0-header slab pointers (`is_tagged_live`, `host_xacp.xu`), fixed Windows atomic `OVERLAPPED` `pread`/`pwrite` & `G_ENVP` locking, cleared all compiler `possible division by zero` warnings, and fixed Win64 `XMM6–XMM15` unwind saves, ARM64 >1 MB literal pools, RV64 `RV_T2`/`JAL`, Thumb ELF section split & `BL`/`MOVW`/`MOVT` relocations, LoongArch/AArch64 ELF relocs, and DWARF `DW_FORM_udata`.
+- **GPU, Mobile & Native UI Platform Backends**:
+  - Added 8-bit depth-stencil attachments and dynamic stencil reference across Vulkan, Metal, and D3D12 backends (`src/gpu/`, `src/internal/platform/{linux_gpu*,macos_metal*,windows_gpu*}.xu`), Android native surface & AAudio low-latency PCM (`linux_audio.xu`, `linux_window.xu`), macOS/iOS Core Audio RemoteIO & mobile host bridge (`macos_audio.xu`, `macos_window.xu`, `mobile_host.xu`), and Windows WebView2 host refinements (`src/ui/host/`, `src/ui/webview/invoke.xu`).
+  - Split `linux_gpu.xu` (`linux_gpu_tex.xu`) and `linux_gpu_passes.xu` (`linux_gpu_compute.xu`) to stay strictly `<= 2,000` lines (`compiler-layers: src/xu=3/3, src/=6/6`).
+
+---
+
 ## Xu 0.20.28
 
 - **Compile Speed & Compiler Memory (Rounds 1–3)**:

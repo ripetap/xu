@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.0
+
+- **编译速度与编译器内存**：
+  - 死函数消除改为转移存活 MIR 函数所有权避免深复制（`src/xu/opt/opt_dce.xu`），引入基于 Tarjan 强连通分量（SCC）的单次建图函数缓存依赖摘要（`src/xu/driver/fn_cache_graph.xu`、`src/xu/driver/fn_cache.xu`），并在缓存命中后立即释放 MIR 函数体（`mfn_release_body`，`src/xu/driver/driver.xu`）。
+  - 新增 `expr_chain_may_unwind` 剪除无风险中途展开析构标志（`src/xu/lower/lower_stmt.xu`、`src/xu/lower/lower_enum.xu`），去重资源析构桩（`src/xu/lower/lower_resource.xu`、`src/xu/lower/lower_expr.xu`），闭包捕获改用游标（`src/xu/checker/closure.xu`），符号表与体积报告改为 `O(N log N)` 归并排序（`src/xu/driver/runtime_symtab.xu`、`src/xu/driver/size_report.xu`），复用前缀共享回溯符号表并按需剥离隐式 `core_crypto`（`src/xu/driver/source.xu`）。
+  - 自编译实测（对比 `0.20.28`）：热自编译峰值 RSS **`-51.6%`**（`1,158.8 → 560.6 MiB`），冷自编译峰值 RSS **`-39.5%`**（`1,026.5 → 620.7 MiB`），函数缓存规划阶段 **`-72.8%`**（`854 → 232 ms`）。
+- **运行时、分配器与标准库性能**：
+  - 为 `alloc(1..64)` / `free_checked` 新增每 M 线程本地无锁小对象缓存 `mcache`（`src/runtime/core/core.xu`、`src/runtime/core/heap_release.xu`），4 线程并发动态接口装箱（`4 × 250k`）耗时 **`-91.8%`**（`84.86 → 7.00 ms`，**`12.1×`** 提速）。
+  - 空 Map 延迟至首次插入再分配槽位（`src/runtime/core/map.xu`，6.4 万稀疏子表峰值 RSS `-86.1%`：`72.6 → 10.1 MiB`）；`desc_reserve` 与 `str_grow_for_append` 复用块尾剩余容量 `block_payload_size`（8 MiB+1 追加峰值 RSS `-46.1%`：`17.41 → 9.38 MiB`，耗时 `-14.8%`）。
+  - 新增 64-bit 机器字并行限次单字节替换 `string_replace_byte_n`（`src/runtime/core/heap_release.xu`、`src/strings/mod.xu`，512 KiB 密集限次替换 **`-86.8%`**：`44.67 → 5.90 ms`，**`7.6×`** 提速），`strings.replace` 单字节预计数精确预留，前后缀复用 `core.str_range_eq`，`bytes.Buffer` / `io.Buffer` 新增原地前缀压缩 `string_compact_for_write`（`src/runtime/core/core_extra.xu`、`src/bytes/mod.xu`、`src/io/mod.xu`，RSS `-31.2%` / 耗时 `-18.3%`）。
+  - 落地 POSIX 零拷贝 `pread` 与 `IOV_MAX` `writev`（`src/runtime/core/host_fs.xu`）、WASI 运行时拆分（`src/runtime/core/core_wasi.xu`）、编解码拆分（`src/runtime/core/host_codecs_extra.xu`），并为 RV64 / LoongArch64 开启完整标量与内联优化流水线（`src/xu/driver/driver.xu`，`linux-riscv64/xu` 缩小 `194 KiB`）。
+- **正确性、内存安全与跨平台 ABI 修复**：
+  - 修复复合赋值及引用返回基址的从左到右单次求值顺序（`src/xu/lower/lower_expr.xu`、`lower_assign.xu`），补齐用户包与标准库 AST 缓存源字节摘要校验（`src/xu/driver/ast_cache.xu` v11、`fn_cache.xu` v10）以及隐式错误传播下的宿主运行库符号登记（`src/xu/checker/throw.xu`）。
+  - 修复 GVN / Jump Threading / SCEV 的无符号与有符号回绕语义（`src/xu/opt/opt_gvn_mem.xu`、`opt_jump_thread_run.xu`、`opt_scev_vra.xu`）、逃逸 `-1` 掩码解码与 `MI_SELECT` 逃逸传播（`src/xu/opt/opt_gvn.xu`、`opt_addr.xu`）、`XU_VERIFY_MIR=1` 不返回边支配关系（`src/xu/opt/analysis.xu`）、切片窄化重赋值/回绕证明（`src/xu/opt/opt_local*.xu`）与 `NK_OR_CATCH` 纯度快照（`src/xu/checker/diag.xu`）。
+  - 修复 `map.get_or` 默认参数副作用求值与扩容安全，新增 `check_map_receiver_live` 拦截参数先消费 map 接收者的 UAM，在键/参数求值后重新解析局部 map 句柄消除 UAF，并修复键抛错时右值临时对象泄漏（`src/xu/checker/{expr,method,scope_move,stmt}.xu`、`src/xu/lower/lower_map.xu`，512 次 256 KiB 异常赋值 RSS `137.36 → 1.63 MiB`）。
+  - 收紧 `xu.scope` 借用逃逸与 `match` 引用重绑定检查（`src/xu/borrow/`），补齐调用/结构体/枚举/数组求值中途抛错析构，补齐 MT 无缓冲 `select` 发送同步会合等待（`src/runtime/core/chan.xu`），隔离无头 slab 指针（`is_tagged_live`、`host_xacp.xu`），修复 Windows 原子 `OVERLAPPED` `pread`/`pwrite` 与 `G_ENVP` 加锁，清零编译器自身全部 `possible division by zero` 告警，并修复 Win64 `XMM6–XMM15` 保存与展开表、ARM64 >1 MB 常量池、RV64 `RV_T2`/`JAL`、Thumb ELF 分段与 `BL`/`MOVW`/`MOVT` 重定位、LoongArch/AArch64 ELF 重定位及 DWARF `DW_FORM_udata`。
+- **GPU、移动端与原生 UI 平台后端**：
+  - 在 Vulkan / Metal / D3D12 后端新增 8-bit 深度模板附件与动态模板参考值（`src/gpu/`、`src/internal/platform/{linux_gpu*,macos_metal*,windows_gpu*}.xu`），补充 Android 原生窗口与 AAudio 低延迟 PCM（`linux_audio.xu`、`linux_window.xu`）、macOS/iOS Core Audio RemoteIO 与移动宿主桥接（`macos_audio.xu`、`macos_window.xu`、`mobile_host.xu`）及 Windows WebView2 宿主完善（`src/ui/host/`、`src/ui/webview/invoke.xu`）。
+  - 拆分 `linux_gpu.xu`（`linux_gpu_tex.xu`）与 `linux_gpu_passes.xu`（`linux_gpu_compute.xu`），全仓严格保持 `<= 2,000` 行门禁（`compiler-layers: src/xu=3/3, src/=6/6`）。
+
+---
+
 ## Xu 0.20.28
 
 - **编译速度与编译器内存（第一至三轮）**：
