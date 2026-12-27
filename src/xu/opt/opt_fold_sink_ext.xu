@@ -159,6 +159,10 @@ fn rotr_is_u32_clean(f &mir.MFn, def_cnt &[]int, def_ii &[]int, local_bad &[]boo
                 << true
             }
         }
+        if vins.b == mir.BIN_XOR || vins.b == mir.BIN_OR {
+            << rotr_is_u32_clean(f, def_cnt, def_ii, local_bad, l_head, l_val, l_next, vis_loc, vins.c, depth + 1) &&
+               rotr_is_u32_clean(f, def_cnt, def_ii, local_bad, l_head, l_val, l_next, vis_loc, vins.d, depth + 1)
+        }
         if vins.b == mir.BIN_SHR {
             << rotr_is_u32_clean(f, def_cnt, def_ii, local_bad, l_head, l_val, l_next, vis_loc, vins.c, depth + 1)
         }
@@ -166,12 +170,19 @@ fn rotr_is_u32_clean(f &mir.MFn, def_cnt &[]int, def_ii &[]int, local_bad &[]boo
     << false
 }
 
-fn rotr_is_nonneg64(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int) bool {
+fn rotr_is_nonneg64_rec(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int, depth int) bool {
+    if depth >= 8 { << false }
+    if v <= -2 {
+        << fold_cval(f, v) >= 0
+    }
     if v < 0 || v >= def_cnt.len || def_cnt[v] != 1 { << false }
     vi := def_ii[v]
     vins := &f.instrs[vi]
     if vins.kind == mir.MI_LOAD_PTR {
         << vins.d == 1 || vins.d == 2 || vins.d == 4
+    }
+    if vins.kind == mir.MI_COPY {
+        << rotr_is_nonneg64_rec(f, def_cnt, def_ii, vins.b, depth + 1)
     }
     if vins.kind == mir.MI_BIN {
         if vins.b == mir.BIN_ROTR32 || fold_is_cmp(vins.b) { << true }
@@ -179,8 +190,19 @@ fn rotr_is_nonneg64(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int) bool {
             if vins.d <= -2 && fold_cval(f, vins.d) >= 0 { << true }
             if vins.c <= -2 && fold_cval(f, vins.c) >= 0 { << true }
         }
+        if vins.b == mir.BIN_XOR || vins.b == mir.BIN_OR {
+            << rotr_is_nonneg64_rec(f, def_cnt, def_ii, vins.c, depth + 1) &&
+               rotr_is_nonneg64_rec(f, def_cnt, def_ii, vins.d, depth + 1)
+        }
+        if vins.b == mir.BIN_SHR {
+            << rotr_is_nonneg64_rec(f, def_cnt, def_ii, vins.c, depth + 1)
+        }
     }
     << false
+}
+
+fn rotr_is_nonneg64(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int) bool {
+    << rotr_is_nonneg64_rec(f, def_cnt, def_ii, v, 0)
 }
 
 fn rotr_low32_only(f &mir.MFn, def_cnt &[]int, has_bad &[]bool, u_head &[]int, u_ii &[]int, u_next &[]int, local_bad &[]bool, ll_head &[]int, ll_tmp &[]int, ll_next &[]int, memo $&[]int, loc_memo $&[]int, hit_cycle $&bool, v int, depth int) bool {

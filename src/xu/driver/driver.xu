@@ -1673,12 +1673,27 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 if toff >= 0 {
                     apply_code_reloc($&sec_cb, r, toff)
                 } else if r.symbol_name.len > 0 {
-                    srelocs.push(obj.ElfDataReloc{
-                        off: r.offset,
-                        sym: r.symbol_name + "",
-                        addend: r.addend,
-                        kind: r.kind
-                    })
+                    if r.kind == mc.RELOC_ARM64_PCREL {
+                        srelocs.push(obj.ElfDataReloc{
+                            off: r.offset,
+                            sym: r.symbol_name + "",
+                            addend: r.addend,
+                            kind: mc.RELOC_ARM64_ADR_PAGE21
+                        })
+                        srelocs.push(obj.ElfDataReloc{
+                            off: r.offset + 4,
+                            sym: r.symbol_name + "",
+                            addend: r.addend,
+                            kind: mc.RELOC_ARM64_ADD_LO12
+                        })
+                    } else {
+                        srelocs.push(obj.ElfDataReloc{
+                            off: r.offset,
+                            sym: r.symbol_name + "",
+                            addend: r.addend,
+                            kind: r.kind
+                        })
+                    }
                 }
             }
             $sec_bytes := []int{}

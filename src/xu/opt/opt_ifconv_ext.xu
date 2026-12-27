@@ -703,3 +703,262 @@ fn ifc_norm_ptr_w(d int) int {
     if d == 0 { << 8 }
     << d
 }
+
+fn ifc_cmp_is_pos_guard(f &mir.MFn, ins &mir.MInstr, v int, true_edge bool) bool {
+    if ins.kind != mir.MI_BIN { << false }
+    if mir.mfn_sval_eq(f, ins.sym, "u") || mir.mfn_sval_eq(f, ins.sym, "u32") { << false }
+    $op := ins.b
+    $lhs := ins.c
+    $rhs := ins.d
+    if rhs >= 0 && lhs <= -2 {
+        tmp := lhs
+        lhs = rhs
+        rhs = tmp
+        if op == mir.BIN_LT { op = mir.BIN_GT }
+        else if op == mir.BIN_LE { op = mir.BIN_GE }
+        else if op == mir.BIN_GT { op = mir.BIN_LT }
+        else if op == mir.BIN_GE { op = mir.BIN_LE }
+    }
+    if lhs != v || rhs > -2 { << false }
+    cv := fold_cval(f, rhs)
+    if true_edge {
+        << (op == mir.BIN_GT && cv >= 0) || (op == mir.BIN_GE && cv >= 1)
+    }
+    << (op == mir.BIN_LE && cv >= 0) || (op == mir.BIN_LT && cv >= 1)
+}
+
+fn ifc_cmp_is_lt1_guard(f &mir.MFn, ins &mir.MInstr, v int, want_lt1 bool) bool {
+    if ins.kind != mir.MI_BIN { << false }
+    if mir.mfn_sval_eq(f, ins.sym, "u") || mir.mfn_sval_eq(f, ins.sym, "u32") { << false }
+    $op := ins.b
+    $lhs := ins.c
+    $rhs := ins.d
+    if rhs >= 0 && lhs <= -2 {
+        tmp := lhs
+        lhs = rhs
+        rhs = tmp
+        if op == mir.BIN_LT { op = mir.BIN_GT }
+        else if op == mir.BIN_LE { op = mir.BIN_GE }
+        else if op == mir.BIN_GT { op = mir.BIN_LT }
+        else if op == mir.BIN_GE { op = mir.BIN_LE }
+    }
+    if lhs != v || rhs > -2 { << false }
+    cv := fold_cval(f, rhs)
+    if want_lt1 {
+        << (op == mir.BIN_LT && cv >= 1) || (op == mir.BIN_LE && cv >= 0)
+    }
+    << (op == mir.BIN_GE && cv >= 1) || (op == mir.BIN_GT && cv >= 0)
+}
+
+fn ifc_proven_pos_i64(f &mir.MFn, bi int, w $&IfcWork, v int, depth int) bool {
+    if depth >= 4 { << false }
+    if v <= -2 { << fold_cval(f, v) >= 1 }
+    if v < 0 || v >= w.nt || w.ndef[v] != 1 || w.defi[v] < 0 { << false }
+    di := w.defi[v]
+    dins := &f.instrs[di]
+    if dins.kind == mir.MI_COPY {
+        << ifc_proven_pos_i64(f, bi, w, dins.b, depth + 1)
+    }
+    if dins.kind == mir.MI_SELECT && dins.b >= 0 && dins.b < w.nt && w.ndef[dins.b] == 1 && w.defi[dins.b] >= 0 {
+        cdi := w.defi[dins.b]
+        cins := &f.instrs[cdi]
+        if dins.c <= -2 && fold_cval(f, dins.c) >= 1 && ifc_cmp_is_lt1_guard(f, cins, dins.d, true) {
+            << true
+        }
+        if dins.d <= -2 && fold_cval(f, dins.d) >= 1 && ifc_cmp_is_lt1_guard(f, cins, dins.c, false) {
+            << true
+        }
+    }
+    if !w.dt_ready || w.dt.nb != f.blocks.len {
+        w.dt = dom_tree_build(f)
+        w.dt_ready = true
+    }
+    db := w.defb[v]
+    if db >= 0 && db < f.blocks.len {
+        $cur := bi
+        for _ in 0:24 {
+            if cur < 0 || cur >= w.dt.idom.len { <- }
+            p := w.dt.idom[cur]
+            if p < 0 || p == cur || p >= f.blocks.len || !w.dt.dominates(db, p) { <- }
+            pb := &f.blocks[p]
+            if pb.tkind == mir.TKIND_BRANCH && pb.tb != pb.tc && pb.ta >= 0 && pb.ta < w.nt && w.ndef[pb.ta] == 1 && w.defi[pb.ta] >= 0 {
+                pci := w.defi[pb.ta]
+                cins := &f.instrs[pci]
+                if pb.tb >= 0 && pb.tb < w.npred.len && w.npred[pb.tb] == 1 && w.dt.dominates(pb.tb, bi) && ifc_cmp_is_pos_guard(f, cins, v, true) {
+                    << true
+                }
+                if pb.tc >= 0 && pb.tc < w.npred.len && w.npred[pb.tc] == 1 && w.dt.dominates(pb.tc, bi) && ifc_cmp_is_pos_guard(f, cins, v, false) {
+                    << true
+                }
+            }
+            cur = p
+        }
+    }
+    << false
+}
+
+fn ifc_is_div_sym_ok(f &mir.MFn, ins &mir.MInstr) bool {
+    << mir.mfn_sval_len(f, ins.sym) == 0 || mir.mfn_sval_eq(f, ins.sym, "u")
+}
+
+fn ifc_has_sdiv_diamond(f &mir.MFn) bool {
+    nb := f.blocks.len
+    for bi in 0:nb {
+        blk := &f.blocks[bi]
+        if blk.tkind != mir.TKIND_BRANCH { -> }
+        tb := blk.tb
+        tc := blk.tc
+        if tb < 0 || tc < 0 || tb >= nb || tc >= nb || tb == tc { -> }
+        if f.blocks[tb].tkind != mir.TKIND_JUMP || f.blocks[tc].tkind != mir.TKIND_JUMP { -> }
+        if f.blocks[tb].ta != f.blocks[tc].ta { -> }
+        $has_div := false
+        for side in 0:2 {
+            $arm := tb
+            if side == 1 { arm = tc }
+            $cnt := 0
+            $ii := f.blocks[arm].head
+            while ii >= 0 {
+                k := f.instrs[ii].kind
+                if k != mir.MI_NOP {
+                    cnt += 1
+                    if cnt > 4 { has_div = false  <- }
+                    if k == mir.MI_BIN && f.instrs[ii].b == mir.BIN_DIV {
+                        has_div = true
+                    }
+                }
+                ii = f.instrs[ii].next
+            }
+            if cnt > 4 { has_div = false  <- }
+        }
+        if has_div { << true }
+    }
+    << false
+}
+
+// Fold sign-normalizing truncating signed-division diamonds:
+//   br (x >= 0), T, E
+//   T: q1 = div x, d [u]; store l, q1; jump J
+//   E: nx = sub 0, x; q2 = div nx, d [u]; qn = sub 0, q2; store l, qn; jump J
+// into signed `q = div x, d; store l, q; jump J` whenever d is proven >= 1.
+// Bit-for-bit identical for all x in [INT64_MIN, INT64_MAX] and d in [1, INT64_MAX].
+fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
+    blk := &f.blocks[bi]
+    if blk.tkind != mir.TKIND_BRANCH { << false }
+    cond := blk.ta
+    if cond < 0 || cond >= w.nt || w.ndef[cond] != 1 || w.defi[cond] < 0 { << false }
+    ci := w.defi[cond]
+    cins := &f.instrs[ci]
+    if cins.kind != mir.MI_BIN || (mir.mfn_sval_eq(f, cins.sym, "u") || mir.mfn_sval_eq(f, cins.sym, "u32")) {
+        << false
+    }
+    $x := -1
+    $swap := false
+    if cins.b == mir.BIN_GE && cins.c >= 0 && cins.d <= -2 && fold_cval(f, cins.d) == 0 {
+        x = cins.c
+    } else if cins.b == mir.BIN_LE && cins.d >= 0 && cins.c <= -2 && fold_cval(f, cins.c) == 0 {
+        x = cins.d
+    } else if cins.b == mir.BIN_LT && cins.c >= 0 && cins.d <= -2 && fold_cval(f, cins.d) == 0 {
+        x = cins.c
+        swap = true
+    } else if cins.b == mir.BIN_GT && cins.d >= 0 && cins.c <= -2 && fold_cval(f, cins.c) == 0 {
+        x = cins.d
+        swap = true
+    } else {
+        << false
+    }
+    if x < 0 || x >= w.nt || w.ndef[x] != 1 { << false }
+    $tarm := blk.tb
+    $earm := blk.tc
+    if swap {
+        tarm = blk.tc
+        earm = blk.tb
+    }
+    nb := f.blocks.len
+    if tarm < 0 || earm < 0 || tarm >= nb || earm >= nb || tarm == earm || tarm == bi || earm == bi { << false }
+    if w.npred[tarm] != 1 || w.npred[earm] != 1 { << false }
+    if f.blocks[tarm].tkind != mir.TKIND_JUMP || f.blocks[earm].tkind != mir.TKIND_JUMP { << false }
+    j := f.blocks[tarm].ta
+    if j != f.blocks[earm].ta || j < 0 || j == bi || j == tarm || j == earm { << false }
+
+    $t_ids := []int{}
+    $ii := f.blocks[tarm].head
+    while ii >= 0 {
+        if f.instrs[ii].kind != mir.MI_NOP {
+            t_ids.push(ii)
+            if t_ids.len > 2 { << false }
+        }
+        ii = f.instrs[ii].next
+    }
+    if t_ids.len != 2 { << false }
+    ti0 := t_ids[0]
+    ti1 := t_ids[1]
+    tq := &f.instrs[ti0]
+    ts := &f.instrs[ti1]
+    if tq.kind != mir.MI_BIN || tq.b != mir.BIN_DIV || !ifc_is_div_sym_ok(f, tq) || tq.c != x { << false }
+    d := tq.d
+    if ts.kind != mir.MI_STORE_LOCAL || ts.c != 0 || ts.b != tq.a { << false }
+    dst_loc := ts.a
+    ts_d := ts.d
+    if dst_loc < 0 || dst_loc >= f.locals_nslots.len || f.locals_nslots[dst_loc] != 1 { << false }
+    if dst_loc >= w.cand.len || !w.cand[dst_loc] { << false }
+    if tq.a < 0 || tq.a >= w.nt || w.ndef[tq.a] != 1 || (w.ub[tq.a] != tarm && w.ub[tq.a] != -1) { << false }
+
+    $e_ids := []int{}
+    ii = f.blocks[earm].head
+    while ii >= 0 {
+        if f.instrs[ii].kind != mir.MI_NOP {
+            e_ids.push(ii)
+            if e_ids.len > 4 { << false }
+        }
+        ii = f.instrs[ii].next
+    }
+    if e_ids.len != 4 { << false }
+    ei0 := e_ids[0]
+    ei1 := e_ids[1]
+    ei2 := e_ids[2]
+    ei3 := e_ids[3]
+    enx := &f.instrs[ei0]
+    eq2 := &f.instrs[ei1]
+    eqn := &f.instrs[ei2]
+    es := &f.instrs[ei3]
+    if enx.kind != mir.MI_BIN || enx.b != mir.BIN_SUB || enx.c > -2 || fold_cval(f, enx.c) != 0 || enx.d != x { << false }
+    if eq2.kind != mir.MI_BIN || eq2.b != mir.BIN_DIV || !ifc_is_div_sym_ok(f, eq2) || eq2.c != enx.a || eq2.d != d { << false }
+    if eqn.kind != mir.MI_BIN || eqn.b != mir.BIN_SUB || eqn.c > -2 || fold_cval(f, eqn.c) != 0 || eqn.d != eq2.a { << false }
+    if es.kind != mir.MI_STORE_LOCAL || es.c != 0 || es.a != dst_loc || es.b != eqn.a { << false }
+    if enx.a < 0 || enx.a >= w.nt || w.ndef[enx.a] != 1 || (w.ub[enx.a] != earm && w.ub[enx.a] != -1) { << false }
+    if eq2.a < 0 || eq2.a >= w.nt || w.ndef[eq2.a] != 1 || (w.ub[eq2.a] != earm && w.ub[eq2.a] != -1) { << false }
+    if eqn.a < 0 || eqn.a >= w.nt || w.ndef[eqn.a] != 1 || (w.ub[eqn.a] != earm && w.ub[eqn.a] != -1) { << false }
+
+    if !ifc_proven_pos_i64(f, bi, w, d, 0) { << false }
+
+    q := mir.alloc_temp(f)
+    q_ii := ifc_new(f, mir.MI_BIN, q, mir.BIN_DIV, x, d)
+    st_ii := ifc_new(f, mir.MI_STORE_LOCAL, dst_loc, q, 0, ts_d)
+    f.instrs[q_ii].next = st_ii
+    f.instrs[st_ii].next = -1
+    if f.blocks[bi].tail >= 0 {
+        f.instrs[f.blocks[bi].tail].next = q_ii
+    } else {
+        f.blocks[bi].head = q_ii
+    }
+    f.blocks[bi].tail = st_ii
+    f.blocks[bi].tkind = mir.TKIND_JUMP
+    f.blocks[bi].ta = j
+    f.blocks[bi].tb = -1
+    f.blocks[bi].tc = -1
+    for side in 0:2 {
+        $arm := tarm
+        if side == 1 { arm = earm }
+        f.blocks[arm].head = -1
+        f.blocks[arm].tail = -1
+        f.blocks[arm].tkind = mir.TKIND_OPEN
+        f.blocks[arm].ta = -1
+        f.blocks[arm].tb = -1
+        f.blocks[arm].tc = -1
+    }
+    w.touched[bi] = true
+    w.touched[tarm] = true
+    w.touched[earm] = true
+    w.touched[j] = true
+    << true
+}

@@ -1388,7 +1388,8 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
     $count := 0
     has_pure0 := ifc_has_cand(f)
     has_ptr0 := ifc_has_ptr_cand(f)
-    if !has_pure0 && !has_ptr0 {
+    has_sdiv0 := ifc_has_sdiv_diamond(f)
+    if !has_pure0 && !has_ptr0 && !has_sdiv0 {
         for _ in 0:4 {
             if unroll_small_loops(f, w) == 0 { <- }
             count += 1
@@ -1399,10 +1400,12 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
     for iter in 0:16 {
         $has_pure := has_pure0
         $has_ptr := has_ptr0
+        $has_sdiv := has_sdiv0
         if iter > 0 {
             has_pure = ifc_has_cand(f)
             has_ptr = ifc_has_ptr_cand(f)
-            if !has_pure && !has_ptr {
+            has_sdiv = ifc_has_sdiv_diamond(f)
+            if !has_pure && !has_ptr && !has_sdiv {
                 <-
             }
         }
@@ -1452,7 +1455,7 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
                 }
             }
         }
-        if !ifc_has_cand_pred(f, w) && !has_ptr {
+        if !ifc_has_cand_pred(f, w) && !has_ptr && !has_sdiv {
             <-
         }
         if !cand_ready {
@@ -1499,6 +1502,7 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
                 orig_tb := f.blocks[bi].tb
                 orig_tc := f.blocks[bi].tc
                 if (has_pure && ifc_try(f, bi, w)) ||
+                   (has_sdiv && ifc_try_fold_sdiv_diamond(f, bi, w)) ||
                    (has_ptr && (ifc_try_ptr_load(f, bi, w) || ifc_try_ptr_store(f, bi, w) ||
                                 ifc_try_ptr_store_tri(f, bi, w, $&safe_ptr, $&safe_ptr_ready) ||
                                 ifc_try_checked_ptr_load(f, bi, w))) {
