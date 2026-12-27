@@ -51,13 +51,13 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
         fp_plan = analyze_fast_entry(f, &ra)
     }
     // Saved callee registers sit above the locals and temps; cold-call caller-save area sits above those.
-    use_compact_prolog := opt && (!collect_unwind || free_rbp)
     $gpr_saves := []int{}
     $fp_saves := []int{}
     for ci in 0:ra.used_callee.len {
         r := ra.used_callee[ci]
         if r >= 32 { fp_saves.push(r) } else { gpr_saves.push(r) }
     }
+    use_compact_prolog := opt && (!collect_unwind || (free_rbp && fp_saves.len == 0))
     $save_off := fr.size
     $fp_save_off := fr.size
     $fp_slot := 8

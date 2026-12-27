@@ -102,6 +102,10 @@ fn a64_emit_switch(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, rel
         idx_r = 9
     }
     // Unsigned bounds check: cmp idx_r, #sw_len; b.hs default
+    if sw_len > 4095 {
+        eprintln("arm64: jump table span exceeds 12-bit immediate")
+        <<< 1
+    }
     e32(cb, 0xF100001F | (sw_len << 10) | (idx_r << 5))
     a64_branch_reloc(cb, relocs, 0x54000002, f.label + ".bb" + str(blk.tb), mc.RELOC_ARM64_COND_BR19)
 

@@ -80,7 +80,8 @@ pub fn emit_arm64_windows_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, reloc
 // Expects (frame_bytes / 16) in x15; preserves all registers except x9, x16, x17, nzcv.
 fn emit_arm64_win_chkstk(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
     syms.define_label("__xu_win_chkstk", cb.len())
-    e32(cb, 0xCB2F73F0) // sub  x16, sp, x15, lsl #4
+    e32(cb, 0xEB2F73F0) // subs x16, sp, x15, lsl #4
+    e32(cb, 0x9A9033F0) // csel x16, xzr, x16, lo (saturate on underflow)
     e32(cb, 0xF9400A51) // ldr  x17, [x18, #16] (TEB.StackLimit)
     e32(cb, 0xEB11021F) // cmp  x16, x17
     e32(cb, 0x540000C2) // b.hs +24 (done)

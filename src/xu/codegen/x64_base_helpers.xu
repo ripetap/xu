@@ -760,7 +760,7 @@ fn x64_prepare_idx(f &mir.MFn, fr &A64Frame, ra &RaInfo, uses &[]int, idx_mode $
                                                 <-
                                             }
                                         }
-                                        if wins.kind == mir.MI_CALL_IND || (wins.kind == mir.MI_CALL && !is_noreturn_call(mir.mfn_sval_ref(f, f.instrs[wi].sym))) {
+                                        if wins.kind == mir.MI_CALL_IND || wins.kind == mir.MI_ASM || (wins.kind == mir.MI_CALL && !is_noreturn_call(mir.mfn_sval_ref(f, f.instrs[wi].sym))) {
                                             if !x64_is_callee(ri) || (saw_add && !x64_is_callee(rb)) {
                                                 safe = false
                                                 <-
@@ -907,7 +907,7 @@ fn x64_prepare_idx(f &mir.MFn, fr &A64Frame, ra &RaInfo, uses &[]int, idx_mode $
                                 $wi := ains.next
                                 while wi >= 0 && wi != ii {
                                     wins := &f.instrs[wi]
-                                    if wins.kind == mir.MI_CALL_IND || (wins.kind == mir.MI_CALL && !is_noreturn_call(mir.mfn_sval_ref(f, f.instrs[wi].sym))) {
+                                    if wins.kind == mir.MI_CALL_IND || wins.kind == mir.MI_ASM || (wins.kind == mir.MI_CALL && !is_noreturn_call(mir.mfn_sval_ref(f, f.instrs[wi].sym))) {
                                         safe = false
                                         <-
                                     }

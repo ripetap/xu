@@ -758,16 +758,21 @@ fn ra_find_remat(f &mir.MFn, order &[]int, uses &[]int, s $&RaScan, t_addr_loc $
         while ii >= 0 {
             ins := &f.instrs[ii]
             k := ins.kind
-            if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR && k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 && ins.a >= 0 && ins.a < nt {
-                d := ins.a
-                ndef[d] = ndef[d] + 1
-                if k == mir.MI_ADDR && ins.b >= 0 && ins.b < f.locals.len {
-                    is_addr[d] = true
-                    t_addr_loc[d] = ins.b
-                } else if k == mir.MI_COPY && ins.b <= -2 {
-                    ci := 0 - ins.b - 2
-                    if ci >= 0 && ci < f.consts.len {
-                        t_const_ci[d] = ci
+            if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR && k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 {
+                if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                    ndef[ins.b] = ndef[ins.b] + 1
+                }
+                if ins.a >= 0 && ins.a < nt {
+                    d := ins.a
+                    ndef[d] = ndef[d] + 1
+                    if k == mir.MI_ADDR && ins.b >= 0 && ins.b < f.locals.len {
+                        is_addr[d] = true
+                        t_addr_loc[d] = ins.b
+                    } else if k == mir.MI_COPY && ins.b <= -2 {
+                        ci := 0 - ins.b - 2
+                        if ci >= 0 && ci < f.consts.len {
+                            t_const_ci[d] = ci
+                        }
                     }
                 }
             }
@@ -1542,8 +1547,9 @@ fn ra_coalesce(f &mir.MFn, s $&RaScan, cand &[]bool, fp_mask &[]bool, order &[]i
     for i in 0:f.instrs.len {
         ins := ~f.instrs[i]
         k := ins.kind
-        if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR && k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 && ins.a >= 0 && ins.a < nt {
-            ndef[ins.a] = ndef[ins.a] + 1
+        if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR && k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 {
+            if ins.a >= 0 && ins.a < nt { ndef[ins.a] = ndef[ins.a] + 1 }
+            if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt { ndef[ins.b] = ndef[ins.b] + 1 }
         }
     }
     $st_loc := []int{}
@@ -1701,7 +1707,7 @@ fn ra_coalesce(f &mir.MFn, s $&RaScan, cand &[]bool, fp_mask &[]bool, order &[]i
                         pii := ids[yi]
                         p := &f.instrs[pii]
                         pk := p.kind
-                        if pk != mir.MI_NOP && pk != mir.MI_STORE_LOCAL && pk != mir.MI_STORE_PTR && pk != mir.MI_VOLATILE_STORE && pk != mir.MI_VSTORE128 && p.a == t {
+                        if pk != mir.MI_NOP && pk != mir.MI_STORE_LOCAL && pk != mir.MI_STORE_PTR && pk != mir.MI_VOLATILE_STORE && pk != mir.MI_VSTORE128 && (p.a == t || (pk == mir.MI_CALL && p.b == t)) {
                             d_x = yi
                             <-
                         }
