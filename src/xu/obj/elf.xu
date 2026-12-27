@@ -886,11 +886,21 @@ pub fn elf_write_relocatable_data_debug(code_bytes &[]u8, machine int, esyms &El
                 if r.kind == mc.RELOC_ABS64 {
                     rtype = 260 // R_AARCH64_PREL64
                     radd = r.offset + r.addend
+                } else if r.kind == mc.RELOC_ARM64_ADR_PAGE21 {
+                    rtype = 275 // R_AARCH64_ADR_PREL_PG_HI21
+                } else if r.kind == mc.RELOC_ARM64_ADD_LO12 {
+                    rtype = 277 // R_AARCH64_ADD_ABS_LO12_NC
+                } else if r.kind == mc.RELOC_ARM64_LDR_LO12 {
+                    rtype = 286 // R_AARCH64_LDST64_ABS_LO12_NC
+                } else if r.kind == mc.RELOC_ARM64_COND_BR19 {
+                    rtype = 280 // R_AARCH64_CONDBR19
                 } else {
                     rtype = 283 // R_AARCH64_CALL26
                 }
             } else if machine == ELF_EM_RISCV {
                 rtype = 19 // R_RISCV_CALL_PLT
+            } else if machine == ELF_EM_LOONGARCH {
+                rtype = 64 // R_LARCH_B26
             }
             out.emit_u64_le(r.offset)
             out.emit_u64_le((reloc_sym[ri] << 32) | rtype)
@@ -907,6 +917,9 @@ pub fn elf_write_relocatable_data_debug(code_bytes &[]u8, machine int, esyms &El
     } else if machine == ELF_EM_RISCV {
         abs64_rtype = 2 // R_RISCV_64
         abs32_rtype = 1 // R_RISCV_32
+    } else if machine == ELF_EM_LOONGARCH {
+        abs64_rtype = 2 // R_LARCH_64
+        abs32_rtype = 1 // R_LARCH_32
     }
 
     $data_rela_offs := []int{}
@@ -946,11 +959,21 @@ pub fn elf_write_relocatable_data_debug(code_bytes &[]u8, machine int, esyms &El
                     if dr.kind == mc.RELOC_ABS64 {
                         drtype = 260 // R_AARCH64_PREL64
                         dradd = dr.off + dr.addend
+                    } else if dr.kind == mc.RELOC_ARM64_ADR_PAGE21 {
+                        drtype = 275
+                    } else if dr.kind == mc.RELOC_ARM64_ADD_LO12 {
+                        drtype = 277
+                    } else if dr.kind == mc.RELOC_ARM64_LDR_LO12 {
+                        drtype = 286
+                    } else if dr.kind == mc.RELOC_ARM64_COND_BR19 {
+                        drtype = 280
                     } else {
                         drtype = 283 // R_AARCH64_CALL26
                     }
                 } else if machine == ELF_EM_RISCV {
                     drtype = 19 // R_RISCV_CALL_PLT
+                } else if machine == ELF_EM_LOONGARCH {
+                    drtype = 64 // R_LARCH_B26
                 }
                 out.emit_u64_le(dr.off)
                 out.emit_u64_le((data_reloc_syms[ki][rj] << 32) | drtype)

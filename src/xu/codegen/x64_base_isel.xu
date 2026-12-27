@@ -58,14 +58,20 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
         r := ra.used_callee[ci]
         if r >= 32 { fp_saves.push(r) } else { gpr_saves.push(r) }
     }
-    save_off := fr.size
-    fp_save_off := fr.size
+    $save_off := fr.size
+    $fp_save_off := fr.size
+    $fp_slot := 8
+    if win_abi { fp_slot = 16 }
     if use_compact_prolog {
         if fp_saves.len > 0 {
-            fr.size = (fr.size + fp_saves.len * 8 + 15) / 16 * 16
+            if win_abi { fr.size = (fr.size + 15) / 16 * 16 }
+            fp_save_off = fr.size
+            fr.size = (fr.size + fp_saves.len * fp_slot + 15) / 16 * 16
         }
     } else if ra.used_callee.len > 0 {
-        fr.size = (fr.size + ra.used_callee.len * 8 + 15) / 16 * 16
+        if win_abi { fr.size = (fr.size + 15) / 16 * 16 }
+        save_off = fr.size
+        fr.size = (fr.size + ra.used_callee.len * fp_slot + 15) / 16 * 16
     }
     call_save_off := fr.size
     if ra.max_call_saves > 0 {
@@ -212,7 +218,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
             }
             if collect_unwind { prolog_end_off = cb.len() - prolog_start }
             for ci in 0:fp_saves.len {
-                x64_emit_movsd_st(cb, fp_saves[ci] - 32, X_RSP, fp_save_off + ci * 8, use_avx)
+                x64_emit_fp_callee_st(cb, fp_saves[ci] - 32, X_RSP, fp_save_off + ci * fp_slot, use_avx, win_abi)
             }
         } else {
             // push rbp ; mov rbp, rsp
@@ -228,9 +234,9 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
             for ci in 0:ra.used_callee.len {
                 r := ra.used_callee[ci]
                 if r >= 32 {
-                    x64_emit_movsd_st(cb, r - 32, X_RSP, save_off + ci * 8, use_avx)
+                    x64_emit_fp_callee_st(cb, r - 32, X_RSP, save_off + ci * fp_slot, use_avx, win_abi)
                 } else {
-                    x64_str(cb, r, X_RSP, save_off + ci * 8)
+                    x64_str(cb, r, X_RSP, save_off + ci * fp_slot)
                 }
                 if collect_unwind {
                     save_offs.push(cb.len() - prolog_start)
@@ -1686,7 +1692,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                             x64_load_args_ex(cb, f, &fr, &ra, &regs, use_avx)
                         }
                         if !leaf_noframe {
-                            x64_emit_epilogue_restore(cb, use_compact_prolog, free_rbp, &gpr_saves, &fp_saves, fp_save_off, local_alloc, &ra, save_off, use_avx)
+                            x64_emit_epilogue_restore(cb, use_compact_prolog, free_rbp, &gpr_saves, &fp_saves, fp_save_off, local_alloc, &ra, save_off, use_avx, win_abi)
                         }
                         if xuos_direct_syscall_call(f, &ins, tgt_os) {
                             x64_jmp(cb, relocs, "__xu_xuos_syscall_direct")
@@ -1912,7 +1918,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
     }
     syms.define_label(epilogue, cb.len())
     if !leaf_noframe {
-        x64_emit_epilogue_restore(cb, use_compact_prolog, free_rbp, &gpr_saves, &fp_saves, fp_save_off, local_alloc, &ra, save_off, use_avx)
+        x64_emit_epilogue_restore(cb, use_compact_prolog, free_rbp, &gpr_saves, &fp_saves, fp_save_off, local_alloc, &ra, save_off, use_avx, win_abi)
     }
     x64_ret(cb)
     body_end := cb.len()

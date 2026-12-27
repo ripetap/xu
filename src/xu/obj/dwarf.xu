@@ -425,7 +425,7 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         d_w64($&body, code_vaddr + fn_row.start)
         addresses.push(4 + body.len)
         d_w64($&body, code_vaddr + fn_row.start + fn_row.size)
-        body.push(fn_row.file + 1)
+        d_uleb($&body, fn_row.file + 1)
         d_w32($&body, fn_row.line)
         body.push(1)
         body.push(2)
@@ -487,7 +487,7 @@ fn d_encode_abbrev() []int {
     out.reserve(108)
     a1 := [3, 14, 17, 1, 18, 1, 16, 23, 19, 5]
     d_abbrev($&out, 1, 0x11, true, &a1)
-    a2 := [3, 14, 17, 1, 18, 1, 58, 11, 59, 6, 63, 12, 64, 24]
+    a2 := [3, 14, 17, 1, 18, 1, 58, 15, 59, 6, 63, 12, 64, 24]
     d_abbrev($&out, 2, 0x2e, true, &a2)
     a3 := [3, 14, 73, 19, 2, 24, 59, 6]
     d_abbrev($&out, 3, 0x34, false, &a3)

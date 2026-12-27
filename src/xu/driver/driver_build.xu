@@ -497,10 +497,10 @@ fn validate_mir_target_constraints(mir_unit &mir.Mir, tgt_arch int, no_sse bool)
     supports_select := is_primary64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 ||
                        tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB ||
                        tgt_arch == target.ARCH_WASM
-    supports_madd := is_primary64
+    supports_madd := tgt_arch == target.ARCH_X64
     supports_mulh := is_primary64
     supports_v128 := (is_primary64 || tgt_arch == target.ARCH_WASM) && !no_sse
-    supports_crypto := is_primary64
+    supports_crypto := false
     supports_asm := tgt_arch != target.ARCH_WASM
     supports_ffi_thunks := tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 ||
                            tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64

@@ -682,6 +682,7 @@ fn licm_load_ptr_trap_safe(f &mir.MFn, w $&LicmWork, lp &mir.LoopInfo, b int, ii
         }
         $dom_steps := 0
         while db >= 0 && db < f.blocks.len && dom_steps < f.blocks.len {
+            if db < w.blk_unk.len && w.blk_unk[db] { <- }
             if w.reach[db] && (db >= lp.body.len || !lp.body[db]) && db < w.blk_unk.len {
                 $di := f.blocks[db].head
                 while di >= 0 {

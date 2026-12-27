@@ -158,9 +158,10 @@ fn jt_step_block_instrs(
                 $yv := [0]
                 has_x := jt_resolve_exact(f, st, t_ndef, t_def_ii, ins.c, $&xv)
                 has_y := jt_resolve_exact(f, st, t_ndef, t_def_ii, ins.d, $&yv)
-                if has_x && has_y {
+                if has_x && has_y && !mir.mfn_sval_eq(f, ins.sym, "u32") {
                     $ok := [false]
-                    r := fold_bin(ins.b, xv[0], yv[0], $&ok)
+                    is_u := mir.mfn_sval_eq(f, ins.sym, "u")
+                    r := fold_bin_ex(ins.b, xv[0], yv[0], is_u, $&ok)
                     if ok[0] {
                         ti := jt_ensure_fact(st, 0, ins.a, 0)
                         jt_tighten_cmp_idx(st, ti, mir.BIN_EQ, r)
@@ -371,7 +372,9 @@ fn jt_append_cloned_instrs(f $&mir.MFn, src_b int, to_b int) bool {
                 while f.temps_nslots.len < nt_id {
                     f.temps_nslots.push(1)
                 }
-                f.temps.push(0)
+                $tty := 0
+                if ins.a < f.temps.len { tty = f.temps[ins.a] }
+                f.temps.push(tty)
                 if f.temps_nslots.len <= nt_id {
                     f.temps_nslots.push(1)
                 }
@@ -384,6 +387,7 @@ fn jt_append_cloned_instrs(f $&mir.MFn, src_b int, to_b int) bool {
             ni.b = b
             ni.c = c
             ni.d = d
+            ni.sym = ins.sym
             ni.line = ins.line
             ni.scope_id = ins.scope_id
             idx := f.instrs.len

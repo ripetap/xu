@@ -84,9 +84,21 @@ fn x64_uw_alloc(codes $&[]int, code_off int, sz int) {
     codes.push((sz >> 16) & 0xFFFF)
 }
 
+fn x64_uw_save_xmm128(codes $&[]int, code_off int, xmm_reg int, off int) {
+    if xmm_reg < 0 || xmm_reg >= 16 || off < 0 || (off % 16) != 0 {
+        <<
+    }
+    if off <= 1048560 {
+        x64_uw_slot(codes, code_off, 8, xmm_reg) // UWOP_SAVE_XMM128
+        codes.push((off / 16) & 0xFFFF)
+        <<
+    }
+    x64_uw_slot(codes, code_off, 9, xmm_reg) // UWOP_SAVE_XMM128_FAR
+    codes.push(off & 0xFFFF)
+    codes.push((off >> 16) & 0xFFFF)
+}
+
 fn x64_uw_save_nonvol(codes $&[]int, code_off int, reg int, off int) {
-    // Only record GP non-volatile registers (0..15). XMM callee saves use
-    // 64-bit movsd at 8-byte aligned slots rather than 16-byte aligned movdqa.
     if reg < 0 || reg >= 16 || off < 0 || (off % 8) != 0 {
         <<
     }
@@ -135,9 +147,17 @@ fn emit_x64_win_unwind(rdata $&mc.CodeBuffer, pdata $&mc.CodeBuffer, entries &[]
                         soff = e.save_end_offs[ci]
                     }
                     if r >= 0 && r < 16 && soff > 0 && soff <= 255 {
-                        x64_uw_save_nonvol($&codes, soff, r, e.save_off + ci * 8)
+                        x64_uw_save_nonvol($&codes, soff, r, e.save_off + ci * 16)
                         if soff > max_off {
                             max_off = soff
+                        }
+                    } else if r >= 32 && r < 48 && soff > 0 && soff <= 255 {
+                        $xoff := e.save_off + ci * 16
+                        if (xoff % 16) == 0 {
+                            x64_uw_save_xmm128($&codes, soff, r - 32, xoff)
+                            if soff > max_off {
+                                max_off = soff
+                            }
                         }
                     }
                     ci -= 1

@@ -1786,21 +1786,23 @@ fn emit_x64_mem_copy_sse2(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]
     x64_ret(cb)
 }
 
-fn x64_emit_epilogue_restore(cb $&mc.CodeBuffer, use_compact bool, free_rbp bool, gpr_saves &[]int, fp_saves &[]int, fp_save_off int, local_alloc int, ra &RaInfo, save_off int, use_avx bool) {
+fn x64_emit_epilogue_restore(cb $&mc.CodeBuffer, use_compact bool, free_rbp bool, gpr_saves &[]int, fp_saves &[]int, fp_save_off int, local_alloc int, ra &RaInfo, save_off int, use_avx bool, win_abi bool) {
+    $fp_slot := 8
+    if win_abi { fp_slot = 16 }
     if !use_compact {
         for ci in 0:ra.used_callee.len {
             r := ra.used_callee[ci]
             if r >= 32 {
-                x64_emit_movsd_ld(cb, r - 32, X_RSP, save_off + ci * 8, use_avx)
+                x64_emit_fp_callee_ld(cb, r - 32, X_RSP, save_off + ci * fp_slot, use_avx, win_abi)
             } else {
-                x64_ldr(cb, r, X_RSP, save_off + ci * 8)
+                x64_ldr(cb, r, X_RSP, save_off + ci * fp_slot)
             }
         }
         xb(cb, 0xC9) // leave
         <<
     }
     for ci in 0:fp_saves.len {
-        x64_emit_movsd_ld(cb, fp_saves[ci] - 32, X_RSP, fp_save_off + ci * 8, use_avx)
+        x64_emit_fp_callee_ld(cb, fp_saves[ci] - 32, X_RSP, fp_save_off + ci * fp_slot, use_avx, win_abi)
     }
     if local_alloc > 0 {
         x64_add_rsp(cb, local_alloc)

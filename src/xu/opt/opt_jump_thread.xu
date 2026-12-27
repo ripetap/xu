@@ -1149,7 +1149,7 @@ fn jt_record_pred(f &mir.MFn, st $&JtState, t_ndef &[]int, t_def_ii &[]int, cond
         }
         <<
     }
-    if !jt_is_int_cmp(op) {
+    if !jt_is_int_cmp(op) || mir.mfn_sval_eq(f, ins.sym, "u") || mir.mfn_sval_eq(f, ins.sym, "u32") {
         <<
     }
     // Check eq/ne zero as recursive condition inversion for boolean cmp results.

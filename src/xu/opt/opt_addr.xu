@@ -338,6 +338,16 @@ fn addr_round(f $&mir.MFn, hint $&[]bool) bool {
                     addr_esc(&taddr, $&esc, ins.c)
                     addr_esc(&taddr, $&esc, ins.d)
                 }
+            } else if k == mir.MI_SELECT {
+                if !addr_is(&taddr, ins.a) {
+                    addr_esc(&taddr, $&esc, ins.b)
+                    addr_esc(&taddr, $&esc, ins.c)
+                    addr_esc(&taddr, $&esc, ins.d)
+                }
+            } else if k == mir.MI_MADD || k == mir.MI_MSUB {
+                addr_esc(&taddr, $&esc, ins.b)
+                addr_esc(&taddr, $&esc, ins.c)
+                addr_esc(&taddr, $&esc, ins.d)
             } else if k == mir.MI_UN {
                 addr_esc(&taddr, $&esc, ins.c)
             } else if k == mir.MI_CALL_IND {
@@ -358,8 +368,11 @@ fn addr_round(f $&mir.MFn, hint $&[]bool) bool {
             ii = ins.next
         }
         tk := f.blocks[bi].tkind
-        if tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN {
+        if tk == mir.TKIND_BRANCH || tk == mir.TKIND_SWITCH {
             addr_esc(&taddr, $&esc, f.blocks[bi].ta)
+        } else if tk == mir.TKIND_RETURN {
+            addr_esc(&taddr, $&esc, f.blocks[bi].ta)
+            addr_esc(&taddr, $&esc, f.blocks[bi].tb)
         }
     }
     // Split: word 0 stays in l (now one word), words 1.. get new locals.

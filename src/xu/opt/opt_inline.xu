@@ -68,6 +68,9 @@ fn inline_leaf_at(caller $&mir.MFn, bi int, call int, prev int, leaf &mir.MFn) i
     $ii := leaf.blocks[0].head
     while ii >= 0 {
         $ins := ~leaf.instrs[ii]
+        if ins.sym >= 0 {
+            ins.sym = mir.mfn_intern_sval(caller, mir.mfn_sval_ref(leaf, ins.sym))
+        }
         ins.scope_id = inl_mapped_scope(&scope_map, ins.scope_id)
         k := ins.kind
         ins.a = inline_value(ins.a, base, &constants)

@@ -12,7 +12,7 @@ const XUPA_MAGIC_0 = 88
 const XUPA_MAGIC_1 = 85
 const XUPA_MAGIC_2 = 80
 const XUPA_MAGIC_3 = 65
-const XUPA_FORMAT_VERSION = 10
+const XUPA_FORMAT_VERSION = 11
 const AST_CACHE_MAX_FILES = 1024
 const AST_CACHE_MAX_STRINGS = 1000000
 const AST_CACHE_MAX_NODES = 4000000
@@ -166,7 +166,7 @@ fn ac_buf_checksum64(raw &string, limit int) int {
         h1 = ((h1 ^ (b + (i & 255))) * 16777633) & 0xffffffff
         i += 1
     }
-    << (h0 << 32) | (h1 & 0xffffffff)
+    << fc_mix64_final(((h0 << 32) | (h1 & 0xffffffff)) ^ limit)
 }
 
 fn ac_cb_checksum64_range(buf &mc.CodeBuffer, start int, limit int) int {
@@ -189,7 +189,7 @@ fn ac_cb_checksum64_range(buf &mc.CodeBuffer, start int, limit int) int {
         h1 = ((h1 ^ (b + (i & 255))) * 16777633) & 0xffffffff
         i += 1
     }
-    << (h0 << 32) | (h1 & 0xffffffff)
+    << fc_mix64_final(((h0 << 32) | (h1 & 0xffffffff)) ^ (limit - start))
 }
 
 fn ac_cb_checksum64(buf &mc.CodeBuffer) int {

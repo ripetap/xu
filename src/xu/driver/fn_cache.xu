@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 9
+const XUFC_FORMAT_VERSION = 10
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -690,6 +690,8 @@ fn fn_self_mir_hash(mf &mir.MFn, out_hi $&int, out_lo $&int) {
     flags = flags | (fc_bool_int(mf.is_used) << 7)
     flags = flags | (fc_bool_int(mf.is_pcc) << 8)
     flags = flags | (fc_bool_int(mf.is_kernel) << 9)
+    flags = flags | (fc_bool_int(mf.is_pure) << 10)
+    flags = flags | (fc_bool_int(mf.is_single_thread) << 11)
     fc_mix_int($&h0, $&h1, $&h2, $&h3, flags)
     if mf.kernel_threads != 0 {
         fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.kernel_threads)
@@ -815,6 +817,15 @@ fn fc_read_str(raw &string, pos $&int, ok $&bool) string {
     << s
 }
 
+fn fc_mix64_final(x int) int {
+    k1 := (0xbf58476d << 32) | 0x1ce4e5b9
+    k2 := (0x94d049bb << 32) | 0x133111eb
+    $z := x
+    z = (z ^ (z >> 30)) * k1
+    z = (z ^ (z >> 27)) * k2
+    << z ^ (z >> 31)
+}
+
 fn fc_buf_checksum64(raw &string, limit int) int {
     $h0 := 0x811c9dc5
     $h1 := 0x9e3779b1
@@ -823,18 +834,19 @@ fn fc_buf_checksum64(raw &string, limit int) int {
         h0 = ((h0 ^ b) * 16777619) & 0xffffffff
         h1 = ((h1 ^ (b + (i & 255))) * 16777633) & 0xffffffff
     }
-    << (h0 << 32) | (h1 & 0xffffffff)
+    << fc_mix64_final(((h0 << 32) | (h1 & 0xffffffff)) ^ limit)
 }
 
 fn fc_cb_checksum64(buf &mc.CodeBuffer) int {
     $h0 := 0x811c9dc5
     $h1 := 0x9e3779b1
-    for i in 0:buf.bytes.len {
+    n := buf.bytes.len
+    for i in 0:n {
         b := int(buf.bytes[i]) & 255
         h0 = ((h0 ^ b) * 16777619) & 0xffffffff
         h1 = ((h1 ^ (b + (i & 255))) * 16777633) & 0xffffffff
     }
-    << (h0 << 32) | (h1 & 0xffffffff)
+    << fc_mix64_final(((h0 << 32) | (h1 & 0xffffffff)) ^ n)
 }
 
 // A hit skips the transformations that establish these facts. Store only

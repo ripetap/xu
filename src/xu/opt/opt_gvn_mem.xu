@@ -875,8 +875,12 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                         }
                     }
                     skip_cse := mir.mfn_sval_eq(f, f.instrs[ii].sym, "bounds") && (op == mir.BIN_LT || op == mir.BIN_GE)
+                    $u_tag := 0
+                    if mir.mfn_sval_eq(f, f.instrs[ii].sym, "u") { u_tag = 1 }
+                    else if mir.mfn_sval_eq(f, f.instrs[ii].sym, "u32") { u_tag = 2 }
+                    gvn_op := op | (u_tag << 16)
                     $hit := -1
-                    if !skip_cse { hit = gvn_find_expr(w, mir.MI_BIN, op, k1, k2) }
+                    if !skip_cse { hit = gvn_find_expr(w, mir.MI_BIN, gvn_op, k1, k2) }
                     if hit != -1 {
                         rep := gvn_rep_of_vid(w, hit)
                         if rep != -1 && rep != ia {
@@ -897,11 +901,12 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                            gvn_is_nonneg(w, f, vc) && gvn_is_nonneg(w, f, vd) {
                             _sv_785 := mir.mfn_intern_sval_str(f, "u")
                             f.instrs[ii].sym = _sv_785
+                            u_tag = 1
                             w.changed = true
                         }
                         nv := gvn_fresh_vid(w, ia)
                         gvn_bind_temp(w, ia, nv)
-                        if !skip_cse { gvn_push_expr(w, mir.MI_BIN, op, k1, k2, nv) }
+                        if !skip_cse { gvn_push_expr(w, mir.MI_BIN, op | (u_tag << 16), k1, k2, nv) }
                         if op == mir.BIN_ADD || op == mir.BIN_SUB {
                             if ic >= 0 && ic < w.nt && w.buf_owner[ic] >= 0 {
                                 gvn_set_buf_owner(w, ia, w.buf_owner[ic], w.buf_owner_off[ic])

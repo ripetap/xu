@@ -784,11 +784,18 @@ fn rv64_bin_rr(cb $&mc.CodeBuffer, op int, rd int, rs1 int, rs2 int) {
     } else if op == mir.BIN_MUL {
         rv_r(cb, 1, rs2, rs1, 0, rd, 0x33)
     } else if op == mir.BIN_DIV {
-        // x/0 is 0 (div gives -1): t2 = (rs2 != 0) ? -1 : 0 ; rd = div(rs1, rs2) & t2
-        rv_r(cb, 0, rs2, RV_ZERO, 3, RV_T2, 0x33)
-        rv_r(cb, 0x20, RV_T2, RV_ZERO, 0, RV_T2, 0x33)
-        rv_r(cb, 1, rs2, rs1, 4, rd, 0x33)
-        rv64c_and(cb, rd, rd, RV_T2)
+        // x/0 is 0 (div gives -1): guard against zero divisor without clobbering rs1/rs2.
+        if rs1 != RV_T2 && rs2 != RV_T2 {
+            rv_r(cb, 0, rs2, RV_ZERO, 3, RV_T2, 0x33)
+            rv_r(cb, 0x20, RV_T2, RV_ZERO, 0, RV_T2, 0x33)
+            rv_r(cb, 1, rs2, rs1, 4, rd, 0x33)
+            rv64c_and(cb, rd, rd, RV_T2)
+        } else {
+            rv_b(cb, 0, rs2, RV_ZERO, 12)
+            rv_r(cb, 1, rs2, rs1, 4, rd, 0x33)
+            rv64_jal(cb, RV_ZERO, 8)
+            rv_r(cb, 0, RV_ZERO, RV_ZERO, 0, rd, 0x33)
+        }
     } else if op == mir.BIN_MOD {
         rv_r(cb, 1, rs2, rs1, 6, rd, 0x33)
     } else if op == mir.BIN_AND {
@@ -1044,7 +1051,15 @@ fn rv64_jump_bb(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, lbrs $&[]Risc64LocalBr,
             e16_rv64(cb, 0xa001 | rv64c_j_bits(off))
             <<
         }
-        rv64_jal(cb, RV_ZERO, off)
+        if off >= -1048576 && off <= 1048574 {
+            rv64_jal(cb, RV_ZERO, off)
+            <<
+        }
+        $lbl := f.label + ".ret"
+        if target_bb != epilogue_bb {
+            lbl = f.label + ".bb" + str(target_bb)
+        }
+        rv_jump(cb, relocs, lbl)
         <<
     }
     max_dist := (bb_pmax[target_bb] - bb_pmax[cur_bi + 1]) + 48

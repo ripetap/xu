@@ -1317,7 +1317,7 @@ fn sv_propagate_nonneg_locals(f &mir.MFn, sv $&ScevVra, addr_taken &[]bool, loc_
                     sv.t_known[a] = true  sv.t_lo[a] = sv.t_lo[ins.b]  sv.t_hi[a] = sv.t_hi[ins.b]
                 } else if k == mir.MI_SELECT && sv_op_nn(sv, f, bi, &loc_nn, ins.c) && sv_op_nn(sv, f, bi, &loc_nn, ins.d) {
                     sv.t_known[a] = true  sv.t_lo[a] = 0  sv.t_hi[a] = SV_I64_MAX
-                } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_OR || ins.b == mir.BIN_XOR || ins.b == mir.BIN_SHR || ins.b == mir.BIN_DIV) &&
+                } else if k == mir.MI_BIN && (ins.b == mir.BIN_OR || ins.b == mir.BIN_XOR || ins.b == mir.BIN_SHR || ins.b == mir.BIN_DIV) &&
                           sv_op_nn(sv, f, bi, &loc_nn, ins.c) && sv_op_nn(sv, f, bi, &loc_nn, ins.d) {
                     sv.t_known[a] = true  sv.t_lo[a] = 0  sv.t_hi[a] = SV_I64_MAX
                 } else if k == mir.MI_BIN && (ins.b == mir.BIN_AND || ins.b == mir.BIN_MOD) &&
