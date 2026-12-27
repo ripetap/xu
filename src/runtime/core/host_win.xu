@@ -37,9 +37,8 @@ fn win_io_value() int {
     << rt_load(rt_globals() + G_WIN_IO * 8, 8)
 }
 
-// GetLastError as a Linux errno.
-fn win_errno() int {
-    e := win_call(W_GET_LAST_ERROR, 0, 0, 0, 0, 0, 0) & 4294967295
+// Map a raw Win32 GetLastError value to a Linux errno.
+fn win_errno_code(e int) int {
     if e == 2 || e == 3 || e == 123 || e == 161 { << 2 }
     if e == 5 { << 13 }
     if e == 6 { << 9 }
@@ -53,6 +52,12 @@ fn win_errno() int {
     if e == 267 { << 20 }
     if e == 50 || e == 120 { << 38 }
     << 1000 + e
+}
+
+// GetLastError as a Linux errno.
+fn win_errno() int {
+    e := win_call(W_GET_LAST_ERROR, 0, 0, 0, 0, 0, 0) & 4294967295
+    << win_errno_code(e)
 }
 
 fn win_fail() int {
@@ -572,10 +577,10 @@ fn win_pread(fd int, buf int, n int, off int) int {
     h := win_handle(fd)
     $ov := [4]int{0, 0, ((off >> 32) & 4294967295) << 32 | (off & 4294967295), 0}
     $got := 0
-    if !win_ok(win_call(W_READ_FILE, h, buf, n, rt_addr($&got), rt_addr($&ov), 0)) {
-        e := win_errno()
+    if !win_ok(win_call(W_READ_FILE, h, buf, win_clamp(n), rt_addr($&got), rt_addr($&ov), 0)) {
+        e := win_call(W_GET_LAST_ERROR, 0, 0, 0, 0, 0, 0) & 4294967295
         if e == 38 || e == 109 { << 0 } // ERROR_HANDLE_EOF / ERROR_BROKEN_PIPE
-        << 0 - e
+        << 0 - win_errno_code(e)
     }
     << rt_load(rt_addr($&got), 4)
 }
@@ -585,7 +590,7 @@ fn win_pwrite(fd int, buf int, n int, off int) int {
     h := win_handle(fd)
     $ov := [4]int{0, 0, ((off >> 32) & 4294967295) << 32 | (off & 4294967295), 0}
     $put := 0
-    if !win_ok(win_call(W_WRITE_FILE, h, buf, n, rt_addr($&put), rt_addr($&ov), 0)) {
+    if !win_ok(win_call(W_WRITE_FILE, h, buf, win_clamp(n), rt_addr($&put), rt_addr($&ov), 0)) {
         << win_fail()
     }
     << rt_load(rt_addr($&put), 4)

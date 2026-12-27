@@ -612,41 +612,47 @@ fn xuos_fill_random(dst int, n int) int {
     if n <= 0 {
         << 0
     }
-    $state := gword(G_XUOS_RNG)
-    if state == 0 {
-        si := xuos_si_ptr()
-        if si != 0 && (rt_load(si + 220, 4) & XU_CO_FLAG_TIME_RNG) != 0 {
-            state = rt_load(si + 224, 8) ^ rt_load(si + 232, 8) ^ rt_syscall(SYS_XUOS_RDTSC, 0, 0, 0, 0, 0, 0)
-        } else {
-            state = rt_syscall(XU_SYS_CLOCK_NOW, 0, 0, 0, 0, 0, 0) ^ 0x58554F539E3779B9
-        }
+    slot := c_ptr(rt_globals() + G_XUOS_RNG * 8)
+    while true {
+        old := atomic_load(slot)
+        $state := old
         if state == 0 {
-            state = 0x58554F539E3779B9
+            si := xuos_si_ptr()
+            if si != 0 && (rt_load(si + 220, 4) & XU_CO_FLAG_TIME_RNG) != 0 {
+                state = rt_load(si + 224, 8) ^ rt_load(si + 232, 8) ^ rt_syscall(SYS_XUOS_RDTSC, 0, 0, 0, 0, 0, 0)
+            } else {
+                state = rt_syscall(XU_SYS_CLOCK_NOW, 0, 0, 0, 0, 0, 0) ^ 0x58554F539E3779B9
+            }
+            if state == 0 {
+                state = 0x58554F539E3779B9
+            }
+        } else {
+            a := xu_target_arch()
+            if a == ARCH_X64 || a == ARCH_ARM64 {
+                state = state ^ rt_syscall(SYS_XUOS_RDTSC, 0, 0, 0, 0, 0, 0)
+            }
         }
-    } else {
-        a := xu_target_arch()
-        if a == ARCH_X64 || a == ARCH_ARM64 {
-            state = state ^ rt_syscall(SYS_XUOS_RDTSC, 0, 0, 0, 0, 0, 0)
+        $i := 0
+        while i + 8 <= n {
+            state += -7046029254386353131 // 0x9E3779B97F4A7C15
+            $z := state
+            z = (z ^ ((z >> 30) & 0x3FFFFFFFF)) * -4658895280553007687 // 0xBF58476D1CE4E5B9
+            z = (z ^ ((z >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685 // 0x94D049BB133111EB
+            z = z ^ ((z >> 31) & 0x1FFFFFFFF)
+            rt_store(dst + i, 8, z)
+            i += 8
+        }
+        while i < n {
+            state += -7046029254386353131
+            $z := state
+            z = (z ^ ((z >> 33) & 0x7FFFFFFF)) * -4658895280553007687
+            rt_store(dst + i, 1, (z >> 24) & 255)
+            i += 1
+        }
+        if atomic_cas(slot, old, state | 1) {
+            << n
         }
     }
-    $i := 0
-    while i + 8 <= n {
-        state += -7046029254386353131 // 0x9E3779B97F4A7C15
-        $z := state
-        z = (z ^ ((z >> 30) & 0x3FFFFFFFF)) * -4658895280553007687 // 0xBF58476D1CE4E5B9
-        z = (z ^ ((z >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685 // 0x94D049BB133111EB
-        z = z ^ ((z >> 31) & 0x1FFFFFFFF)
-        rt_store(dst + i, 8, z)
-        i += 8
-    }
-    while i < n {
-        state += -7046029254386353131
-        $z := state
-        z = (z ^ ((z >> 33) & 0x7FFFFFFF)) * -4658895280553007687
-        rt_store(dst + i, 1, (z >> 24) & 255)
-        i += 1
-    }
-    set_gword(G_XUOS_RNG, state | 1)
     << n
 }
 

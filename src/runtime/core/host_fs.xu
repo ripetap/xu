@@ -1550,18 +1550,34 @@ pub fn host_rand_u64() int {
         << xv & 9223372036854775807
     }
     $v := 0
-    $r := 0
+    $ok := false
+    vp := rt_addr(&v)
     if host_win() {
-        r = win_random(rt_addr(&v), 8)
+        if win_random(vp, 8) >= 0 {
+            ok = true
+        }
     } else if host_linux() {
-        r = rt_syscall(278, rt_addr(&v), 8, 0, 0, 0, 0)
+        $got := 0
+        $tries := 0
+        while got < 8 && tries < 64 {
+            r := rt_syscall(278, vp + got, 8 - got, 0, 0, 0, 0)
+            if r > 0 {
+                got += r
+            } else if r == -4 {
+                tries += 1
+            } else {
+                <-
+            }
+        }
+        if got == 8 {
+            ok = true
+        }
     } else {
-        r = rt_syscall(500, rt_addr(&v), 8, 0, 0, 0, 0)
-        if r == 0 {
-            r = 8
+        if rt_syscall(500, vp, 8, 0, 0, 0, 0) == 0 {
+            ok = true
         }
     }
-    if r >= 0 {
+    if ok {
         << v & 9223372036854775807
     }
     t := host_now_ns() ^ (host_pid() * 7046029254386353131)

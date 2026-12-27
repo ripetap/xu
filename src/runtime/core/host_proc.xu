@@ -49,7 +49,7 @@ pub fn host_env_list(out int) {
     win_init_args()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    envp := gword(G_ENVP)
+    envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     if envp != 0 {
         $i := 0
         while rt_load(envp + i * 8, 8) != 0 {
@@ -64,7 +64,7 @@ pub fn host_env_list(out int) {
 // Address of the value of environment variable name (descriptor), or 0.
 // Caller must hold G_IO_LOCK when rt_mt_active() is true.
 fn host_env_find_unlocked(name int) int {
-    envp := gword(G_ENVP)
+    envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     if envp == 0 {
         << 0
     }
@@ -161,7 +161,7 @@ pub fn host_setenv(name &string, val &string) string {
     win_init_args()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    envp := gword(G_ENVP)
+    envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     fold_case := host_win()
     $cnt := 0
     $match_idx := -1
@@ -181,7 +181,19 @@ pub fn host_setenv(name &string, val &string) string {
     }
     rt_store(ebuf + name.len + 1 + val.len, 1, 0)
     if match_idx >= 0 {
-        rt_store(envp + match_idx * 8, 8, ebuf)
+        // Copy-on-write so lock-free envp readers never observe an in-place
+        // slot overwrite or freed table/entry buffer (bounded by setenv calls).
+        nenv := alloc((cnt + 1) * 8)
+        for i in 0:cnt {
+            if i == match_idx {
+                rt_store(nenv + i * 8, 8, ebuf)
+            } else {
+                rt_store(nenv + i * 8, 8, rt_load(envp + i * 8, 8))
+            }
+        }
+        rt_store(nenv + cnt * 8, 8, 0)
+        atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
+        set_gword(G_ENVP_OWNED, 1)
     } else {
         ncnt := cnt + 1
         nenv := alloc((ncnt + 1) * 8)
@@ -190,10 +202,7 @@ pub fn host_setenv(name &string, val &string) string {
         }
         rt_store(nenv + cnt * 8, 8, ebuf)
         rt_store(nenv + ncnt * 8, 8, 0)
-        set_gword(G_ENVP, nenv)
-        if gword(G_ENVP_OWNED) != 0 && envp != 0 {
-            free(envp)
-        }
+        atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
         set_gword(G_ENVP_OWNED, 1)
     }
     if host_win() {
@@ -211,20 +220,33 @@ pub fn host_unsetenv(name &string) {
     win_init_args()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    envp := gword(G_ENVP)
+    envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     fold_case := host_win()
     if envp != 0 {
-        $r := 0
-        $w := 0
-        while rt_load(envp + r * 8, 8) != 0 {
-            e := rt_load(envp + r * 8, 8)
+        $cnt := 0
+        $keep := 0
+        while rt_load(envp + cnt * 8, 8) != 0 {
+            e := rt_load(envp + cnt * 8, 8)
             if !env_key_match(e, np, name.len, fold_case) {
-                rt_store(envp + w * 8, 8, e)
-                w += 1
+                keep += 1
             }
-            r += 1
+            cnt += 1
         }
-        rt_store(envp + w * 8, 8, 0)
+        if keep < cnt {
+            // Publish a new array so lock-free readers keep scanning the old one.
+            nenv := alloc((keep + 1) * 8)
+            $w := 0
+            for r in 0:cnt {
+                e := rt_load(envp + r * 8, 8)
+                if !env_key_match(e, np, name.len, fold_case) {
+                    rt_store(nenv + w * 8, 8, e)
+                    w += 1
+                }
+            }
+            rt_store(nenv + w * 8, 8, 0)
+            atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
+            set_gword(G_ENVP_OWNED, 1)
+        }
     }
     if host_win() {
         win_set_env_var(rt_addr(name), 0, true)
@@ -632,18 +654,18 @@ fn host_fork() int {
 }
 
 fn host_execve(path int, argv int) {
-    rt_syscall(host_nr(59, 221), path, argv, gword(G_ENVP), 0, 0, 0)
+    rt_syscall(host_nr(59, 221), path, argv, atomic_load(c_ptr(rt_globals() + G_ENVP * 8)), 0, 0, 0)
 }
 
 fn signal_ensure_state_locked(mt bool) int {
-    $st := gword(G_SIGNAL_STATE)
+    $st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st != 0 {
         << st
     }
     if mt { spin_unlock(G_IO_LOCK) }
     nst := alloc(24 + 16 * 24)
     if mt { spin_lock(G_IO_LOCK) }
-    st = gword(G_SIGNAL_STATE)
+    st = atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st != 0 {
         free(nst)
         << st
@@ -651,7 +673,7 @@ fn signal_ensure_state_locked(mt bool) int {
     rt_store(nst, 8, 16)
     rt_store(nst + 8, 8, 0)
     rt_store(nst + 16, 8, 0)
-    set_gword(G_SIGNAL_STATE, nst)
+    atomic_store(c_ptr(rt_globals() + G_SIGNAL_STATE * 8), nst)
     << nst
 }
 
@@ -772,7 +794,7 @@ fn rt_signal_refresh_after_close() {
 }
 
 fn signal_update_os_hook() {
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st == 0 { << }
     $interest := rt_load(st + 16, 8)
     count := rt_load(st + 8, 8)
@@ -971,7 +993,7 @@ pub fn rt_signal_notify(c chan int, sig int) {
         if mt { spin_unlock(G_IO_LOCK) }
         nst := alloc(24 + ncap * 24)
         if mt { spin_lock(G_IO_LOCK) }
-        cur := gword(G_SIGNAL_STATE)
+        cur := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
         cur_cap := rt_load(cur, 8)
         if cur_cap >= ncap {
             free(nst)
@@ -979,8 +1001,8 @@ pub fn rt_signal_notify(c chan int, sig int) {
             cur_cnt := rt_load(cur + 8, 8)
             mem_copy(nst, cur, 24 + cur_cnt * 24)
             rt_store(nst, 8, ncap)
-            set_gword(G_SIGNAL_STATE, nst)
-            free(cur)
+            atomic_store(c_ptr(rt_globals() + G_SIGNAL_STATE * 8), nst)
+            // Keep old signal state alive for lock-free readers (signal handlers / fork).
         }
     }
 }
@@ -992,7 +1014,7 @@ pub fn rt_signal_stop(c chan int) {
     }
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st == 0 {
         xuos_sig_bump_ops()
         if mt { spin_unlock(G_IO_LOCK) }
@@ -1053,7 +1075,7 @@ pub fn rt_signal_ignored(sig int) bool {
     if sig <= 0 || sig > 31 || sig == 9 {
         << false
     }
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st == 0 {
         << false
     }
@@ -1066,7 +1088,7 @@ pub fn rt_signal_reset(sig int) {
     }
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st == 0 {
         xuos_sig_bump_ops()
         if mt { spin_unlock(G_IO_LOCK) }
@@ -1118,7 +1140,7 @@ pub fn rt_signal_dispatch(sig int) bool {
     xuos_sig_bump_ops()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     if st == 0 {
         if mt { spin_unlock(G_IO_LOCK) }
         << false
@@ -1176,7 +1198,7 @@ pub fn rt_signal_dispatch(sig int) bool {
         if mt { spin_unlock(G_IO_LOCK) }
         buf = alloc(cap * 8)
         if mt { spin_lock(G_IO_LOCK) }
-        st2 := gword(G_SIGNAL_STATE)
+        st2 := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
         if st2 == 0 {
             if mt { spin_unlock(G_IO_LOCK) }
             free(buf)
@@ -1367,7 +1389,7 @@ fn host_kill(pid int, sig int) int {
             << 0
         }
         if sig == 9 {
-            exit_process(137)
+            exit_process_raw(137)
         }
         _ := rt_signal_dispatch(sig)
         << 0
@@ -1378,7 +1400,7 @@ fn host_kill(pid int, sig int) int {
                 << 0
             }
             if sig == 9 || sig == 15 || sig == 2 {
-                exit_process(128 + sig)
+                exit_process_raw(128 + sig)
             }
             << 0
         }
@@ -1425,7 +1447,7 @@ fn host_wait4(pid int, st int, options int) int {
 fn child_restore_watched_signals() {
     interest := gword(G_SIGNAL_INTEREST)
     if interest == 0 { << }
-    st := gword(G_SIGNAL_STATE)
+    st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
     $ignored := 0
     if st != 0 {
         ignored = rt_load(st + 16, 8)
@@ -1838,7 +1860,7 @@ pub fn host_spawn_proc(path &string, args &[]string, dir &string, env &[]string,
         }
         rt_store(argv + nargs * 8, 8, 0)
     }
-    $envp := gword(G_ENVP)
+    $envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     $env_alloc := 0
     $nenv := 0
     if has_env {

@@ -208,20 +208,24 @@ fn map_hash_str_s(p int, n int, seed int) int {
             }
             << map_fold_mul(w ^ seed, n ^ HASH_K1)
         }
+        $sec := (seed ^ HASH_K2) * HASH_K1
+        if sec == 0 {
+            sec = HASH_K2
+        }
         if n <= 16 {
             w0 := rt_load(p, 8)
             w1 := rt_load(p + n - 8, 8)
-            << map_fold_mul(w0 ^ seed ^ HASH_K0, w1 ^ n ^ HASH_K1)
+            << map_fold_mul(w0 ^ seed ^ HASH_K0, w1 ^ n ^ sec)
         }
         $acc := seed ^ (n * HASH_K0)
         $i := 0
         while i + 16 <= n {
-            acc = map_fold_mul(rt_load(p + i, 8) ^ acc, rt_load(p + i + 8, 8) ^ HASH_K1)
+            acc = map_fold_mul(rt_load(p + i, 8) ^ acc, rt_load(p + i + 8, 8) ^ sec)
             i += 16
         }
         w_last0 := rt_load(p + n - 16, 8)
         w_last1 := rt_load(p + n - 8, 8)
-        << map_fold_mul(w_last0 ^ acc ^ HASH_K2, w_last1 ^ n ^ HASH_K0)
+        << map_fold_mul(w_last0 ^ acc ^ HASH_K2, w_last1 ^ n ^ sec ^ HASH_K0)
     }
     $h := -3750763034362895579 ^ seed
     $i := 0

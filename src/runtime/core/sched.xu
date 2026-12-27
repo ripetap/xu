@@ -515,7 +515,7 @@ fn switch_to(from int, to int) {
 fn fatal_deadlock() {
     msg := "fatal error: all tasks are asleep - deadlock!\n"
     write_fd(2, str_ptr(&msg), msg.len)
-    exit_process(2)
+    exit_process_raw(2)
 }
 
 fn enqueue_runnable_locked(s int, mt int, t int) {

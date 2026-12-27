@@ -288,12 +288,16 @@ fn spin_unlock(slot int) {
     spin_unlock_addr(rt_globals() + slot * 8)
 }
 
-pub fn exit_process(code int) {
-    ffi_flush()
+pub fn exit_process_raw(code int) {
     if host_win() {
         win_call(W_EXIT_PROCESS, code, 0, 0, 0, 0, 0)
     }
     rt_syscall(sys_nr_exit(), code, 0, 0, 0, 0, 0)
+}
+
+pub fn exit_process(code int) {
+    ffi_flush()
+    exit_process_raw(code)
 }
 
 pub fn write_fd(fd int, ptr int, n int) int {
@@ -367,7 +371,7 @@ fn fatal_no_memory() {
     msg := "fatal error: out of memory\n"
     // Bypass write_fd / xacp_output_append so OOM under G_IO_LOCK cannot self-deadlock.
     write_raw_stderr(str_ptr(&msg), msg.len)
-    exit_process(2)
+    exit_process_raw(2)
 }
 
 fn mcache_max(c int) int {
@@ -1046,7 +1050,7 @@ fn free_fatal(p int) {
     }
     print_desc(2, rt_addr(&msg), true)
     backtrace(2)
-    exit_process(2)
+    exit_process_raw(2)
 }
 
 fn mem_poison_val(p int, n int, word int) {
