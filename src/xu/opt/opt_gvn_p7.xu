@@ -799,6 +799,7 @@ fn gvn_merge_clear_locals(w $&GvnWork, b int, bad_region bool, rgen int) {
 }
 
 pub fn opt_gvn_with(f $&mir.MFn, w $&GvnWork) bool {
+    if mir.mfn_has_switch(f) { << false }
     nb := f.blocks.len
     nt := f.temps.len
     nl := f.locals.len

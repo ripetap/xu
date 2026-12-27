@@ -545,3 +545,21 @@ pub fn mfn_reach_has_addr(f &MFn) bool {
     }
     << false
 }
+
+pub fn mfn_has_switch(f &MFn) bool {
+    for bi in 0:f.blocks.len {
+        if f.blocks[bi].tkind == TKIND_SWITCH {
+            << true
+        }
+    }
+    << false
+}
+
+pub fn mfn_has_ret2(f &MFn) bool {
+    for bi in 0:f.blocks.len {
+        if f.blocks[bi].tkind == TKIND_RETURN && f.blocks[bi].tb != -1 {
+            << true
+        }
+    }
+    << false
+}

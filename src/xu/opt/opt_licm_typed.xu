@@ -19,6 +19,7 @@ pub fn opt_licm_typed_with_calls(f $&mir.MFn, w $&LicmWork, gw &GvnWork) bool {
 }
 
 fn licm_typed_impl(f $&mir.MFn, w $&LicmWork, use_gvn bool, gw &GvnWork) bool {
+    if mir.mfn_has_switch(f) { << false }
     licm_dom_invalidate(w)
     nb0 := f.blocks.len
     $nt := f.temps.len
@@ -559,6 +560,7 @@ fn iv_insert_after(f $&mir.MFn, blk int, after_ii int, ins mir.MInstr) int {
 }
 
 fn opt_iv_sr_with(f $&mir.MFn, w $&LicmWork) bool {
+    if mir.mfn_has_switch(f) { << false }
     licm_dom_invalidate(w)
     nt := f.temps.len
     nl := f.locals.len

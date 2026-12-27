@@ -187,6 +187,28 @@ fn pm_invalidate_par_gvn_pool(pm $&PassManager) {
     pm.par_gvn_len = 0
 }
 
+fn pm_snapshot_nparams(u &mir.Mir) []int {
+    $out := []int{}
+    out.reserve(u.fns.len)
+    for fi in 0:u.fns.len {
+        out.push(u.fns[fi].nparams)
+    }
+    << out
+}
+
+fn pm_invalidate_gvn_summaries_for(pm $&PassManager, u &mir.Mir, np_before &[]int) {
+    if pm.gvn_w.call_writes.len == 0 { << }
+    $changed := false
+    for fi in 0:u.fns.len {
+        if fi < np_before.len && u.fns[fi].nparams != np_before[fi] {
+            pm.gvn_w.call_effects.put(&u.fns[fi].label, -1)
+            pm.gvn_w.call_noesc.put(&u.fns[fi].label, 0)
+            changed = true
+        }
+    }
+    if changed { pm_invalidate_par_gvn_pool(pm) }
+}
+
 pub fn pass_manager_release(pm $&PassManager) {
     pm_invalidate_par_gvn_pool(pm)
     pm.gvn_w = gvn_work_new()
@@ -758,7 +780,9 @@ pub fn pm_run_mid_pipeline(
                         imm_ch1 := opt_imm_ref_const_prop_ex(mir_unit, fn_in_cache_closure, inl_skip_entries)
                         pm_ps_u($&pm.stats, PS_IMM_REF_CONST_PROP, &imm_ch1, fn_hit)
                         pm_run_changed_fold_gvn_par(pm, mir_unit, fn_hit, &imm_ch1, true)
+                        dpe_np1 := pm_snapshot_nparams(mir_unit)
                         dpe_ch1 := opt_dead_param_elim_ex(mir_unit, fn_in_cache_closure, inl_skip_entries)
+                        pm_invalidate_gvn_summaries_for(pm, mir_unit, &dpe_np1)
                         pm_ps_u($&pm.stats, PS_DEAD_PARAM_ELIM, &dpe_ch1, fn_hit)
                         pm_run_changed_fold_gvn_par(pm, mir_unit, fn_hit, &dpe_ch1, true)
                     }
@@ -861,7 +885,9 @@ pub fn pm_run_mid_pipeline(
                     }
                 }
             }
+            dpe_np2 := pm_snapshot_nparams(mir_unit)
             dpe_ch2 := opt_dead_param_elim_ex(mir_unit, fn_in_cache_closure, inl_skip_entries)
+            pm_invalidate_gvn_summaries_for(pm, mir_unit, &dpe_np2)
             pm_ps_u($&pm.stats, PS_DEAD_PARAM_ELIM, &dpe_ch2, fn_hit)
             pm_run_changed_fold_gvn_par(pm, mir_unit, fn_hit, &dpe_ch2, true)
         }
@@ -994,6 +1020,11 @@ pub fn pm_run_post_dfe(
         if fi < fn_hit.len && fn_hit[fi] { -> }
         $pt0 := pm_pt_t0(&pt)
         $has_be := pm_fn_has_backedge(&mir_unit.fns[fi])
+        if has_be && pm.cfg.opt64 && (pm.cfg.is_arm64 || pm.cfg.is_x64) && pm_ps_b($&pm.stats, PS_BIT_SCAN_LOOPS, opt_bit_scan_loops($&mir_unit.fns[fi])) {
+            simplify_cfg($&mir_unit.fns[fi])
+            pm_fold_gvn(pm, $&mir_unit.fns[fi], true)
+            has_be = pm_fn_has_backedge(&mir_unit.fns[fi])
+        }
         if pm.cfg.opt64 {
             pm_pt_step($&pt, PT_POST_FUSE_LOOPS, $&pt0)
             if (pm.cfg.is_arm64 || pm.cfg.is_x64) && pm_ps_b($&pm.stats, PS_COMBINE_LE_BYTE_LOADS, opt_combine_le_byte_loads_arch($&mir_unit.fns[fi], pm.cfg.is_arm64)) {

@@ -600,6 +600,7 @@ pub fn opt_pingpong_loop_fixed_slice(f $&mir.MFn) bool {
 }
 
 pub fn opt_pingpong_loop_fixed_slice_ex(f $&mir.MFn, allow_non_entry_init bool) bool {
+    if mir.mfn_has_ret2(f) { << false }
     nb := f.blocks.len
     nt := f.temps.len
     nl := f.locals.len

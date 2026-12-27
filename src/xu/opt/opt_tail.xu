@@ -215,6 +215,7 @@ fn tail_emit(f $&mir.MFn, b int, kind int, a int, bb int, c int, d int) {
 }
 
 pub fn opt_tail(f $&mir.MFn) bool {
+    if mir.mfn_has_switch(f) { << false }
     if f.is_extern || f.is_naked || f.is_interrupt || f.blocks.len == 0 || f.label.len == 0 {
         << false
     }

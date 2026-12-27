@@ -209,6 +209,7 @@ fn ce_analyze_locals(
     }
 
     // Propagate raw_data_owner through copies and pointer arithmetic before auditing escapes.
+    $rd_conv := false
     for _ in 0:6 {
         $rd_changed := false
         for bi in 0:nb {
@@ -265,7 +266,10 @@ fn ce_analyze_locals(
                 ii = ins.next
             }
         }
-        if !rd_changed { <- }
+        if !rd_changed { rd_conv = true  <- }
+    }
+    if !rd_conv {
+        for l in 0:nl { local_bad_fresh[l] = true }
     }
 
     // Also audit that data pointers loaded from fresh buffers never escape or get stored into other descriptors/memory.
@@ -1789,6 +1793,7 @@ fn ce_elide_zero_cap_frees(f $&mir.MFn, gw &GvnWork) bool {
 }
 
 pub fn opt_clone_elide(f $&mir.MFn, gw &GvnWork) bool {
+    if mir.mfn_has_switch(f) || mir.mfn_has_ret2(f) { << false }
     if f.blocks.len == 0 || f.blocks.len > GVN_MAX_BLOCKS ||
        f.instrs.len == 0 || f.instrs.len > GVN_MAX_INSTRS ||
        f.locals_nslots.len == 0 {

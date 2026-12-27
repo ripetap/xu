@@ -696,7 +696,7 @@ fn dmv_bounds_at(f &mir.MFn, dt &DomTree, in_deg &[]int, def_cnt &[]int, def_blk
 }
 
 pub fn opt_divmod_vrp_trap_elide(f $&mir.MFn) bool {
-    if f.blocks.len == 0 || f.instrs.len == 0 { << false }
+    if f.blocks.len == 0 || f.instrs.len == 0 || mir.mfn_has_switch(f) { << false }
     $has_vdm0 := false
     for ii0 in 0:f.instrs.len {
         ins0 := &f.instrs[ii0]
@@ -1631,7 +1631,7 @@ pub fn opt_divmod_vrp_trap_elide(f $&mir.MFn) bool {
 // into `a - (a / b) * b` for signed (`""`) and unsigned (`"u"`) modes once
 // LICM, GVN, and late inlining have unified operands across blocks.
 pub fn opt_fold_dom_mod(f $&mir.MFn) bool {
-    if f.blocks.len == 0 || f.instrs.len == 0 { << false }
+    if f.blocks.len == 0 || f.instrs.len == 0 || mir.mfn_has_switch(f) { << false }
     $has_vdiv := false
     $has_vmod := false
     for ii in 0:f.instrs.len {

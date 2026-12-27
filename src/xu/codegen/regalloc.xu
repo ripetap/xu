@@ -435,7 +435,9 @@ fn ra_fp_mask(f &mir.MFn, cand &[]bool) []bool {
         }
     }
     // Propagate int_only across plain copies/locals/selects so mixed values stay GPR.
-    for _ in 0:8 {
+    $it_io := 0
+    while it_io < nt + nl + 1 {
+        it_io += 1
         $ch := false
         for bi in 0:f.blocks.len {
             $ii := f.blocks[bi].head
@@ -540,7 +542,9 @@ fn ra_fp_mask(f &mir.MFn, cand &[]bool) []bool {
             ii = ins.next
         }
     }
-    for _ in 0:8 {
+    $it_fp := 0
+    while it_fp < nt + nl + 1 {
+        it_fp += 1
         $ch := false
         for bi in 0:f.blocks.len {
             $ii := f.blocks[bi].head

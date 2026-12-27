@@ -1766,6 +1766,7 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
             masks.push(m)
         }
     }
+    $outer_conv := false
     for _ in 0:4 {
         $shrunk := false
         for fi in 0:nf {
@@ -1778,6 +1779,7 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
             for _ in 0:nt { p_mask.push(0) }
             $l_mask := []int{}
             for _ in 0:nl { l_mask.push(0) }
+            $inner_conv := false
             for _ in 0:3 {
                 $prog := false
                 for bi in 0:f.blocks.len {
@@ -1827,7 +1829,12 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
                         ii = ins.next
                     }
                 }
-                if !prog { <- }
+                if !prog { inner_conv = true  <- }
+            }
+            if !inner_conv {
+                masks[fi] = 0
+                shrunk = true
+                ->
             }
             $esc := 0
             for bi in 0:f.blocks.len {
@@ -1890,7 +1897,10 @@ fn gvn_compute_call_noesc(w $&GvnWork, unit &mir.Mir, pre_summaries &[]GvnFnSumm
                 shrunk = true
             }
         }
-        if !shrunk { <- }
+        if !shrunk { outer_conv = true  <- }
+    }
+    if !outer_conv {
+        for fi in 0:nf { masks[fi] = 0 }
     }
     for fi in 0:nf {
         if !bad[fi] {

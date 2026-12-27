@@ -58,6 +58,7 @@ fn hs_val_in_bounds(
 // preheader guard (`0 <= i0 < n <= 4611686018427387900 && n <= len_k`) to eliminate all
 // in-bounds array checks on `i`, `l`, `r = l + 1`, and child-selected locals like `best`.
 fn version_heap_sift_loop(f $&mir.MFn, lp &mir.LoopInfo, addr_taken &[]bool, gvn_w &GvnWork) bool {
+    if mir.mfn_has_switch(f) { << false }
     h := lp.header
     hb := ~f.blocks[h]
     if hb.tkind != mir.TKIND_BRANCH || hb.tb == hb.tc {

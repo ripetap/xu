@@ -1382,7 +1382,7 @@ fn ifc_try_checked_ptr_load(f $&mir.MFn, bi int, w $&IfcWork) bool {
 
 // Returns how many branches it converted, reusing workspace w across functions.
 pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
-    if f.blocks.len < 3 {
+    if f.blocks.len < 3 || mir.mfn_has_switch(f) || mir.mfn_has_ret2(f) {
         << 0
     }
     $count := 0

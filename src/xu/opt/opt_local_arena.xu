@@ -290,6 +290,7 @@ fn r18_loc_slot_read(
 // shared arena base pointer so hot loops share one base register and CSE
 // indexed address calculations across parallel arrays.
 pub fn opt_coalesce_stack_arena_ex(f $&mir.MFn, allow_entry_128k bool, can_bss bool, extra_bss $&int) bool {
+    if mir.mfn_has_ret2(f) { << false }
     nb := f.blocks.len
     nt := f.temps.len
     nl := f.locals.len

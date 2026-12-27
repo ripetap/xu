@@ -713,6 +713,7 @@ fn dc_path_no_store(f &mir.MFn, start_b int, end_b int, gb int, store_mark &[]in
 // True when every reachable use of single-def temp t is an equality/inequality
 // compare against 0 (so x % 2^k and x & (2^k - 1) are indistinguishable).
 fn dc_mod_zero_cmp_only(f &mir.MFn, reach &[]bool, def_cnt &[]int, t int) bool {
+    if mir.mfn_has_switch(f) { << false }
     if t < 0 || t >= def_cnt.len || def_cnt[t] != 1 {
         << false
     }
@@ -927,7 +928,7 @@ fn dc_guarded_nn(f &mir.MFn, reach &[]bool, def_cnt &[]int, def_blk &[]int, def_
         }
         cond_ii := def_ii[cond]
         cins := &f.instrs[cond_ii]
-        if cins.kind != mir.MI_BIN {
+        if cins.kind != mir.MI_BIN || mir.mfn_sval_len(f, cins.sym) != 0 {
             ->
         }
         op := cins.b
@@ -1070,7 +1071,7 @@ fn dc_match_cmp_const(f &mir.MFn, def_cnt &[]int, def_ii &[]int, cond int, out_c
     cii := def_ii[cond]
     if cii < 0 { << false }
     cins := &f.instrs[cii]
-    if cins.kind != mir.MI_BIN || cins.b < mir.BIN_EQ || cins.b > mir.BIN_GE { << false }
+    if cins.kind != mir.MI_BIN || cins.b < mir.BIN_EQ || cins.b > mir.BIN_GE || mir.mfn_sval_len(f, cins.sym) != 0 { << false }
     if cins.c >= 0 && cins.d <= -2 && (0 - cins.d - 2) < f.consts.len {
         *out_cop = cins.b
         *out_x = opt_peel_copy(f, def_cnt, def_ii, cins.c)
