@@ -607,6 +607,8 @@ fn d12_dxgi_format(fmt int) int {
     if fmt == 23 { << 35 } // R16G16_UNORM
     if fmt == 24 { << 11 } // R16G16B16A16_UNORM
     if fmt == 25 { << 24 } // R10G10B10A2_UNORM
+    if fmt == 26 { << 45 } // D24_UNORM_S8_UINT
+    if fmt == 27 { << 20 } // D32_FLOAT_S8X24_UINT
     << 0
 }
 

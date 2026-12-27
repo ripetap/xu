@@ -35,6 +35,8 @@ struct XuWebViewPlugin {
   bool magnify = true;
   std::string last_url;
   std::string last_html;
+  bool allow_next_nav = false;
+  std::string app_host;
   uint64_t native_revision=UINT64_MAX;
   int last_progress = -1;
 };
@@ -150,11 +152,9 @@ static std::string read_tmp_all(XuWebViewPlugin *p, const char *name) {
 static bool pack_bytes(const char *rel, std::string &out);
 
 static std::string load_bridge_js(XuWebViewPlugin *p) {
-  std::string out;
-  if (pack_bytes("__xu/bridge.js", out) && !out.empty()) return out;
-  if (pack_bytes("/__xu/bridge.js", out) && !out.empty()) return out;
-  out = read_tmp_all(p, "xu_ui_bridge.js");
-  if (!out.empty()) return out;
+  // Always use the host-embedded XWV1/XWO1 binary invoke2 bridge so stale
+  // packed/tmp text/xun __xu/bridge.js files cannot shadow it.
+  (void)p;
   return std::string(kXuBridgeJs);
 }
 
@@ -613,6 +613,50 @@ static void emit_progress(XuWebViewPlugin *p, int pct) {
   eval_raw(p, js, false);
 }
 
+static std::string extract_host_no_port(const std::string &u) {
+  size_t start = u.find("://");
+  if (start == std::string::npos) return "";
+  start += 3;
+  size_t end = u.find_first_of("/?#", start);
+  std::string host = (end == std::string::npos) ? u.substr(start) : u.substr(start, end - start);
+  size_t at = host.rfind('@');
+  if (at != std::string::npos) host = host.substr(at + 1);
+  if (!host.empty() && host.front() == '[') {
+    size_t rb = host.find(']');
+    if (rb != std::string::npos) host = host.substr(1, rb - 1);
+  } else {
+    size_t colon = host.rfind(':');
+    if (colon != std::string::npos) host = host.substr(0, colon);
+  }
+  for (char &c : host)
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+  return host;
+}
+
+static bool is_same_or_sub_domain(const std::string &host, const std::string &ref) {
+  if (host.empty() || ref.empty()) return false;
+  if (host == ref) return true;
+  size_t last_dot = ref.rfind('.');
+  if (last_dot == std::string::npos || last_dot == 0) return false;
+  size_t prev_dot = ref.rfind('.', last_dot - 1);
+  std::string base = (prev_dot == std::string::npos) ? ref : ref.substr(prev_dot + 1);
+  if (base.empty() || base.find('.') == std::string::npos) return false;
+  if (host == base) return true;
+  std::string suffix = "." + base;
+  return host.size() > suffix.size() &&
+         host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static void navigate_url_internal(XuWebViewPlugin *p, const std::string &url) {
+  if (!p || !p->webview || url.empty()) return;
+  p->allow_next_nav = true;
+  std::string h = extract_host_no_port(url);
+  if (!h.empty()) p->app_host = h;
+  std::wstring wu;
+  utf8_to_wide(url.c_str(), wu);
+  p->webview->Navigate(wu.c_str());
+}
+
 struct NavStartingHandler
     : public ComHandler<ICoreWebView2NavigationStartingEventHandler,
                         &IID_ICoreWebView2NavigationStartingEventHandler> {
@@ -627,25 +671,24 @@ struct NavStartingHandler
     plugin->last_progress = -1;
     host_event(plugin, "loading");
     host_event(plugin, "progress\t0");
+    if (plugin->allow_next_nav) {
+      plugin->allow_next_nav = false;
+      emit_progress(plugin, 0);
+      return S_OK;
+    }
     LPWSTR uri = nullptr;
     if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
       std::string u;
       wide_to_utf8(uri, u);
       CoTaskMemFree(uri);
-      // External http(s) off localhost → shell open + cancel (link-like).
+      // External http(s) off localhost/app domain → shell open + cancel (link-like).
       BOOL user = FALSE;
       args->get_IsUserInitiated(&user);
       if (user && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0)) {
-        std::string host;
-        size_t start = u.find("://");
-        if (start != std::string::npos) {
-          start += 3;
-          size_t end = u.find_first_of("/?#", start);
-          host = (end == std::string::npos) ? u.substr(start) : u.substr(start, end - start);
-          for (char &c : host)
-            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        }
-        if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+        std::string host = extract_host_no_port(u);
+        bool is_local = (host == "127.0.0.1" || host == "localhost" || host == "::1");
+        bool is_app_dom = (!plugin->app_host.empty() && is_same_or_sub_domain(host, plugin->app_host));
+        if (!is_local && !is_app_dom) {
           std::string path = u;
           size_t path_i = u.find('/', u.find("://") + 3);
           if (path_i != std::string::npos) path = u.substr(path_i);
@@ -745,12 +788,16 @@ struct NewWindowHandler
       wide_to_utf8(uri, u);
       CoTaskMemFree(uri);
       if (allowed_external_uri_win(u)) {
-        std::wstring wu;
-        utf8_to_wide(u.c_str(), wu);
-        ShellExecuteW(NULL, L"open", wu.c_str(), NULL, NULL, SW_SHOWNORMAL);
-        if (plugin) {
-          std::string ev = "external_nav\t" + u;
-          host_event(plugin, ev.c_str());
+        std::string host = extract_host_no_port(u);
+        bool is_local = (host == "127.0.0.1" || host == "localhost" || host == "::1");
+        if (!is_local) {
+          std::wstring wu;
+          utf8_to_wide(u.c_str(), wu);
+          ShellExecuteW(NULL, L"open", wu.c_str(), NULL, NULL, SW_SHOWNORMAL);
+          if (plugin) {
+            std::string ev = "external_nav\t" + u;
+            host_event(plugin, ev.c_str());
+          }
         }
       }
     }
@@ -868,8 +915,8 @@ static void eval_raw(XuWebViewPlugin *p, const char *js_utf8, bool want_result) 
 static void load_native_page(XuWebViewPlugin *p) {
   if(!p->webview)return;uint64_t revision=xu_ui_native_view_revision(p->host.canvas_id,p->host.canvas_generation);if(revision==p->native_revision)return;p->native_revision=revision;
   char url[8192];host_read_trim(p,"xu_ui_page.url",url,sizeof(url));auto html=read_tmp_all(p,"xu_ui_page.html");std::wstring wide;
-  if(url[0]){p->last_url=url;p->last_html=html;utf8_to_wide(url,wide);p->webview->Navigate(wide.c_str());}
-  else if(!html.empty()){p->last_url="xu://app/";p->last_html=html;p->webview->Navigate(L"xu://app/");}
+  if(url[0]){p->last_url=url;p->last_html=html;navigate_url_internal(p,url);}
+  else if(!html.empty()){p->last_url="xu://app/";p->last_html=html;navigate_url_internal(p,"xu://app/");}
 }
 static void load_initial(XuWebViewPlugin *p) {
   if(p->host.canvas_id!=p->host.window_id){load_native_page(p);return;}
@@ -897,43 +944,41 @@ static void load_initial(XuWebViewPlugin *p) {
       const char *sch = strstr(url, "://");
       const char *slash = sch ? strchr(sch + 3, '/') : nullptr;
       std::string mapped = std::string("xu://app") + (slash ? slash : "/");
-      utf8_to_wide(mapped.c_str(), wu);
       p->last_url = mapped;
+      wv_log("xu_webview: Navigate xu:// (or mapped)");
+      navigate_url_internal(p, mapped);
     } else {
-      utf8_to_wide(url, wu);
+      wv_log("xu_webview: Navigate xu:// (or mapped)");
+      navigate_url_internal(p, url);
     }
-    wv_log("xu_webview: Navigate xu:// (or mapped)");
-    p->webview->Navigate(wu.c_str());
     return;
   }
   if (scheme[0] == 'x' && !remote) {
     p->last_url = "xu://app/";
     p->last_html.clear();
     wv_log("xu_webview: Navigate xu://app/ (scheme flag)");
-    p->webview->Navigate(L"xu://app/");
+    navigate_url_internal(p, "xu://app/");
     return;
   }
   if (url[0]) {
     p->last_url = url;
     p->last_html.clear();
-    std::wstring wu;
-    utf8_to_wide(url, wu);
     wv_log("xu_webview: Navigate remote/other url");
-    p->webview->Navigate(wu.c_str());
+    navigate_url_internal(p, url);
     return;
   }
   if (html[0]) {
-    p->last_html = html;
+    p->last_html = html.data();
     p->last_url.clear();
     std::wstring wh;
-    utf8_to_wide(html, wh);
+    utf8_to_wide(html.data(), wh);
     wv_log("xu_webview: NavigateToString html");
     p->webview->NavigateToString(wh.c_str());
   } else if (scheme[0] == 'x') {
     p->last_url = "xu://app/";
     p->last_html.clear();
     wv_log("xu_webview: Navigate xu://app/ (fallback)");
-    p->webview->Navigate(L"xu://app/");
+    navigate_url_internal(p, "xu://app/");
   }
 }
 
@@ -1385,9 +1430,7 @@ static void drain_page(XuWebViewPlugin *p) {
   if (url[0] && p->last_url != url) {
     p->last_url = url;
     p->last_html.clear();
-    std::wstring wu;
-    utf8_to_wide(url, wu);
-    p->webview->Navigate(wu.c_str());
+    navigate_url_internal(p, url);
     return;
   }
   if (html[0] && p->last_html != html.data()) {

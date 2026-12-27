@@ -257,6 +257,21 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
         if desc.has_depth && desc.depth_test { ffi.write_u32(psd, 496, u32(1)) }
         if desc.has_depth && desc.depth_write { ffi.write_u32(psd, 500, u32(1)) }
         ffi.write_u32(psd, 504, d12_cmp_func(desc.depth_compare))
+        if desc.has_depth && desc.stencil_enable {
+            ffi.write_u32(psd, 508, u32(1)) // StencilEnable
+            ffi.write_u8(psd, 512, u8(desc.stencil_read_mask & 255))
+            ffi.write_u8(psd, 513, u8(desc.stencil_write_mask & 255))
+            // FrontFace @ 516 (D3D12_STENCIL_OP = Xu stencil op + 1)
+            ffi.write_u32(psd, 516, u32(desc.stencil_front_fail + 1))
+            ffi.write_u32(psd, 520, u32(desc.stencil_front_depth_fail + 1))
+            ffi.write_u32(psd, 524, u32(desc.stencil_front_pass + 1))
+            ffi.write_u32(psd, 528, d12_cmp_func(desc.stencil_front_compare))
+            // BackFace @ 532
+            ffi.write_u32(psd, 532, u32(desc.stencil_back_fail + 1))
+            ffi.write_u32(psd, 536, u32(desc.stencil_back_depth_fail + 1))
+            ffi.write_u32(psd, 540, u32(desc.stencil_back_pass + 1))
+            ffi.write_u32(psd, 544, d12_cmp_func(desc.stencil_back_compare))
+        }
         if desc.has_depth { ffi.write_u32(psd, 612, u32(d12_dxgi_format(desc.depth_format))) }
 
         // InputLayout @ 552
@@ -947,8 +962,11 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
                 dsv_h = d12_dsv_cpu(d, 0)
                 d12_create_rtv_dsv(d12_vt(dev, 21), dev, ffi.read_ptr(dtx, D12TR_RES), ffi.null(), dsv_h)
                 has_d = true
-                if depth.load_op == LOAD_OP_CLEAR {
-                    d12_cl_clr_dsv(d12_vt(cl, 47), cl, dsv_h, u32(1), f32(depth.clear_depth), u8(0), u32(0), ffi.null())
+                $cflags := u32(0)
+                if depth.load_op == LOAD_OP_CLEAR { cflags = cflags | u32(1) }
+                if gpu_is_stencil_format(ffi.read_i64(dtx, D12TR_FMT)) && depth.stencil_load_op == LOAD_OP_CLEAR { cflags = cflags | u32(2) }
+                if cflags != u32(0) {
+                    d12_cl_clr_dsv(d12_vt(cl, 47), cl, dsv_h, cflags, f32(depth.clear_depth), u8(depth.clear_stencil & 255), u32(0), ffi.null())
                 }
             }
         }
@@ -1210,6 +1228,17 @@ pub fn be_gpu_render_set_scissor(dev_id int, cmd_id int, x int, y int, w int, h 
         cl := ffi.read_ptr(cmd, D12CR_CL)
         d12_cl_set_arr(d12_vt(cl, 22), cl, u32(1), sc)
         ffi.free(sc)
+    }
+    << 0
+}
+
+pub fn be_gpu_render_set_stencil_ref(dev_id int, cmd_id int, ref_val int) int {
+    d := d12_find_dev(dev_id)
+    cmd := d12_find_cmd(d, cmd_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) { << 0 }
+    unsafe {
+        cl := ffi.read_ptr(cmd, D12CR_CL)
+        d12_cl_set_u32(d12_vt(cl, 24), cl, u32(ref_val & 255))
     }
     << 0
 }

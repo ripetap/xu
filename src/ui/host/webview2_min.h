@@ -39,6 +39,7 @@ typedef enum COREWEBVIEW2_COOKIE_SAME_SITE_KIND {
 } COREWEBVIEW2_COOKIE_SAME_SITE_KIND;
 
 // Opaque forwards for types we only pass as pointers.
+struct ICoreWebView2HttpHeadersCollectionIterator;
 struct ICoreWebView2HttpRequestHeaders;
 struct ICoreWebView2HttpResponseHeaders;
 struct ICoreWebView2Deferral;
@@ -256,6 +257,18 @@ MIDL_INTERFACE("ab00b74c-15f1-4646-80e8-e76341d25d71")
         virtual HRESULT STDMETHODCALLTYPE Invoke(
             ICoreWebView2 *sender,
             ICoreWebView2WebResourceRequestedEventArgs *args) = 0;
+    };
+
+MIDL_INTERFACE("e86cac0e-5523-465c-b536-8fb9fc8c8c60")
+    ICoreWebView2HttpRequestHeaders : public IUnknown
+    {
+    public:
+        virtual HRESULT STDMETHODCALLTYPE GetHeader(LPCWSTR name, LPWSTR *value) = 0;
+        virtual HRESULT STDMETHODCALLTYPE GetHeaders(LPCWSTR name, ICoreWebView2HttpHeadersCollectionIterator **iterator) = 0;
+        virtual HRESULT STDMETHODCALLTYPE Contains(LPCWSTR name, BOOL *contains) = 0;
+        virtual HRESULT STDMETHODCALLTYPE SetHeader(LPCWSTR name, LPCWSTR value) = 0;
+        virtual HRESULT STDMETHODCALLTYPE RemoveHeader(LPCWSTR name) = 0;
+        virtual HRESULT STDMETHODCALLTYPE GetIterator(ICoreWebView2HttpHeadersCollectionIterator **iterator) = 0;
     };
 
 MIDL_INTERFACE("97055cd4-512c-4264-8b5f-e3f446cea6a5")

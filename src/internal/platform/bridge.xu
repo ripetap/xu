@@ -112,6 +112,9 @@ pub fn window_state(id int, output $&[]int) int {
 pub fn window_safe_area(id int, output $&[]int) int {
     if output.len != 4 { << fail("safe area requires four output words") }
     clear_error()
+    if mobile_host_mode() != 0 && mobile_host_read_safe_area(output) {
+        << 0
+    }
     snap := be_window_state(id)
     if error_len() > 0 { << -1 }
     output[0] = 0
@@ -947,7 +950,7 @@ fn tex_xfer_upload(owner int, dm c_ptr, id int, slice int, level int, bytes &[]u
         lvls := ffi.read_i64(tm, TM_LEVELS)
         tt := ffi.read_i64(tm, TM_TYPE)
         d_or_l := ffi.read_i64(tm, TM_D)
-        if fmt == 13 || level < 0 || level >= lvls || slice < 0 {
+        if gpu_is_depth_format(fmt) || level < 0 || level >= lvls || slice < 0 {
             << fail("invalid GPU texture upload target")
         }
         if (tt == TEX_TYPE_2D_ARRAY || tt == TEX_TYPE_CUBE) && slice >= d_or_l {
@@ -1002,7 +1005,7 @@ fn tex_xfer_download(owner int, dm c_ptr, id int, slice int, level int, size int
         lvls := ffi.read_i64(tm, TM_LEVELS)
         tt := ffi.read_i64(tm, TM_TYPE)
         d_or_l := ffi.read_i64(tm, TM_D)
-        if fmt == 13 || level < 0 || level >= lvls || slice < 0 {
+        if gpu_is_depth_format(fmt) || level < 0 || level >= lvls || slice < 0 {
             << fail("invalid GPU texture download target")
         }
         if (tt == TEX_TYPE_2D_ARRAY || tt == TEX_TYPE_CUBE) && slice >= d_or_l {
@@ -1074,7 +1077,7 @@ pub fn texture_upload_ptr(owner int, id int, level int, src_ptr c_ptr, src_strid
         fmt := ffi.read_i64(tm, TM_FMT)
         lvls := ffi.read_i64(tm, TM_LEVELS)
         tt := ffi.read_i64(tm, TM_TYPE)
-        if ffi.is_null(src_ptr) || level < 0 || level >= lvls || tt != TEX_TYPE_2D || fmt == 13 {
+        if ffi.is_null(src_ptr) || level < 0 || level >= lvls || tt != TEX_TYPE_2D || gpu_is_depth_format(fmt) {
             << fail("invalid GPU texture pointer upload target")
         }
         mw := mip_extent(ffi.read_i64(tm, TM_W), level)
@@ -1195,7 +1198,7 @@ pub fn shader_new(owner int, stage int, format int, samplers int, sizes &[]int, 
 
 pub fn pipeline_targets_new(owner int, vertex int, fragment int, targets &[]int, state &[]int, vertices &[]int, attributes &[]int) int {
     if ffi.is_null(dm_require(owner)) { << -1 }
-    if state.len != 8 || (targets.len % 2) != 0 || (vertices.len % 3) != 0 || (attributes.len % 4) != 0 {
+    if (state.len != 8 && state.len != 19) || (targets.len % 2) != 0 || (vertices.len % 3) != 0 || (attributes.len % 4) != 0 {
         << fail("invalid GPU graphics pipeline descriptor")
     }
     $ctargets := []GpuColorTargetDesc{}
@@ -1220,6 +1223,30 @@ pub fn pipeline_targets_new(owner int, vertex int, fragment int, targets &[]int,
         })
     }
     dfmt := state[1]
+    $st_en := false
+    $st_rm := 255
+    $st_wm := 255
+    $st_fc := CMP_ALWAYS
+    $st_ff := STENCIL_OP_KEEP
+    $st_fd := STENCIL_OP_KEEP
+    $st_fp := STENCIL_OP_KEEP
+    $st_bc := CMP_ALWAYS
+    $st_bf := STENCIL_OP_KEEP
+    $st_bd := STENCIL_OP_KEEP
+    $st_bp := STENCIL_OP_KEEP
+    if state.len == 19 {
+        st_en = state[8] != 0
+        st_rm = state[9] & 255
+        st_wm = state[10] & 255
+        st_fc = state[11]
+        st_ff = state[12]
+        st_fd = state[13]
+        st_fp = state[14]
+        st_bc = state[15]
+        st_bf = state[16]
+        st_bd = state[17]
+        st_bp = state[18]
+    }
     pd := GpuGraphicsPipelineDesc{
         vertex_shader: vertex,
         fragment_shader: fragment,
@@ -1233,13 +1260,24 @@ pub fn pipeline_targets_new(owner int, vertex int, fragment int, targets &[]int,
         depth_compare: state[5],
         topology: state[2],
         cull_mode: state[3],
-        front_face: state[4]
+        front_face: state[4],
+        stencil_enable: st_en,
+        stencil_read_mask: st_rm,
+        stencil_write_mask: st_wm,
+        stencil_front_compare: st_fc,
+        stencil_front_fail: st_ff,
+        stencil_front_depth_fail: st_fd,
+        stencil_front_pass: st_fp,
+        stencil_back_compare: st_bc,
+        stencil_back_fail: st_bf,
+        stencil_back_depth_fail: st_bd,
+        stencil_back_pass: st_bp
     }
     << be_gpu_graphics_pipeline_create(owner, &pd)
 }
 
 pub fn pipeline_new(owner int, vertex int, fragment int, state &[]int, vertices &[]int, attributes &[]int) int {
-    if state.len != 8 { << fail("invalid GPU pipeline state") }
+    if state.len != 8 && state.len != 19 { << fail("invalid GPU pipeline state") }
     targets := [state[0], state[7]]
     << pipeline_targets_new(owner, vertex, fragment, &targets, state, vertices, attributes)
 }
@@ -1357,7 +1395,7 @@ pub fn pass_begin_targets(owner int, id int, colors_desc &[]int, depth_desc &[]i
     if ffi.is_null(dm) { << -1 }
     e := em_find(dm, id)
     if ffi.is_null(e) { << fail("closed, foreign or invalid GPU command encoder") }
-    if (colors_desc.len % 5) != 0 || depth_desc.len != 3 { << fail("invalid GPU render pass target descriptors") }
+    if (colors_desc.len % 5) != 0 || (depth_desc.len != 3 && depth_desc.len != 6) { << fail("invalid GPU render pass target descriptors") }
     ccnt := colors_desc.len / 5
     $colors := []GpuColorAttachment{}
     for i in 0:ccnt {
@@ -1381,7 +1419,18 @@ pub fn pass_begin_targets(owner int, id int, colors_desc &[]int, depth_desc &[]i
         })
     }
     has_depth := depth_desc[0] != 0
-    da := GpuDepthAttachment{texture: depth_desc[0], load_op: depth_desc[1], store_op: depth_desc[2], clear_depth: clear_depth}
+    $slo := depth_desc[1]
+    $sso := depth_desc[2]
+    $cs := 0
+    if depth_desc.len == 6 {
+        slo = depth_desc[3]
+        sso = depth_desc[4]
+        cs = depth_desc[5] & 255
+    }
+    da := GpuDepthAttachment{
+        texture: depth_desc[0], load_op: depth_desc[1], store_op: depth_desc[2], clear_depth: clear_depth,
+        stencil_load_op: slo, stencil_store_op: sso, clear_stencil: cs
+    }
     rc := be_gpu_render_begin(owner, id, &colors, has_depth, &da)
     if rc < 0 { << -1 }
     unsafe { ffi.write_i64(e, EM_PASS_KIND, 1) }
@@ -1399,6 +1448,12 @@ pub fn pass_begin(owner int, id int, desc &[]int, red f64, green f64, blue f64, 
     if desc.len == 8 {
         cd := [desc[0], desc[1], desc[2], desc[3], desc[4]]
         dd := [desc[5], desc[6], desc[7]]
+        rgba := [red, green, blue, alpha]
+        << pass_begin_targets(owner, id, &cd, &dd, &rgba, clear_depth)
+    }
+    if desc.len == 11 {
+        cd := [desc[0], desc[1], desc[2], desc[3], desc[4]]
+        dd := [desc[5], desc[6], desc[7], desc[8], desc[9], desc[10]]
         rgba := [red, green, blue, alpha]
         << pass_begin_targets(owner, id, &cd, &dd, &rgba, clear_depth)
     }
@@ -1447,6 +1502,10 @@ pub fn pass_rect(owner int, id int, x int, y int, width int, height int, scissor
     }
     if scissor != 0 { << be_gpu_render_set_scissor(owner, id, x, y, width, height) }
     << be_gpu_render_set_viewport(owner, id, f64(x), f64(y), f64(width), f64(height), 0.0, 1.0)
+}
+
+pub fn pass_stencil_ref(owner int, id int, reference int) int {
+    << be_gpu_render_set_stencil_ref(owner, id, reference & 255)
 }
 
 pub fn pass_storage_texture(owner int, id int, stage int, slot int, texture int) int {
@@ -1661,7 +1720,7 @@ pub fn frame_begin(owner int, id int, desc &[]int, red f64, green f64, blue f64,
     if ffi.is_null(dm) { << -1 }
     e := em_find(dm, id)
     if ffi.is_null(e) { << fail("closed, foreign or invalid GPU frame") }
-    if desc.len != 4 { << fail("invalid GPU surface render pass descriptor") }
+    if desc.len != 4 && desc.len != 7 { << fail("invalid GPU surface render pass descriptor") }
     $swap_tex := 0
     unsafe {
         if ffi.read_i64(e, EM_IS_SURF) == 0 { << fail("encoder is not a surface frame") }
@@ -1676,7 +1735,18 @@ pub fn frame_begin(owner int, id int, desc &[]int, red f64, green f64, blue f64,
         clear_r: red, clear_g: green, clear_b: blue, clear_a: alpha
     }]
     has_depth := desc[1] != 0
-    da := GpuDepthAttachment{texture: desc[1], load_op: desc[2], store_op: desc[3], clear_depth: clear_depth}
+    $slo := desc[2]
+    $sso := desc[3]
+    $cs := 0
+    if desc.len == 7 {
+        slo = desc[4]
+        sso = desc[5]
+        cs = desc[6] & 255
+    }
+    da := GpuDepthAttachment{
+        texture: desc[1], load_op: desc[2], store_op: desc[3], clear_depth: clear_depth,
+        stencil_load_op: slo, stencil_store_op: sso, clear_stencil: cs
+    }
     rc := be_gpu_render_begin(owner, id, &colors, has_depth, &da)
     if rc < 0 { << -1 }
     unsafe { ffi.write_i64(e, EM_PASS_KIND, 1) }

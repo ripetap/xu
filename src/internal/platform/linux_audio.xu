@@ -28,7 +28,20 @@ const LAB_PA_NEW = 136
 const LAB_PA_WRITE = 144
 const LAB_PA_FLUSH = 152
 const LAB_PA_FREE = 160
-const LAB_SIZE = 176
+const LAB_AA_LIB = 168
+const LAB_AA_CREATE_BLD = 176
+const LAB_AA_SET_RATE = 184
+const LAB_AA_SET_CH = 192
+const LAB_AA_SET_FMT = 200
+const LAB_AA_SET_PERF = 208
+const LAB_AA_SET_CB = 216
+const LAB_AA_OPEN = 224
+const LAB_AA_DEL_BLD = 232
+const LAB_AA_START = 240
+const LAB_AA_PAUSE = 248
+const LAB_AA_FLUSH = 256
+const LAB_AA_CLOSE = 264
+const LAB_SIZE = 280
 
 const LAR_ID = 0
 const LAR_PCM = 8
@@ -52,8 +65,15 @@ const LAR_SIZE = 136
 const LA_DRV_DUMMY = 0
 const LA_DRV_ALSA = 1
 const LA_DRV_PULSE = 2
+const LA_DRV_AAUDIO = 3
 
 extern "C" {
+    fn c_aa_create_bld(fp c_ptr, out c_ptr) i32 = dynamic
+    fn c_aa_set_i32(fp c_ptr, bld c_ptr, v i32) = dynamic
+    fn c_aa_set_cb(fp c_ptr, bld c_ptr, cb c_ptr, ud c_ptr) = dynamic
+    fn c_aa_open(fp c_ptr, bld c_ptr, out c_ptr) i32 = dynamic
+    fn c_aa_del_bld(fp c_ptr, bld c_ptr) i32 = dynamic
+    fn c_aa_stream_op(fp c_ptr, strm c_ptr) i32 = dynamic
     fn c_alsa_open(fp c_ptr, pcm_out c_ptr, name cstr, stream c_int, mode c_int) c_int = dynamic
     fn c_alsa_close(fp c_ptr, pcm c_ptr) c_int = dynamic
     fn c_alsa_set_params(fp c_ptr, pcm c_ptr, fmt c_int, acc c_int, ch u32, rate u32, resamp c_int, lat u32) c_int = dynamic
@@ -84,9 +104,25 @@ fn la_ensure() bool {
         b := la_blob()
         if ffi.is_null(b) { << false }
         if ffi.read_i64(b, LAB_INIT) != 0 {
-            << !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) || !ffi.is_null(ffi.read_ptr(b, LAB_OPEN))
+            << !ffi.is_null(ffi.read_ptr(b, LAB_AA_CREATE_BLD)) || !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) || !ffi.is_null(ffi.read_ptr(b, LAB_OPEN))
         }
         ffi.write_i64(b, LAB_INIT, 1)
+        aa := ffi.dlopen(&"libaaudio.so")
+        ffi.write_ptr(b, LAB_AA_LIB, aa)
+        if !ffi.is_null(aa) {
+            ffi.write_ptr(b, LAB_AA_CREATE_BLD, ffi.dlsym(aa, &"AAudio_createStreamBuilder"))
+            ffi.write_ptr(b, LAB_AA_SET_RATE, ffi.dlsym(aa, &"AAudioStreamBuilder_setSampleRate"))
+            ffi.write_ptr(b, LAB_AA_SET_CH, ffi.dlsym(aa, &"AAudioStreamBuilder_setChannelCount"))
+            ffi.write_ptr(b, LAB_AA_SET_FMT, ffi.dlsym(aa, &"AAudioStreamBuilder_setFormat"))
+            ffi.write_ptr(b, LAB_AA_SET_PERF, ffi.dlsym(aa, &"AAudioStreamBuilder_setPerformanceMode"))
+            ffi.write_ptr(b, LAB_AA_SET_CB, ffi.dlsym(aa, &"AAudioStreamBuilder_setDataCallback"))
+            ffi.write_ptr(b, LAB_AA_OPEN, ffi.dlsym(aa, &"AAudioStreamBuilder_openStream"))
+            ffi.write_ptr(b, LAB_AA_DEL_BLD, ffi.dlsym(aa, &"AAudioStreamBuilder_delete"))
+            ffi.write_ptr(b, LAB_AA_START, ffi.dlsym(aa, &"AAudioStream_requestStart"))
+            ffi.write_ptr(b, LAB_AA_PAUSE, ffi.dlsym(aa, &"AAudioStream_requestPause"))
+            ffi.write_ptr(b, LAB_AA_FLUSH, ffi.dlsym(aa, &"AAudioStream_requestFlush"))
+            ffi.write_ptr(b, LAB_AA_CLOSE, ffi.dlsym(aa, &"AAudioStream_close"))
+        }
         $pt_c := ffi.dlsym_default(&"pthread_create")
         $pt_j := ffi.dlsym_default(&"pthread_join")
         if ffi.is_null(pt_c) {
@@ -125,8 +161,19 @@ fn la_ensure() bool {
             ffi.write_ptr(b, LAB_PREPARE, ffi.dlsym(lib, &"snd_pcm_prepare"))
             ffi.write_ptr(b, LAB_RECOVER, ffi.dlsym(lib, &"snd_pcm_recover"))
         }
-        << !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) || !ffi.is_null(ffi.read_ptr(b, LAB_OPEN))
+        << !ffi.is_null(ffi.read_ptr(b, LAB_AA_CREATE_BLD)) || !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) || !ffi.is_null(ffi.read_ptr(b, LAB_OPEN))
     }
+}
+
+fn android_aaudio_data_cb(_stream c_ptr, user_data c_ptr, audio_data c_ptr, num_frames i32) i32 {
+    unsafe {
+        if ffi.is_null(audio_data) || num_frames <= i32(0) { << i32(0) }
+        if ffi.is_null(user_data) { << i32(0) }
+        fb := ffi.read_i64(user_data, RING_OFF_FRAME_BYTES)
+        bytes := int(num_frames) * fb
+        if bytes > 0 { _ := spsc_read_into(user_data, audio_data, bytes) }
+    }
+    << i32(0)
 }
 
 fn linux_audio_thread(rec c_ptr) c_ptr {
@@ -218,7 +265,31 @@ pub fn be_audio_open(sample_rate int, channels int, format int, force_dummy bool
                 spsc_destroy(ring)
                 << fail("Linux PulseAudio/ALSA libraries unavailable")
             }
-            if (want == LA_DRV_PULSE || !strict_alsa) && !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) {
+            if !ffi.is_null(ffi.read_ptr(b, LAB_AA_CREATE_BLD)) && !ffi.is_null(ffi.read_ptr(b, LAB_AA_OPEN)) {
+                bbox := ffi.calloc(8)
+                rc_b := c_aa_create_bld(ffi.read_ptr(b, LAB_AA_CREATE_BLD), bbox)
+                bld := ffi.read_ptr(bbox, 0)
+                ffi.free(bbox)
+                if rc_b == i32(0) && !ffi.is_null(bld) {
+                    $aafmt := i32(1) // AAUDIO_FORMAT_PCM_I16
+                    if format == AUDIO_FMT_F32 { aafmt = i32(2) } // AAUDIO_FORMAT_PCM_FLOAT
+                    c_aa_set_i32(ffi.read_ptr(b, LAB_AA_SET_RATE), bld, i32(sample_rate))
+                    c_aa_set_i32(ffi.read_ptr(b, LAB_AA_SET_CH), bld, i32(channels))
+                    c_aa_set_i32(ffi.read_ptr(b, LAB_AA_SET_FMT), bld, aafmt)
+                    c_aa_set_i32(ffi.read_ptr(b, LAB_AA_SET_PERF), bld, i32(12)) // LOW_LATENCY
+                    c_aa_set_cb(ffi.read_ptr(b, LAB_AA_SET_CB), bld, c_callback(android_aaudio_data_cb), ring)
+                    sbox := ffi.calloc(8)
+                    rc_o := c_aa_open(ffi.read_ptr(b, LAB_AA_OPEN), bld, sbox)
+                    strm := ffi.read_ptr(sbox, 0)
+                    ffi.free(sbox)
+                    _ := c_aa_del_bld(ffi.read_ptr(b, LAB_AA_DEL_BLD), bld)
+                    if rc_o == i32(0) && !ffi.is_null(strm) {
+                        pcm = strm
+                        backend = LA_DRV_AAUDIO
+                    }
+                }
+            }
+            if ffi.is_null(pcm) && (want == LA_DRV_PULSE || !strict_alsa) && !ffi.is_null(ffi.read_ptr(b, LAB_PA_NEW)) {
                 ss := ffi.calloc(16)
                 $pafmt := i32(3) // PA_SAMPLE_S16LE
                 if format == AUDIO_FMT_F32 { pafmt = i32(5) } // PA_SAMPLE_FLOAT32LE
@@ -273,7 +344,7 @@ pub fn be_audio_open(sample_rate int, channels int, format int, force_dummy bool
         ffi.write_i64(rec, LAR_BACKEND, backend)
         atomic_store(ffi.offset(rec, LAR_PAUSED), 1)
         ffi.write_i64(rec, LAR_DRAIN_NS, time.now())
-        if !dum {
+        if !dum && backend != LA_DRV_AAUDIO {
             cbytes := 512 * fb
             cbuf := ffi.calloc(cbytes)
             ffi.write_ptr(rec, LAR_CHUNK_BUF, cbuf)
@@ -308,7 +379,14 @@ pub fn be_audio_pause(id int, paused bool) int {
         atomic_store(ffi.offset(rec, LAR_PAUSED), p)
         ffi.write_i64(rec, LAR_DRAIN_NS, time.now())
         spsc_set_paused(ffi.read_ptr(rec, LAR_RING), paused)
-        if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_ALSA {
+        if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_AAUDIO {
+            b := la_blob()
+            if paused {
+                _ := c_aa_stream_op(ffi.read_ptr(b, LAB_AA_PAUSE), ffi.read_ptr(rec, LAR_PCM))
+            } else {
+                _ := c_aa_stream_op(ffi.read_ptr(b, LAB_AA_START), ffi.read_ptr(rec, LAR_PCM))
+            }
+        } else if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_ALSA {
             b := la_blob()
             _ := c_alsa_pause(ffi.read_ptr(b, LAB_PAUSE), ffi.read_ptr(rec, LAR_PCM), i32(p))
         }
@@ -347,7 +425,10 @@ pub fn be_audio_clear(id int) int {
     unsafe {
         spsc_clear(ffi.read_ptr(rec, LAR_RING))
         ffi.write_i64(rec, LAR_DRAIN_NS, time.now())
-        if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_ALSA {
+        if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_AAUDIO {
+            b := la_blob()
+            _ := c_aa_stream_op(ffi.read_ptr(b, LAB_AA_FLUSH), ffi.read_ptr(rec, LAR_PCM))
+        } else if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_ALSA {
             b := la_blob()
             _ := c_alsa_drop(ffi.read_ptr(b, LAB_DROP), ffi.read_ptr(rec, LAR_PCM))
             _ := c_alsa_prepare(ffi.read_ptr(b, LAB_PREPARE), ffi.read_ptr(rec, LAR_PCM))
@@ -393,6 +474,7 @@ pub fn be_audio_driver_name(id int) string {
     if ffi.is_null(rec) { << "" }
     unsafe {
         if ffi.read_i64(rec, LAR_DUMMY) != 0 { << "dummy" }
+        if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_AAUDIO { << "aaudio" }
         if ffi.read_i64(rec, LAR_BACKEND) == LA_DRV_PULSE { << "pulseaudio" }
     }
     << "alsa"
@@ -424,7 +506,10 @@ pub fn be_audio_close(id int) int {
         pcm := ffi.read_ptr(cur, LAR_PCM)
         backend := ffi.read_i64(cur, LAR_BACKEND)
         if !ffi.is_null(pcm) {
-            if backend == LA_DRV_PULSE {
+            if backend == LA_DRV_AAUDIO {
+                aa_c := ffi.read_ptr(b, LAB_AA_CLOSE)
+                if !ffi.is_null(aa_c) { _ := c_aa_stream_op(aa_c, pcm) }
+            } else if backend == LA_DRV_PULSE {
                 pa_f := ffi.read_ptr(b, LAB_PA_FREE)
                 if !ffi.is_null(pa_f) { c_pa_free(pa_f, pcm) }
             } else if backend == LA_DRV_ALSA {

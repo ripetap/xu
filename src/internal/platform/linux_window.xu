@@ -163,7 +163,7 @@ extern "C" {
 }
 
 pub fn be_is_main_thread() bool {
-    unsafe { << c_gettid() == c_getpid() }
+    unsafe { << c_gettid() == c_getpid() || mobile_host_on_main_thread() }
 }
 
 pub fn linux_blob() c_ptr {
@@ -390,6 +390,34 @@ pub fn be_window_open(cfg &WindowConfig) int {
     if cfg.title.len < 1 || cfg.width < 1 || cfg.height < 1 {
         << fail("invalid window title or dimensions")
     }
+    if mobile_host_is_android() {
+        unsafe {
+            b := linux_blob()
+            w := ffi.calloc(LWR_SIZE)
+            if ffi.is_null(w) { << fail("window record allocation failed") }
+            id := ffi.read_i64(b, LW_NEXT_ID)
+            ffi.write_i64(b, LW_NEXT_ID, id + 1)
+            $lw := cfg.width
+            $lh := cfg.height
+            mb := ffi.calloc(80)
+            if !ffi.is_null(mb) {
+                if mobile_host_read_metrics(mb) {
+                    if ffi.read_i64(mb, 0) > 0 { lw = ffi.read_i64(mb, 0) }
+                    if ffi.read_i64(mb, 8) > 0 { lh = ffi.read_i64(mb, 8) }
+                }
+                ffi.free(mb)
+            }
+            ffi.write_i64(w, LWR_ID, id)
+            ffi.write_ptr(w, LWR_NATIVE, mobile_host_surface())
+            ffi.write_i64(w, LWR_W, lw)
+            ffi.write_i64(w, LWR_H, lh)
+            ffi.write_i64(w, LWR_VISIBLE, 1)
+            ffi.write_i64(w, LWR_FOCUSED, 1)
+            ffi.write_ptr(w, LWR_NEXT, ffi.read_ptr(b, LW_HEAD))
+            ffi.write_ptr(b, LW_HEAD, w)
+            << id
+        }
+    }
     if !linux_ensure_display() {
         << fail("no Linux X11 or Wayland display available")
     }
@@ -475,6 +503,10 @@ pub fn be_window_close(id int) int {
         }
         ffi.write_i64(cur, LWR_CLOSED, 1)
         lx_clear_events(cur)
+        if mobile_host_is_android() {
+            ffi.free(cur)
+            << 0
+        }
         if ffi.read_i64(b, LW_IS_WL) != 0 {
             lwl_close_window(b, cur)
             ffi.free(cur)
@@ -508,6 +540,7 @@ pub fn be_window_live_count() int {
 }
 
 pub fn be_window_native_view(id int) c_ptr {
+    if mobile_host_is_android() { << mobile_host_surface() }
     w := linux_find_win(id)
     if ffi.is_null(w) { << ffi.null() }
     unsafe { << ffi.read_ptr(w, LWR_NATIVE) }
@@ -515,6 +548,37 @@ pub fn be_window_native_view(id int) c_ptr {
 
 pub fn be_window_pump() int {
     if !be_is_main_thread() { << fail("window pump requires the main thread") }
+    if mobile_host_is_android() {
+        unsafe {
+            b := linux_blob()
+            w := ffi.read_ptr(b, LW_HEAD)
+            $cnt := 0
+            if !ffi.is_null(w) && ffi.read_i64(w, LWR_CLOSED) == 0 {
+                win_id := ffi.read_i64(w, LWR_ID)
+                raw := ffi.calloc(WIN_EV_WORDS * 8)
+                if !ffi.is_null(raw) {
+                    while cnt < 256 && mobile_host_poll_event(raw) {
+                        mobile_host_push_raw_event(w, win_id, raw, LWR_EV_HEAD, LWR_EV_COUNT, LWR_EVS, LWR_CLOSED, LWR_CLOSE_REQ)
+                        ek := ffi.read_i64(raw, 0)
+                        if ek == EVENT_TOUCH_DOWN || ek == EVENT_TOUCH_MOVE || ek == EVENT_POINTER_DOWN || ek == EVENT_POINTER_MOVE {
+                            ffi.write_i64(w, LWR_X, ffi.read_i64(raw, 80))
+                            ffi.write_i64(w, LWR_Y, ffi.read_i64(raw, 88))
+                            ffi.write_i64(w, LWR_BTNS, ffi.read_i64(raw, 152))
+                        } else if ek == EVENT_TOUCH_UP || ek == EVENT_TOUCH_CANCEL || ek == EVENT_POINTER_UP {
+                            ffi.write_i64(w, LWR_BTNS, ffi.read_i64(raw, 152))
+                        }
+                        cnt += 1
+                    }
+                    ffi.free(raw)
+                }
+                if mobile_host_pump() == 0 {
+                    ffi.write_i64(w, LWR_CLOSE_REQ, 1)
+                    lx_push_ev(w, EVENT_CLOSE_REQUESTED, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+                }
+            }
+            << cnt
+        }
+    }
     unsafe {
         b := linux_blob()
         if ffi.is_null(b) { << 0 }
@@ -606,6 +670,43 @@ pub fn be_window_state(id int) WindowSnapshot {
         << WindowSnapshot{width: 0, height: 0, pixel_width: 0, pixel_height: 0, scale: 1.0,
             close_requested: false, minimized: false, maximized: false, visible: false, focused: false, bordered: false, resizable: false}
     }
+    if mobile_host_is_android() {
+        unsafe {
+            $lw := ffi.read_i64(w, LWR_W)
+            $lh := ffi.read_i64(w, LWR_H)
+            $pw := lw
+            $ph := lh
+            $sc := 1.0
+            $vis := true
+            $foc := true
+            $mini := false
+            $creq := ffi.read_i64(w, LWR_CLOSE_REQ) != 0
+            mb := ffi.calloc(80)
+            if !ffi.is_null(mb) {
+                if mobile_host_read_metrics(mb) {
+                    lw = ffi.read_i64(mb, 0)
+                    lh = ffi.read_i64(mb, 8)
+                    pw = ffi.read_i64(mb, 16)
+                    ph = ffi.read_i64(mb, 24)
+                    sc_x1000 := ffi.read_i64(mb, 32)
+                    if sc_x1000 >= 500 { sc = f64(sc_x1000) / 1000.0 }
+                    flags := ffi.read_i64(mb, 72)
+                    vis = (flags & 1) != 0
+                    foc = (flags & 2) != 0
+                    mini = (flags & 4) != 0
+                    if ((flags >> 3) & 1) != 0 { creq = true }
+                    ffi.write_i64(w, LWR_W, lw)
+                    ffi.write_i64(w, LWR_H, lh)
+                }
+                ffi.free(mb)
+            }
+            << WindowSnapshot{
+                width: lw, height: lh, pixel_width: pw, pixel_height: ph, scale: sc,
+                close_requested: creq, minimized: mini, maximized: false,
+                visible: vis, focused: foc, bordered: false, resizable: false
+            }
+        }
+    }
     unsafe {
         lw := ffi.read_i64(w, LWR_W)
         lh := ffi.read_i64(w, LWR_H)
@@ -669,6 +770,7 @@ pub fn be_window_pointer_bits(id int, out_words $&[]int) int {
 }
 
 pub fn be_window_set_title(id int, title string) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -684,6 +786,7 @@ pub fn be_window_set_title(id int, title string) int {
 }
 
 pub fn be_window_resize(id int, width int, height int) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -706,6 +809,7 @@ pub fn be_window_resize(id int, width int, height int) int {
 }
 
 pub fn be_window_set_min_size(id int, min_w int, min_h int) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -732,6 +836,7 @@ pub fn be_window_set_min_size(id int, min_w int, min_h int) int {
 }
 
 pub fn be_window_set_max_size(id int, max_w int, max_h int) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -758,6 +863,7 @@ pub fn be_window_set_max_size(id int, max_w int, max_h int) int {
 }
 
 pub fn be_window_set_bordered(id int, bordered bool) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -787,6 +893,7 @@ pub fn be_window_set_bordered(id int, bordered bool) int {
 }
 
 pub fn be_window_set_resizable(id int, resizable bool) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
@@ -798,6 +905,7 @@ pub fn be_window_set_resizable(id int, resizable bool) int {
 }
 
 pub fn be_window_visibility(id int, mode int) int {
+    if mobile_host_is_android() { << 0 }
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {

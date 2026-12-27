@@ -256,6 +256,16 @@ fn objc_blob() c_ptr {
     << platform_hub_slot(HUB_OBJC, OBJC_BLOB_SIZE)
 }
 
+fn objc_sym_or_default(lib c_ptr, name &string) c_ptr {
+    unsafe {
+        if !ffi.is_null(lib) {
+            s := ffi.dlsym(lib, name)
+            if !ffi.is_null(s) { << s }
+        }
+        << ffi.dlsym_default(name)
+    }
+}
+
 pub fn objc_ensure() bool {
     unsafe {
         p := objc_blob()
@@ -263,15 +273,11 @@ pub fn objc_ensure() bool {
         if ffi.read_i64(p, OBJC_OFF_INIT) != 0 { << true }
 
         libobjc := ffi.dlopen(&"/usr/lib/libobjc.A.dylib")
-        if ffi.is_null(libobjc) { << false }
         foundation := ffi.dlopen(&"/System/Library/Frameworks/Foundation.framework/Foundation")
         cf := ffi.dlopen(&"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         appkit := ffi.dlopen(&"/System/Library/Frameworks/AppKit.framework/AppKit")
         cg := ffi.dlopen(&"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         qc := ffi.dlopen(&"/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
-        if ffi.is_null(foundation) || ffi.is_null(cf) || ffi.is_null(appkit) || ffi.is_null(cg) || ffi.is_null(qc) {
-            << false
-        }
 
         ffi.write_ptr(p, OBJC_OFF_LIBOBJC, libobjc)
         ffi.write_ptr(p, OBJC_OFF_FOUNDATION, foundation)
@@ -280,55 +286,55 @@ pub fn objc_ensure() bool {
         ffi.write_ptr(p, OBJC_OFF_COREGRAPHICS, cg)
         ffi.write_ptr(p, OBJC_OFF_QUARTZCORE, qc)
 
-        ffi.write_ptr(p, OBJC_OFF_GET_CLASS, ffi.dlsym(libobjc, &"objc_getClass"))
-        ffi.write_ptr(p, OBJC_OFF_SEL_REG, ffi.dlsym(libobjc, &"sel_registerName"))
-        ffi.write_ptr(p, OBJC_OFF_MSG_SEND, ffi.dlsym(libobjc, &"objc_msgSend"))
-        $stret := ffi.dlsym(libobjc, &"objc_msgSend_stret")
+        ffi.write_ptr(p, OBJC_OFF_GET_CLASS, objc_sym_or_default(libobjc, &"objc_getClass"))
+        ffi.write_ptr(p, OBJC_OFF_SEL_REG, objc_sym_or_default(libobjc, &"sel_registerName"))
+        ffi.write_ptr(p, OBJC_OFF_MSG_SEND, objc_sym_or_default(libobjc, &"objc_msgSend"))
+        $stret := objc_sym_or_default(libobjc, &"objc_msgSend_stret")
         if ffi.is_null(stret) { stret = ffi.read_ptr(p, OBJC_OFF_MSG_SEND) }
-        $fpret := ffi.dlsym(libobjc, &"objc_msgSend_fpret")
+        $fpret := objc_sym_or_default(libobjc, &"objc_msgSend_fpret")
         if ffi.is_null(fpret) { fpret = ffi.read_ptr(p, OBJC_OFF_MSG_SEND) }
         ffi.write_ptr(p, OBJC_OFF_MSG_SEND_STRET, stret)
         ffi.write_ptr(p, OBJC_OFF_MSG_SEND_FPRET, fpret)
 
-        ffi.write_ptr(p, OBJC_OFF_ALLOC_CLASS, ffi.dlsym(libobjc, &"objc_allocateClassPair"))
-        ffi.write_ptr(p, OBJC_OFF_REG_CLASS, ffi.dlsym(libobjc, &"objc_registerClassPair"))
-        ffi.write_ptr(p, OBJC_OFF_ADD_METHOD, ffi.dlsym(libobjc, &"class_addMethod"))
-        ffi.write_ptr(p, OBJC_OFF_ADD_IVAR, ffi.dlsym(libobjc, &"class_addIvar"))
-        ffi.write_ptr(p, OBJC_OFF_ADD_PROTOCOL, ffi.dlsym(libobjc, &"class_addProtocol"))
-        ffi.write_ptr(p, OBJC_OFF_GET_PROTOCOL, ffi.dlsym(libobjc, &"objc_getProtocol"))
-        ffi.write_ptr(p, OBJC_OFF_CLASS_IVAR, ffi.dlsym(libobjc, &"class_getInstanceVariable"))
-        ffi.write_ptr(p, OBJC_OFF_IVAR_OFFSET, ffi.dlsym(libobjc, &"ivar_getOffset"))
-        ffi.write_ptr(p, OBJC_OFF_POOL_PUSH, ffi.dlsym(libobjc, &"objc_autoreleasePoolPush"))
-        ffi.write_ptr(p, OBJC_OFF_POOL_POP, ffi.dlsym(libobjc, &"objc_autoreleasePoolPop"))
+        ffi.write_ptr(p, OBJC_OFF_ALLOC_CLASS, objc_sym_or_default(libobjc, &"objc_allocateClassPair"))
+        ffi.write_ptr(p, OBJC_OFF_REG_CLASS, objc_sym_or_default(libobjc, &"objc_registerClassPair"))
+        ffi.write_ptr(p, OBJC_OFF_ADD_METHOD, objc_sym_or_default(libobjc, &"class_addMethod"))
+        ffi.write_ptr(p, OBJC_OFF_ADD_IVAR, objc_sym_or_default(libobjc, &"class_addIvar"))
+        ffi.write_ptr(p, OBJC_OFF_ADD_PROTOCOL, objc_sym_or_default(libobjc, &"class_addProtocol"))
+        ffi.write_ptr(p, OBJC_OFF_GET_PROTOCOL, objc_sym_or_default(libobjc, &"objc_getProtocol"))
+        ffi.write_ptr(p, OBJC_OFF_CLASS_IVAR, objc_sym_or_default(libobjc, &"class_getInstanceVariable"))
+        ffi.write_ptr(p, OBJC_OFF_IVAR_OFFSET, objc_sym_or_default(libobjc, &"ivar_getOffset"))
+        ffi.write_ptr(p, OBJC_OFF_POOL_PUSH, objc_sym_or_default(libobjc, &"objc_autoreleasePoolPush"))
+        ffi.write_ptr(p, OBJC_OFF_POOL_POP, objc_sym_or_default(libobjc, &"objc_autoreleasePoolPop"))
 
-        ffi.write_ptr(p, OBJC_OFF_CF_DATA_CREATE, ffi.dlsym(cf, &"CFDataCreate"))
-        ffi.write_ptr(p, OBJC_OFF_CF_RELEASE, ffi.dlsym(cf, &"CFRelease"))
-        ffi.write_ptr(p, OBJC_OFF_CF_RETAIN, ffi.dlsym(cf, &"CFRetain"))
-        ffi.write_ptr(p, OBJC_OFF_CF_ARRAY_CNT, ffi.dlsym(cf, &"CFArrayGetCount"))
-        ffi.write_ptr(p, OBJC_OFF_CF_ARRAY_VAL, ffi.dlsym(cf, &"CFArrayGetValueAtIndex"))
-        ffi.write_ptr(p, OBJC_OFF_CF_DICT_VAL, ffi.dlsym(cf, &"CFDictionaryGetValue"))
-        ffi.write_ptr(p, OBJC_OFF_CF_NUM_VAL, ffi.dlsym(cf, &"CFNumberGetValue"))
-        ffi.write_ptr(p, OBJC_OFF_CF_STR_CSTR, ffi.dlsym(cf, &"CFStringCreateWithCString"))
-        ffi.write_ptr(p, OBJC_OFF_CF_BOOL_VAL, ffi.dlsym(cf, &"CFBooleanGetValue"))
+        ffi.write_ptr(p, OBJC_OFF_CF_DATA_CREATE, objc_sym_or_default(cf, &"CFDataCreate"))
+        ffi.write_ptr(p, OBJC_OFF_CF_RELEASE, objc_sym_or_default(cf, &"CFRelease"))
+        ffi.write_ptr(p, OBJC_OFF_CF_RETAIN, objc_sym_or_default(cf, &"CFRetain"))
+        ffi.write_ptr(p, OBJC_OFF_CF_ARRAY_CNT, objc_sym_or_default(cf, &"CFArrayGetCount"))
+        ffi.write_ptr(p, OBJC_OFF_CF_ARRAY_VAL, objc_sym_or_default(cf, &"CFArrayGetValueAtIndex"))
+        ffi.write_ptr(p, OBJC_OFF_CF_DICT_VAL, objc_sym_or_default(cf, &"CFDictionaryGetValue"))
+        ffi.write_ptr(p, OBJC_OFF_CF_NUM_VAL, objc_sym_or_default(cf, &"CFNumberGetValue"))
+        ffi.write_ptr(p, OBJC_OFF_CF_STR_CSTR, objc_sym_or_default(cf, &"CFStringCreateWithCString"))
+        ffi.write_ptr(p, OBJC_OFF_CF_BOOL_VAL, objc_sym_or_default(cf, &"CFBooleanGetValue"))
 
-        ffi.write_ptr(p, OBJC_OFF_CG_CS_RGB, ffi.dlsym(cg, &"CGColorSpaceCreateDeviceRGB"))
-        ffi.write_ptr(p, OBJC_OFF_CG_CS_REL, ffi.dlsym(cg, &"CGColorSpaceRelease"))
-        ffi.write_ptr(p, OBJC_OFF_CG_DP_CFDATA, ffi.dlsym(cg, &"CGDataProviderCreateWithCFData"))
-        ffi.write_ptr(p, OBJC_OFF_CG_DP_REL, ffi.dlsym(cg, &"CGDataProviderRelease"))
-        ffi.write_ptr(p, OBJC_OFF_CG_IMG_CREATE, ffi.dlsym(cg, &"CGImageCreate"))
-        ffi.write_ptr(p, OBJC_OFF_CG_IMG_REL, ffi.dlsym(cg, &"CGImageRelease"))
-        ffi.write_ptr(p, OBJC_OFF_CG_ASSOC_MOUSE, ffi.dlsym(cg, &"CGAssociateMouseAndMouseCursorPosition"))
-        ffi.write_ptr(p, OBJC_OFF_CG_WARP_MOUSE, ffi.dlsym(cg, &"CGWarpMouseCursorPosition"))
-        ffi.write_ptr(p, OBJC_OFF_CG_HIDE_CUR, ffi.dlsym(cg, &"CGDisplayHideCursor"))
-        ffi.write_ptr(p, OBJC_OFF_CG_SHOW_CUR, ffi.dlsym(cg, &"CGDisplayShowCursor"))
-        ffi.write_ptr(p, OBJC_OFF_CG_MAIN_DISP, ffi.dlsym(cg, &"CGMainDisplayID"))
+        ffi.write_ptr(p, OBJC_OFF_CG_CS_RGB, objc_sym_or_default(cg, &"CGColorSpaceCreateDeviceRGB"))
+        ffi.write_ptr(p, OBJC_OFF_CG_CS_REL, objc_sym_or_default(cg, &"CGColorSpaceRelease"))
+        ffi.write_ptr(p, OBJC_OFF_CG_DP_CFDATA, objc_sym_or_default(cg, &"CGDataProviderCreateWithCFData"))
+        ffi.write_ptr(p, OBJC_OFF_CG_DP_REL, objc_sym_or_default(cg, &"CGDataProviderRelease"))
+        ffi.write_ptr(p, OBJC_OFF_CG_IMG_CREATE, objc_sym_or_default(cg, &"CGImageCreate"))
+        ffi.write_ptr(p, OBJC_OFF_CG_IMG_REL, objc_sym_or_default(cg, &"CGImageRelease"))
+        ffi.write_ptr(p, OBJC_OFF_CG_ASSOC_MOUSE, objc_sym_or_default(cg, &"CGAssociateMouseAndMouseCursorPosition"))
+        ffi.write_ptr(p, OBJC_OFF_CG_WARP_MOUSE, objc_sym_or_default(cg, &"CGWarpMouseCursorPosition"))
+        ffi.write_ptr(p, OBJC_OFF_CG_HIDE_CUR, objc_sym_or_default(cg, &"CGDisplayHideCursor"))
+        ffi.write_ptr(p, OBJC_OFF_CG_SHOW_CUR, objc_sym_or_default(cg, &"CGDisplayShowCursor"))
+        ffi.write_ptr(p, OBJC_OFF_CG_MAIN_DISP, objc_sym_or_default(cg, &"CGMainDisplayID"))
 
-        ffi.write_ptr(p, OBJC_OFF_CF_NUM_CREATE, ffi.dlsym(cf, &"CFNumberCreate"))
-        ffi.write_ptr(p, OBJC_OFF_CF_DICT_CREATE, ffi.dlsym(cf, &"CFDictionaryCreate"))
-        ffi.write_ptr(p, OBJC_OFF_CF_KEY_CBS, ffi.dlsym(cf, &"kCFTypeDictionaryKeyCallBacks"))
-        ffi.write_ptr(p, OBJC_OFF_CF_VAL_CBS, ffi.dlsym(cf, &"kCFTypeDictionaryValueCallBacks"))
+        ffi.write_ptr(p, OBJC_OFF_CF_NUM_CREATE, objc_sym_or_default(cf, &"CFNumberCreate"))
+        ffi.write_ptr(p, OBJC_OFF_CF_DICT_CREATE, objc_sym_or_default(cf, &"CFDictionaryCreate"))
+        ffi.write_ptr(p, OBJC_OFF_CF_KEY_CBS, objc_sym_or_default(cf, &"kCFTypeDictionaryKeyCallBacks"))
+        ffi.write_ptr(p, OBJC_OFF_CF_VAL_CBS, objc_sym_or_default(cf, &"kCFTypeDictionaryValueCallBacks"))
 
-        if ffi.is_null(ffi.read_ptr(p, OBJC_OFF_MSG_SEND)) || ffi.is_null(ffi.read_ptr(p, OBJC_OFF_GET_CLASS)) {
+        if ffi.is_null(ffi.read_ptr(p, OBJC_OFF_MSG_SEND)) || ffi.is_null(ffi.read_ptr(p, OBJC_OFF_GET_CLASS)) || ffi.is_null(ffi.read_ptr(p, OBJC_OFF_SEL_REG)) {
             << false
         }
         get_cls_fn := ffi.read_ptr(p, OBJC_OFF_GET_CLASS)

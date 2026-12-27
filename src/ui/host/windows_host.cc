@@ -2102,8 +2102,16 @@ static void maybe_install_content_plugin(void) {
   if (g_content) g_content_vt->install(g_content);
 }
 
+#if defined(__GNUC__) && defined(__x86_64__)
+#define XU_UI_ALIGN_STACK __attribute__((force_align_arg_pointer))
+#define XU_UI_NOINLINE __attribute__((noinline))
+#else
+#define XU_UI_ALIGN_STACK
+#define XU_UI_NOINLINE
+#endif
+
 // Real body. Keep separate so xu_ui_host_run can realign RSP first (Win64 + SSE).
-static int xu_ui_host_run_impl(const char *tmp_dir) {
+static XU_UI_NOINLINE int xu_ui_host_run_impl(const char *tmp_dir) {
   xu_ui_emit_start();
   xu_ui_enable_dpi_awareness();
   host_trace("enter");
@@ -2279,8 +2287,8 @@ static int xu_ui_host_run_impl(const char *tmp_dir) {
   return 0;
 }
 
-static int xu_ui_host_run_cooperative_impl(const char *tmp_dir, XuTaskPump pump,
-                                           void *state, XuYieldTask yield_task) {
+static XU_UI_NOINLINE int xu_ui_host_run_cooperative_impl(const char *tmp_dir, XuTaskPump pump,
+                                                         void *state, XuYieldTask yield_task) {
   g_task_pump = pump;
   g_task_state = state;
   g_task_yield = yield_task;
@@ -2298,63 +2306,23 @@ static int xu_ui_host_run_cooperative_impl(const char *tmp_dir, XuTaskPump pump,
 }
 
 #if defined(XU_UI_STATIC)
-extern "C" int xu_ui_host_run_cooperative(const char *tmp_dir, XuTaskPump pump,
-                                          void *state, XuYieldTask yield_task) {
+extern "C" XU_UI_ALIGN_STACK int xu_ui_host_run_cooperative(const char *tmp_dir, XuTaskPump pump,
+                                                            void *state, XuYieldTask yield_task) {
 #else
-extern "C" __declspec(dllexport) int xu_ui_host_run_cooperative(const char *tmp_dir, XuTaskPump pump,
-                                                                void *state, XuYieldTask yield_task) {
+extern "C" __declspec(dllexport) XU_UI_ALIGN_STACK int xu_ui_host_run_cooperative(const char *tmp_dir, XuTaskPump pump,
+                                                                                  void *state, XuYieldTask yield_task) {
 #endif
-#if defined(__x86_64__)
-  int ret;
-  int (*impl)(const char *, XuTaskPump, void *, XuYieldTask) = xu_ui_host_run_cooperative_impl;
-  __asm__ __volatile__(
-      "pushq %%rbp\n\t"
-      "movq %%rsp, %%rbp\n\t"
-      "andq $-16, %%rsp\n\t"
-      "subq $32, %%rsp\n\t"
-      "movq %[a0], %%rcx\n\t"
-      "movq %[a1], %%rdx\n\t"
-      "movq %[a2], %%r8\n\t"
-      "movq %[a3], %%r9\n\t"
-      "call *%[impl]\n\t"
-      "movl %%eax, %[ret]\n\t"
-      "leave\n\t"
-      : [ret] "=r"(ret)
-      : [a0] "r"(tmp_dir), [a1] "r"(pump), [a2] "r"(state), [a3] "r"(yield_task), [impl] "r"(impl)
-      : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
-  return ret;
-#else
   return xu_ui_host_run_cooperative_impl(tmp_dir, pump, state, yield_task);
-#endif
 }
 
 // In-process entry (statically linked via libxu_ui_host.a). tmp_dir may be NULL → env/TEMP.
 // Realign RSP before entering C++ that may use movaps (Xu callers can leave RSP%16==0).
 #if defined(XU_UI_STATIC)
-extern "C" int xu_ui_host_run(const char *tmp_dir) {
+extern "C" XU_UI_ALIGN_STACK int xu_ui_host_run(const char *tmp_dir) {
 #else
-extern "C" __declspec(dllexport) int xu_ui_host_run(const char *tmp_dir) {
+extern "C" __declspec(dllexport) XU_UI_ALIGN_STACK int xu_ui_host_run(const char *tmp_dir) {
 #endif
-#if defined(__x86_64__)
-  int ret;
-  const void *arg = tmp_dir;
-  int (*impl)(const char *) = xu_ui_host_run_impl;
-  __asm__ __volatile__(
-      "pushq %%rbp\n\t"
-      "movq %%rsp, %%rbp\n\t"
-      "andq $-16, %%rsp\n\t"
-      "subq $32, %%rsp\n\t"
-      "movq %[arg], %%rcx\n\t"
-      "call *%[impl]\n\t"
-      "movl %%eax, %[ret]\n\t"
-      "leave\n\t"
-      : [ret] "=r"(ret)
-      : [arg] "r"(arg), [impl] "r"(impl)
-      : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
-  return ret;
-#else
   return xu_ui_host_run_impl(tmp_dir);
-#endif
 }
 
 #ifndef XU_UI_STATIC

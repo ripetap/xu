@@ -10,6 +10,7 @@ const HUB_WIN = 24
 const HUB_AUDIO = 32
 const HUB_IOSURF = 40
 const HUB_BRIDGE = 48
+const HUB_MOBILE = 56
 const HUB_SIZE = 64
 
 const ERR_CAP = 1024

@@ -44,6 +44,36 @@ pub const UINT2 = 7
 pub const UINT3 = 8
 pub const UINT4 = 9
 pub const MAX_SAMPLER_ANISOTROPY = 16.0
+pub const STENCIL_KEEP = 0
+pub const STENCIL_ZERO = 1
+pub const STENCIL_REPLACE = 2
+pub const STENCIL_INCREMENT_CLAMP = 3
+pub const STENCIL_DECREMENT_CLAMP = 4
+pub const STENCIL_INVERT = 5
+pub const STENCIL_INCREMENT_WRAP = 6
+pub const STENCIL_DECREMENT_WRAP = 7
+
+pub struct StencilFaceState {
+    pub compare int
+    pub fail_op int
+    pub depth_fail_op int
+    pub pass_op int
+}
+pub struct StencilState {
+    pub enabled bool
+    pub read_mask int
+    pub write_mask int
+    pub front StencilFaceState
+    pub back StencilFaceState
+}
+pub fn stencil_disabled() StencilState {
+    face := StencilFaceState{compare: ALWAYS, fail_op: STENCIL_KEEP, depth_fail_op: STENCIL_KEEP, pass_op: STENCIL_KEEP}
+    << StencilState{enabled: false, read_mask: 255, write_mask: 255, front: face, back: face}
+}
+pub fn stencil_simple(compare int, fail_op int, depth_fail_op int, pass_op int, read_mask int, write_mask int) StencilState {
+    face := StencilFaceState{compare: compare, fail_op: fail_op, depth_fail_op: depth_fail_op, pass_op: pass_op}
+    << StencilState{enabled: true, read_mask: read_mask, write_mask: write_mask, front: face, back: face}
+}
 
 pub struct SamplerDesc {
     pub min_filter int
@@ -180,6 +210,21 @@ fn pack_pipeline_state(desc &PipelineDesc, state $&[]int, buffers $&[]int, attri
         attributes.push(a.offset)
     }
 }
+fn pack_stencil_state(stencil &StencilState, state $&[]int) {
+    $en := 0
+    if stencil.enabled { en = 1 }
+    state.push(en)
+    state.push(stencil.read_mask & 255)
+    state.push(stencil.write_mask & 255)
+    state.push(stencil.front.compare)
+    state.push(stencil.front.fail_op)
+    state.push(stencil.front.depth_fail_op)
+    state.push(stencil.front.pass_op)
+    state.push(stencil.back.compare)
+    state.push(stencil.back.fail_op)
+    state.push(stencil.back.depth_fail_op)
+    state.push(stencil.back.pass_op)
+}
 pub fn (device &Device) graphics_pipeline(vertex &Shader, fragment &Shader, desc &PipelineDesc) GraphicsPipeline {
     require_owner(device.handle, vertex.owner) >>>
     require_owner(device.handle, fragment.owner) >>>
@@ -190,6 +235,17 @@ pub fn (device &Device) graphics_pipeline(vertex &Shader, fragment &Shader, desc
     handle := checked(driver.pipeline_new(device.handle, vertex.handle, fragment.handle, &state, &buffers, &attributes)) >>>
     << GraphicsPipeline{owner: device.handle, handle: handle}
 }
+pub fn (device &Device) graphics_pipeline_stencil(vertex &Shader, fragment &Shader, desc &PipelineDesc, stencil &StencilState) GraphicsPipeline {
+    require_owner(device.handle, vertex.owner) >>>
+    require_owner(device.handle, fragment.owner) >>>
+    $state := []int{}
+    $buffers := []int{}
+    $attributes := []int{}
+    pack_pipeline_state(desc, $&state, $&buffers, $&attributes)
+    pack_stencil_state(stencil, $&state)
+    handle := checked(driver.pipeline_new(device.handle, vertex.handle, fragment.handle, &state, &buffers, &attributes)) >>>
+    << GraphicsPipeline{owner: device.handle, handle: handle}
+}
 pub fn (device &Device) graphics_pipeline_targets(vertex &Shader, fragment &Shader, desc &PipelineDesc, targets &[]ColorTargetDesc) GraphicsPipeline {
     require_owner(device.handle, vertex.owner) >>>
     require_owner(device.handle, fragment.owner) >>>
@@ -197,6 +253,23 @@ pub fn (device &Device) graphics_pipeline_targets(vertex &Shader, fragment &Shad
     $buffers := []int{}
     $attributes := []int{}
     pack_pipeline_state(desc, $&state, $&buffers, $&attributes)
+    $tvals := []int{}
+    for i in 0:targets.len {
+        t := targets[i]
+        tvals.push(t.format)
+        tvals.push(t.blend)
+    }
+    handle := checked(driver.pipeline_targets_new(device.handle, vertex.handle, fragment.handle, &tvals, &state, &buffers, &attributes)) >>>
+    << GraphicsPipeline{owner: device.handle, handle: handle}
+}
+pub fn (device &Device) graphics_pipeline_targets_stencil(vertex &Shader, fragment &Shader, desc &PipelineDesc, targets &[]ColorTargetDesc, stencil &StencilState) GraphicsPipeline {
+    require_owner(device.handle, vertex.owner) >>>
+    require_owner(device.handle, fragment.owner) >>>
+    $state := []int{}
+    $buffers := []int{}
+    $attributes := []int{}
+    pack_pipeline_state(desc, $&state, $&buffers, $&attributes)
+    pack_stencil_state(stencil, $&state)
     $tvals := []int{}
     for i in 0:targets.len {
         t := targets[i]

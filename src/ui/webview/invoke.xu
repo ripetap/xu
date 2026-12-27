@@ -97,6 +97,34 @@ pub fn bind_ipc_requests_www(www_dir string,dispatch fn(InvokeRequest) string,em
     << 0
 }
 
+pub struct InvokeCall {
+    pub req InvokeRequest
+    pub reply_ch chan string
+}
+
+fn dispatch_chan_invoke(id int,req_ch chan InvokeCall) {
+    packet := read_file_or_empty(":xu:/__web_invoke_packet/" + str(id))
+    if packet.len == 0 { << }
+    request := decode_invoke_request(&packet) >>> (err) { reply_invoke(&packet,"invalid WebView request",4)
+        << }
+    rch := chan string{cap: 1}
+    req_ch <- InvokeCall{req: request,reply_ch: rch}
+    out := <- rch
+    reply_invoke(&packet,out,0)
+}
+
+pub fn bind_ipc_chan_www(www_dir string,req_ch chan InvokeCall,emit_ch chan string,shell_ch chan ui.Event) int {
+    stage_www_root(www_dir) >>>
+    ipc_mailbox_prime()
+    xu ipc_emit_drain_loop(emit_ch,shell_ch)
+    while dispatch_running() {
+        id := next_dispatch_id()
+        if id > 0 { xu dispatch_chan_invoke(id,req_ch) }
+        else { ipc_idle_park() }
+    }
+    << 0
+}
+
 fn next_dispatch_id() int {
     token := read_file_or_empty(":xu:/__web_invoke_id")
     << strconv.atoi(&token) >>> (err) { << 0 }

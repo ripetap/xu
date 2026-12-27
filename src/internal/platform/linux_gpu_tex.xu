@@ -1,0 +1,185 @@
+@internal/platform
+$linux
+
+#ffi
+
+pub fn be_gpu_texture_create(dev_id int, desc &GpuTextureDesc, byte_size int) int {
+    d := vk_find_dev(dev_id)
+    if ffi.is_null(d) { << fail("invalid Vulkan device") }
+    vfmt := vk_pixel_format_dev(d, desc.format)
+    if vfmt == 0 { << fail("unsupported Vulkan pixel format") }
+    unsafe {
+        dev := ffi.read_ptr(d, VD_DEV)
+        $lvls := desc.levels
+        if lvls < 1 { lvls = 1 }
+        $layers := 1
+        $depth := 1
+        $itype := u32(1) // 2D
+        $cflags := u32(0)
+        if desc.tex_type == TEX_TYPE_3D {
+            itype = u32(2)
+            depth = desc.depth_or_layers
+        } else if desc.tex_type == TEX_TYPE_2D_ARRAY {
+            layers = desc.depth_or_layers
+        } else if desc.tex_type == TEX_TYPE_CUBE {
+            cflags = u32(0x10)
+            layers = desc.depth_or_layers * 6
+        }
+        $u := 0x3 | 0x4 // TRANSFER_SRC | TRANSFER_DST | SAMPLED
+        if (desc.usage & TEX_COLOR_TARGET) != 0 { u = u | 0x10 }
+        if (desc.usage & TEX_DEPTH_STENCIL_TARGET) != 0 { u = u | 0x20 }
+        if (desc.usage & (TEX_GRAPHICS_STORAGE_READ | TEX_COMPUTE_STORAGE_READ | TEX_COMPUTE_STORAGE_WRITE | TEX_COMPUTE_STORAGE_RW)) != 0 { u = u | 0x8 }
+
+        ici := ffi.calloc(88)
+        ffi.write_u32(ici, 0, u32(14))
+        ffi.write_u32(ici, 16, cflags)
+        ffi.write_u32(ici, 20, itype)
+        ffi.write_u32(ici, 24, u32(vfmt))
+        ffi.write_u32(ici, 28, u32(desc.width))
+        ffi.write_u32(ici, 32, u32(desc.height))
+        ffi.write_u32(ici, 36, u32(depth))
+        ffi.write_u32(ici, 40, u32(lvls))
+        ffi.write_u32(ici, 44, u32(layers))
+        ffi.write_u32(ici, 48, u32(1))
+        ffi.write_u32(ici, 56, u32(u))
+        ibox := ffi.calloc(8)
+        rc := vk_create_res(ffi.read_ptr(d, VF_CREATE_IMG), dev, ici, ffi.null(), ibox)
+        ffi.free(ici)
+        img := ffi.read_u64(ibox, 0)
+        ffi.free(ibox)
+        if rc != i32(0) || img == u64(0) { << fail("vkCreateImage failed") }
+
+        mr := ffi.calloc(24)
+        vk_mem_req(ffi.read_ptr(d, VF_IMG_MEM_REQ), dev, img, mr)
+        msz := ffi.read_u64(mr, 0)
+        tbits := ffi.read_u32(mr, 16)
+        ffi.free(mr)
+        mtype := vk_find_mem_type(d, tbits, u32(1))
+        if mtype < 0 {
+            vk_destroy_res(ffi.read_ptr(d, VF_DESTROY_IMG), dev, img, ffi.null())
+            << fail("no Vulkan memory type for image")
+        }
+        mai := ffi.calloc(32)
+        ffi.write_u32(mai, 0, u32(5))
+        ffi.write_u64(mai, 16, msz)
+        ffi.write_u32(mai, 24, u32(mtype))
+        mbox := ffi.calloc(8)
+        _ := vk_create_res(ffi.read_ptr(d, VF_ALLOC_MEM), dev, mai, ffi.null(), mbox)
+        ffi.free(mai)
+        mem := ffi.read_u64(mbox, 0)
+        ffi.free(mbox)
+        _ := vk_bind_mem(ffi.read_ptr(d, VF_BIND_IMG), dev, img, mem, u64(0))
+        view := vk_make_image_view(d, img, u32(vfmt), desc.tex_type, vk_depth_aspect(desc.format), 0, lvls, 0, layers)
+
+        r := ffi.calloc(VTR_REC_SIZE)
+        id := lg_next_id()
+        ffi.write_i64(r, VTR_ID, id)
+        ffi.write_u64(r, VTR_IMG, img)
+        ffi.write_u64(r, VTR_VIEW, view)
+        ffi.write_u64(r, VTR_MEM, mem)
+        ffi.write_i64(r, VTR_FMT, desc.format)
+        ffi.write_i64(r, VTR_VK_FMT, vfmt)
+        ffi.write_i64(r, VTR_W, desc.width)
+        ffi.write_i64(r, VTR_H, desc.height)
+        ffi.write_i64(r, VTR_DEPTH, desc.depth_or_layers)
+        ffi.write_i64(r, VTR_LEVELS, lvls)
+        ffi.write_i64(r, VTR_TYPE, desc.tex_type)
+        ffi.write_i64(r, VTR_BYTES, byte_size)
+        ffi.write_ptr(r, VTR_NEXT, ffi.read_ptr(d, VD_TEXS))
+        ffi.write_ptr(d, VD_TEXS, r)
+        vk_lut_set(ffi.read_ptr(d, VD_TEX_LUT), LUT_TEX_MASK, id, r)
+        ffi.write_i64(d, VD_STAT_TEXS, ffi.read_i64(d, VD_STAT_TEXS) + 1)
+        ffi.write_i64(d, VD_STAT_TEX_BYTES, ffi.read_i64(d, VD_STAT_TEX_BYTES) + byte_size)
+        << id
+    }
+}
+
+pub fn be_gpu_texture_close(dev_id int, tex_id int) int {
+    d := vk_find_dev(dev_id)
+    if ffi.is_null(d) { << 0 }
+    unsafe {
+        $prev := ffi.null()
+        $r := ffi.read_ptr(d, VD_TEXS)
+        while !ffi.is_null(r) {
+            if ffi.read_i64(r, VTR_ID) == tex_id { <- }
+            prev = r
+            r = ffi.read_ptr(r, VTR_NEXT)
+        }
+        if ffi.is_null(r) { << 0 }
+        vk_lut_clear(ffi.read_ptr(d, VD_TEX_LUT), LUT_TEX_MASK, tex_id, r)
+        if ffi.is_null(prev) { ffi.write_ptr(d, VD_TEXS, ffi.read_ptr(r, VTR_NEXT)) } else { ffi.write_ptr(prev, VTR_NEXT, ffi.read_ptr(r, VTR_NEXT)) }
+        if ffi.read_i64(r, VTR_SWAP_PROXY) == 0 {
+            ffi.write_i64(d, VD_STAT_TEXS, ffi.read_i64(d, VD_STAT_TEXS) - 1)
+            ffi.write_i64(d, VD_STAT_TEX_BYTES, ffi.read_i64(d, VD_STAT_TEX_BYTES) - ffi.read_i64(r, VTR_BYTES))
+            vk_defer_destroy(d, 4, ffi.read_u64(r, VTR_VIEW))
+            vk_defer_destroy(d, 3, ffi.read_u64(r, VTR_IMG))
+            vk_defer_destroy(d, 2, ffi.read_u64(r, VTR_MEM))
+        }
+        ffi.free(r)
+        << 0
+    }
+}
+
+pub fn be_gpu_sampler_create(dev_id int, desc &GpuSamplerDesc) int {
+    d := vk_find_dev(dev_id)
+    if ffi.is_null(d) { << fail("invalid Vulkan device") }
+    unsafe {
+        sci := ffi.calloc(80)
+        ffi.write_u32(sci, 0, u32(31))
+        ffi.write_u32(sci, 20, u32(desc.mag_filter))
+        ffi.write_u32(sci, 24, u32(desc.min_filter))
+        ffi.write_u32(sci, 28, u32(desc.mip_filter))
+        ffi.write_u32(sci, 32, vk_addr_mode(desc.address_u))
+        ffi.write_u32(sci, 36, vk_addr_mode(desc.address_v))
+        ffi.write_u32(sci, 40, vk_addr_mode(desc.address_w))
+        ffi.write_f32(sci, 44, f32(desc.mip_lod_bias))
+        if desc.max_anisotropy > 1.0 {
+            ffi.write_u32(sci, 48, u32(1))
+            ffi.write_f32(sci, 52, f32(desc.max_anisotropy))
+        } else {
+            ffi.write_f32(sci, 52, f32(1.0))
+        }
+        if desc.compare_op > 0 {
+            ffi.write_u32(sci, 56, u32(1))
+            ffi.write_u32(sci, 60, vk_compare_op(desc.compare_op))
+        }
+        ffi.write_f32(sci, 64, f32(desc.min_lod))
+        ffi.write_f32(sci, 68, f32(desc.max_lod))
+        sbox := ffi.calloc(8)
+        rc := vk_create_res(ffi.read_ptr(d, VF_CREATE_SAMP), ffi.read_ptr(d, VD_DEV), sci, ffi.null(), sbox)
+        ffi.free(sci)
+        samp := ffi.read_u64(sbox, 0)
+        ffi.free(sbox)
+        if rc != i32(0) || samp == u64(0) { << fail("vkCreateSampler failed") }
+        r := ffi.calloc(VSR_REC_SIZE)
+        id := lg_next_id()
+        ffi.write_i64(r, VSR_ID, id)
+        ffi.write_u64(r, VSR_SAMP, samp)
+        ffi.write_ptr(r, VSR_NEXT, ffi.read_ptr(d, VD_SAMPS))
+        ffi.write_ptr(d, VD_SAMPS, r)
+        vk_lut_set(ffi.read_ptr(d, VD_SAMP_LUT), LUT_SAMP_MASK, id, r)
+        ffi.write_i64(d, VD_STAT_SAMPS, ffi.read_i64(d, VD_STAT_SAMPS) + 1)
+        << id
+    }
+}
+
+pub fn be_gpu_sampler_close(dev_id int, samp_id int) int {
+    d := vk_find_dev(dev_id)
+    if ffi.is_null(d) { << 0 }
+    unsafe {
+        $prev := ffi.null()
+        $r := ffi.read_ptr(d, VD_SAMPS)
+        while !ffi.is_null(r) {
+            if ffi.read_i64(r, VSR_ID) == samp_id { <- }
+            prev = r
+            r = ffi.read_ptr(r, VSR_NEXT)
+        }
+        if ffi.is_null(r) { << 0 }
+        vk_lut_clear(ffi.read_ptr(d, VD_SAMP_LUT), LUT_SAMP_MASK, samp_id, r)
+        if ffi.is_null(prev) { ffi.write_ptr(d, VD_SAMPS, ffi.read_ptr(r, VSR_NEXT)) } else { ffi.write_ptr(prev, VSR_NEXT, ffi.read_ptr(r, VSR_NEXT)) }
+        ffi.write_i64(d, VD_STAT_SAMPS, ffi.read_i64(d, VD_STAT_SAMPS) - 1)
+        vk_defer_destroy(d, 5, ffi.read_u64(r, VSR_SAMP))
+        ffi.free(r)
+        << 0
+    }
+}

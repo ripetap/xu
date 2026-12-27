@@ -76,10 +76,12 @@ fn vk_build_compat_rp(d c_ptr, colors &[]GpuColorTargetDesc, has_depth bool, dep
         }
         if has_depth {
             doff := n * 36
-            ffi.write_u32(atts, doff + 4, u32(vk_pixel_format(depth_fmt)))
+            ffi.write_u32(atts, doff + 4, u32(vk_pixel_format_dev(d, depth_fmt)))
             ffi.write_u32(atts, doff + 8, u32(1))
             ffi.write_u32(atts, doff + 12, u32(0))
             ffi.write_u32(atts, doff + 16, u32(0))
+            ffi.write_u32(atts, doff + 20, u32(0))
+            ffi.write_u32(atts, doff + 24, u32(0))
             ffi.write_u32(atts, doff + 28, u32(3))
             ffi.write_u32(atts, doff + 32, u32(3))
             ffi.write_u32(refs, n * 8, u32(n))
@@ -158,7 +160,7 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
 
         ia := ffi.calloc(32)
         ffi.write_u32(ia, 0, u32(20))
-        ffi.write_u32(ia, 20, u32(desc.topology))
+        ffi.write_u32(ia, 20, vk_topology(desc.topology))
 
         vp := ffi.calloc(48)
         ffi.write_u32(vp, 0, u32(22))
@@ -180,6 +182,25 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
         if desc.has_depth && desc.depth_test { ffi.write_u32(ds, 20, u32(1)) }
         if desc.has_depth && desc.depth_write { ffi.write_u32(ds, 24, u32(1)) }
         ffi.write_u32(ds, 28, vk_compare_op(desc.depth_compare))
+        if desc.has_depth && desc.stencil_enable {
+            ffi.write_u32(ds, 36, u32(1)) // stencilTestEnable
+            // Front VkStencilOpState @ 40 (28 bytes)
+            ffi.write_u32(ds, 40, u32(desc.stencil_front_fail))
+            ffi.write_u32(ds, 44, u32(desc.stencil_front_pass))
+            ffi.write_u32(ds, 48, u32(desc.stencil_front_depth_fail))
+            ffi.write_u32(ds, 52, vk_compare_op(desc.stencil_front_compare))
+            ffi.write_u32(ds, 56, u32(desc.stencil_read_mask & 255))
+            ffi.write_u32(ds, 60, u32(desc.stencil_write_mask & 255))
+            ffi.write_u32(ds, 64, u32(0))
+            // Back VkStencilOpState @ 68 (28 bytes)
+            ffi.write_u32(ds, 68, u32(desc.stencil_back_fail))
+            ffi.write_u32(ds, 72, u32(desc.stencil_back_pass))
+            ffi.write_u32(ds, 76, u32(desc.stencil_back_depth_fail))
+            ffi.write_u32(ds, 80, vk_compare_op(desc.stencil_back_compare))
+            ffi.write_u32(ds, 84, u32(desc.stencil_read_mask & 255))
+            ffi.write_u32(ds, 88, u32(desc.stencil_write_mask & 255))
+            ffi.write_u32(ds, 92, u32(0))
+        }
 
         ctcnt := desc.color_targets.len
         cb_atts := ffi.calloc(ctcnt * 32)
@@ -204,12 +225,13 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
         ffi.write_u32(cb, 28, u32(ctcnt))
         ffi.write_ptr(cb, 32, cb_atts)
 
-        dyns := ffi.calloc(8)
+        dyns := ffi.calloc(12)
         ffi.write_u32(dyns, 0, u32(0)) // VIEWPORT
         ffi.write_u32(dyns, 4, u32(1)) // SCISSOR
+        ffi.write_u32(dyns, 8, u32(8)) // STENCIL_REFERENCE
         dyn_ci := ffi.calloc(32)
         ffi.write_u32(dyn_ci, 0, u32(27))
-        ffi.write_u32(dyn_ci, 20, u32(2))
+        ffi.write_u32(dyn_ci, 20, u32(3))
         ffi.write_ptr(dyn_ci, 24, dyns)
 
         gpci := ffi.calloc(144)
@@ -344,12 +366,124 @@ pub fn be_gpu_resource_close_any(dev_id int, res_id int) int {
     << 0
 }
 
+fn vk_create_android_surface(d c_ptr, anw c_ptr) u64 {
+    unsafe {
+        fn_and := ffi.read_ptr(d, VF_WSI_ANDROID_SURF)
+        if ffi.is_null(anw) || ffi.is_null(fn_and) { << u64(0) }
+        sbox := ffi.calloc(8)
+        ci := ffi.calloc(32)
+        ffi.write_u32(ci, 0, u32(1000008000)) // VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR
+        ffi.write_ptr(ci, 24, anw)
+        $surf := u64(0)
+        if vk_create_res(fn_and, ffi.read_ptr(d, VD_INST), ci, ffi.null(), sbox) == i32(0) {
+            surf = ffi.read_u64(sbox, 0)
+        }
+        ffi.free(ci)
+        ffi.free(sbox)
+        << surf
+    }
+}
+
 fn vk_build_swapchain(d c_ptr, r c_ptr, w int, h int, mode int) bool {
     unsafe {
         dev := ffi.read_ptr(d, VD_DEV)
         phys := ffi.read_ptr(d, VD_PHYS)
         surf := ffi.read_u64(r, VSW_SURF)
         old_sw := ffi.read_u64(r, VSW_SW)
+
+        // Query surface capabilities (image counts, extent, transform, composite alpha)
+        $img_cnt := u32(3)
+        $sw_w := w
+        $sw_h := h
+        $pre_xform := u32(1)
+        $comp_alpha := u32(1)
+        caps_fn := ffi.read_ptr(d, VF_WSI_CAPS)
+        if !ffi.is_null(caps_fn) {
+            caps := ffi.calloc(56)
+            if vk_wsi_caps(caps_fn, phys, surf, caps) == i32(0) {
+                min_c := ffi.read_u32(caps, 0)
+                max_c := ffi.read_u32(caps, 4)
+                if img_cnt < min_c { img_cnt = min_c }
+                if max_c > u32(0) && img_cnt > max_c { img_cnt = max_c }
+                cur_w := ffi.read_u32(caps, 8)
+                cur_h := ffi.read_u32(caps, 12)
+                if cur_w != u32(0xffffffff) && cur_w > u32(0) && cur_h > u32(0) {
+                    sw_w = int(cur_w)
+                    sw_h = int(cur_h)
+                } else {
+                    min_w := int(ffi.read_u32(caps, 16))
+                    min_h := int(ffi.read_u32(caps, 20))
+                    max_w := int(ffi.read_u32(caps, 24))
+                    max_h := int(ffi.read_u32(caps, 28))
+                    if sw_w < min_w { sw_w = min_w }
+                    if sw_h < min_h { sw_h = min_h }
+                    if max_w > 0 && sw_w > max_w { sw_w = max_w }
+                    if max_h > 0 && sw_h > max_h { sw_h = max_h }
+                }
+                supp_xf := ffi.read_u32(caps, 36)
+                cur_xf := ffi.read_u32(caps, 40)
+                if (supp_xf & u32(1)) == u32(0) && cur_xf != u32(0) {
+                    pre_xform = cur_xf
+                }
+                supp_alpha := ffi.read_u32(caps, 44)
+                if (supp_alpha & u32(1)) == u32(0) {
+                    if (supp_alpha & u32(8)) != u32(0) { comp_alpha = u32(8) }
+                    else if (supp_alpha & u32(2)) != u32(0) { comp_alpha = u32(2) }
+                    else if (supp_alpha & u32(4)) != u32(0) { comp_alpha = u32(4) }
+                }
+            }
+            ffi.free(caps)
+        }
+        if sw_w < 1 { sw_w = 1 }
+        if sw_h < 1 { sw_h = 1 }
+
+        // Query surface formats (prefer BGRA8_UNORM=44, fallback RGBA8_UNORM=37 for Android Adreno)
+        $vk_fmt := u32(44)
+        $xu_fmt := 5
+        $color_space := u32(0)
+        fmts_fn := ffi.read_ptr(d, VF_WSI_FORMATS)
+        if !ffi.is_null(fmts_fn) {
+            fbox := ffi.calloc(4)
+            _ := vk_wsi_get_u32_arr(fmts_fn, phys, surf, fbox, ffi.null())
+            fcnt := int(ffi.read_u32(fbox, 0))
+            if fcnt > 0 {
+                fmts := ffi.calloc(fcnt * 8)
+                _ := vk_wsi_get_u32_arr(fmts_fn, phys, surf, fbox, fmts)
+                $found_bgra := false
+                $found_rgba := false
+                $rgba_cs := u32(0)
+                for i in 0:fcnt {
+                    f := ffi.read_u32(fmts, i * 8)
+                    cs := ffi.read_u32(fmts, i * 8 + 4)
+                    if f == u32(44) && cs == u32(0) {
+                        found_bgra = true
+                        color_space = cs
+                    } else if f == u32(37) && cs == u32(0) {
+                        found_rgba = true
+                        rgba_cs = cs
+                    }
+                }
+                if found_bgra {
+                    vk_fmt = u32(44)
+                    xu_fmt = 5
+                } else if found_rgba {
+                    vk_fmt = u32(37)
+                    xu_fmt = 3
+                    color_space = rgba_cs
+                } else {
+                    f0 := ffi.read_u32(fmts, 0)
+                    cs0 := ffi.read_u32(fmts, 4)
+                    if f0 == u32(37) { vk_fmt = u32(37)
+                        xu_fmt = 3
+                        color_space = cs0 }
+                    else if f0 == u32(44) { vk_fmt = u32(44)
+                        xu_fmt = 5
+                        color_space = cs0 }
+                }
+                ffi.free(fmts)
+            }
+            ffi.free(fbox)
+        }
 
         // Pick present mode with FIFO fallback
         $pm := u32(2) // FIFO
@@ -372,18 +506,18 @@ fn vk_build_swapchain(d c_ptr, r c_ptr, w int, h int, mode int) bool {
         swci := ffi.calloc(104)
         ffi.write_u32(swci, 0, u32(1000001000)) // VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
         ffi.write_u64(swci, 24, surf)
-        ffi.write_u32(swci, 32, u32(3))  // minImageCount
-        ffi.write_u32(swci, 36, u32(44)) // VK_FORMAT_B8G8R8A8_UNORM
-        ffi.write_u32(swci, 40, u32(0))  // SRGB_NONLINEAR
-        ffi.write_u32(swci, 44, u32(w))
-        ffi.write_u32(swci, 48, u32(h))
+        ffi.write_u32(swci, 32, img_cnt)
+        ffi.write_u32(swci, 36, vk_fmt)
+        ffi.write_u32(swci, 40, color_space)
+        ffi.write_u32(swci, 44, u32(sw_w))
+        ffi.write_u32(swci, 48, u32(sw_h))
         ffi.write_u32(swci, 52, u32(1))
         ffi.write_u32(swci, 56, u32(0x10)) // COLOR_ATTACHMENT
-        ffi.write_u32(swci, 72, u32(1))    // IDENTITY transform
-        ffi.write_u32(swci, 76, u32(1))    // OPAQUE
-        ffi.write_u32(swci, 80, pm)
-        ffi.write_u32(swci, 84, u32(1))    // clipped
-        ffi.write_u64(swci, 88, old_sw)
+        ffi.write_u32(swci, 80, pre_xform)
+        ffi.write_u32(swci, 84, comp_alpha)
+        ffi.write_u32(swci, 88, pm)
+        ffi.write_u32(swci, 92, u32(1))    // clipped
+        ffi.write_u64(swci, 96, old_sw)
         sbox := ffi.calloc(8)
         rc := vk_create_res(ffi.read_ptr(d, VF_WSI_CREATE_SW), dev, swci, ffi.null(), sbox)
         ffi.free(swci)
@@ -414,16 +548,18 @@ fn vk_build_swapchain(d c_ptr, r c_ptr, w int, h int, mode int) bool {
         views := ffi.calloc(icnt * 8)
         lays := ffi.calloc(icnt * 8)
         for i in 0:icnt {
-            vw := vk_make_image_view(d, ffi.read_u64(imgs, i * 8), u32(44), TEX_TYPE_2D, false, 0, 1, 0, 1)
+            vw := vk_make_image_view(d, ffi.read_u64(imgs, i * 8), vk_fmt, TEX_TYPE_2D, u32(1), 0, 1, 0, 1)
             ffi.write_u64(views, i * 8, vw)
         }
         ffi.write_u64(r, VSW_SW, new_sw)
+        ffi.write_i64(r, VSW_FMT, xu_fmt)
+        ffi.write_i64(r, VSW_VK_FMT, int(vk_fmt))
         ffi.write_i64(r, VSW_IMG_CNT, icnt)
         ffi.write_ptr(r, VSW_IMGS, imgs)
         ffi.write_ptr(r, VSW_VIEWS, views)
         ffi.write_ptr(r, VSW_LAYOUTS, lays)
-        ffi.write_i64(r, VSW_W, w)
-        ffi.write_i64(r, VSW_H, h)
+        ffi.write_i64(r, VSW_W, sw_w)
+        ffi.write_i64(r, VSW_H, sw_h)
         ffi.write_i64(r, VSW_MODE, mode)
         << true
     }
@@ -436,8 +572,16 @@ pub fn be_gpu_swapchain_open(dev_id int, win_id int, present_mode int) int {
         if ffi.read_i64(d, VD_HAS_WSI) == 0 { << fail("Vulkan WSI swapchain unavailable") }
         inst := ffi.read_ptr(d, VD_INST)
         $surf := u64(0)
+        $anw := ffi.null()
         sbox := ffi.calloc(8)
-        if linux_win_is_wayland() {
+        if mobile_host_is_android() {
+            anw = mobile_host_surface()
+            if ffi.is_null(anw) {
+                ffi.free(sbox)
+                << fail("Android ANativeWindow unavailable")
+            }
+            surf = vk_create_android_surface(d, anw)
+        } else if linux_win_is_wayland() {
             wld := linux_win_wl_display()
             wls := linux_win_wl_surface(win_id)
             fn_wl := ffi.read_ptr(d, VF_WSI_WL_SURF)
@@ -475,8 +619,9 @@ pub fn be_gpu_swapchain_open(dev_id int, win_id int, present_mode int) int {
         id := lg_next_id()
         ffi.write_i64(r, VSW_ID, id)
         ffi.write_u64(r, VSW_SURF, surf)
+        ffi.write_ptr(r, VSW_NATIVE_WIN, anw)
         ffi.write_i64(r, VSW_WIN_ID, win_id)
-        ffi.write_i64(r, VSW_FMT, 5) // BGRA8_UNORM
+        ffi.write_i64(r, VSW_FMT, 5) // BGRA8_UNORM (updated by vk_build_swapchain)
         ffi.write_i64(r, VSW_VK_FMT, 44)
         if !vk_build_swapchain(d, r, pw, ph, present_mode) {
             vk_destroy_res(ffi.read_ptr(d, VF_WSI_DESTROY_SURF), inst, surf, ffi.null())
@@ -540,10 +685,70 @@ pub fn be_gpu_swapchain_acquire_info(dev_id int, swap_id int, cmd_id int, out_in
         if pw < 1 { pw = 1 }
         if ph < 1 { ph = 1 }
         dev := ffi.read_ptr(d, VD_DEV)
+        if mobile_host_is_android() {
+            cur_anw := mobile_host_surface()
+            if ffi.is_null(cur_anw) {
+                if out_info.len >= 3 {
+                    out_info[0] = 0
+                    out_info[1] = 0
+                    out_info[2] = 0
+                }
+                << 0
+            }
+            if cur_anw != ffi.read_ptr(sw, VSW_NATIVE_WIN) {
+                _ := vk_dev_wait(ffi.read_ptr(d, VF_DEV_WAIT), dev)
+                old_cnt := ffi.read_i64(sw, VSW_IMG_CNT)
+                old_views := ffi.read_ptr(sw, VSW_VIEWS)
+                for i in 0:old_cnt {
+                    if !ffi.is_null(old_views) {
+                        vk_destroy_res(ffi.read_ptr(d, VF_DESTROY_VIEW), dev, ffi.read_u64(old_views, i * 8), ffi.null())
+                    }
+                }
+                ffi.free(old_views)
+                ffi.free(ffi.read_ptr(sw, VSW_IMGS))
+                ffi.free(ffi.read_ptr(sw, VSW_LAYOUTS))
+                ffi.write_ptr(sw, VSW_VIEWS, ffi.null())
+                ffi.write_ptr(sw, VSW_IMGS, ffi.null())
+                ffi.write_ptr(sw, VSW_LAYOUTS, ffi.null())
+                ffi.write_i64(sw, VSW_IMG_CNT, 0)
+                old_sw := ffi.read_u64(sw, VSW_SW)
+                if old_sw != u64(0) {
+                    vk_destroy_res(ffi.read_ptr(d, VF_WSI_DESTROY_SW), dev, old_sw, ffi.null())
+                    ffi.write_u64(sw, VSW_SW, u64(0))
+                }
+                old_surf := ffi.read_u64(sw, VSW_SURF)
+                if old_surf != u64(0) {
+                    vk_destroy_res(ffi.read_ptr(d, VF_WSI_DESTROY_SURF), ffi.read_ptr(d, VD_INST), old_surf, ffi.null())
+                }
+                new_surf := vk_create_android_surface(d, cur_anw)
+                if new_surf == u64(0) {
+                    if out_info.len >= 3 {
+                        out_info[0] = 0
+                        out_info[1] = 0
+                        out_info[2] = 0
+                    }
+                    << 0
+                }
+                ffi.write_u64(sw, VSW_SURF, new_surf)
+                ffi.write_ptr(sw, VSW_NATIVE_WIN, cur_anw)
+                if !vk_build_swapchain(d, sw, pw, ph, ffi.read_i64(sw, VSW_MODE)) {
+                    if out_info.len >= 3 {
+                        out_info[0] = 0
+                        out_info[1] = 0
+                        out_info[2] = 0
+                    }
+                    << 0
+                }
+            }
+        }
         if pw != ffi.read_i64(sw, VSW_W) || ph != ffi.read_i64(sw, VSW_H) {
             _ := vk_dev_wait(ffi.read_ptr(d, VF_DEV_WAIT), dev)
             _ := vk_build_swapchain(d, sw, pw, ph, ffi.read_i64(sw, VSW_MODE))
         }
+        sw_xu_fmt := ffi.read_i64(sw, VSW_FMT)
+        sw_vk_fmt := ffi.read_i64(sw, VSW_VK_FMT)
+        sw_w := ffi.read_i64(sw, VSW_W)
+        sw_h := ffi.read_i64(sw, VSW_H)
         sci := ffi.calloc(24)
         ffi.write_u32(sci, 0, u32(9)) // VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
         sbox := ffi.calloc(8)
@@ -580,10 +785,10 @@ pub fn be_gpu_swapchain_acquire_info(dev_id int, swap_id int, cmd_id int, out_in
         ffi.write_i64(tr, VTR_ID, tid)
         ffi.write_u64(tr, VTR_IMG, ffi.read_u64(imgs, img_idx * 8))
         ffi.write_u64(tr, VTR_VIEW, ffi.read_u64(views, img_idx * 8))
-        ffi.write_i64(tr, VTR_FMT, 5)
-        ffi.write_i64(tr, VTR_VK_FMT, 44)
-        ffi.write_i64(tr, VTR_W, pw)
-        ffi.write_i64(tr, VTR_H, ph)
+        ffi.write_i64(tr, VTR_FMT, sw_xu_fmt)
+        ffi.write_i64(tr, VTR_VK_FMT, sw_vk_fmt)
+        ffi.write_i64(tr, VTR_W, sw_w)
+        ffi.write_i64(tr, VTR_H, sw_h)
         ffi.write_i64(tr, VTR_DEPTH, 1)
         ffi.write_i64(tr, VTR_LEVELS, 1)
         ffi.write_i64(tr, VTR_SWAP_PROXY, 1)
@@ -596,12 +801,12 @@ pub fn be_gpu_swapchain_acquire_info(dev_id int, swap_id int, cmd_id int, out_in
         ffi.write_u64(cmd, VCR_ACQ_SEM, acq_sem)
         ffi.write_u64(cmd, VCR_PRES_SEM, pres_sem)
         ffi.write_i64(cmd, VCR_PRES_IMG, img_idx)
-        ffi.write_i64(cmd, VCR_DRAW_W, pw)
-        ffi.write_i64(cmd, VCR_DRAW_H, ph)
+        ffi.write_i64(cmd, VCR_DRAW_W, sw_w)
+        ffi.write_i64(cmd, VCR_DRAW_H, sw_h)
         if out_info.len >= 3 {
-            out_info[0] = pw
-            out_info[1] = ph
-            out_info[2] = 5
+            out_info[0] = sw_w
+            out_info[1] = sw_h
+            out_info[2] = sw_xu_fmt
         }
         << tid
     }
@@ -665,8 +870,7 @@ fn vk_transition_tex(d c_ptr, cb c_ptr, tx c_ptr, new_l int) {
     unsafe {
         old_l := ffi.read_i64(tx, VTR_LAYOUT)
         if old_l == new_l { << }
-        $asp := u32(1)
-        if ffi.read_i64(tx, VTR_FMT) == 13 { asp = u32(2) }
+        asp := vk_depth_aspect(ffi.read_i64(tx, VTR_FMT))
         $layers := 1
         tt := ffi.read_i64(tx, VTR_TYPE)
         if tt == TEX_TYPE_2D_ARRAY { layers = ffi.read_i64(tx, VTR_DEPTH) }
@@ -732,20 +936,20 @@ pub fn be_gpu_cmd_begin(dev_id int) int {
 
             psizes := ffi.calloc(3 * 8)
             ffi.write_u32(psizes, 0, u32(1))
-            ffi.write_u32(psizes, 4, u32(2048)) // COMBINED_IMAGE_SAMPLER
+            ffi.write_u32(psizes, 4, u32(32768)) // COMBINED_IMAGE_SAMPLER
             ffi.write_u32(psizes, 8, u32(3))
-            ffi.write_u32(psizes, 12, u32(512)) // STORAGE_IMAGE
+            ffi.write_u32(psizes, 12, u32(16384)) // STORAGE_IMAGE
             ffi.write_u32(psizes, 16, u32(7))
-            ffi.write_u32(psizes, 20, u32(1024)) // STORAGE_BUFFER
+            ffi.write_u32(psizes, 20, u32(16384)) // STORAGE_BUFFER
             psizes2 := ffi.calloc(32)
             ffi.memcpy(psizes2, psizes, 24)
             ffi.write_u32(psizes2, 24, u32(8))
-            ffi.write_u32(psizes2, 28, u32(1024)) // UNIFORM_BUFFER_DYNAMIC
+            ffi.write_u32(psizes2, 28, u32(16384)) // UNIFORM_BUFFER_DYNAMIC
             ffi.free(psizes)
 
             dpci := ffi.calloc(40)
             ffi.write_u32(dpci, 0, u32(33))
-            ffi.write_u32(dpci, 20, u32(256))
+            ffi.write_u32(dpci, 20, u32(4096))
             ffi.write_u32(dpci, 24, u32(4))
             ffi.write_ptr(dpci, 32, psizes2)
             dpbox := ffi.calloc(8)
@@ -850,8 +1054,8 @@ pub fn be_gpu_cmd_submit(dev_id int, cmd_id int) int {
         ffi.write_u32(si, 0, u32(4)) // VK_STRUCTURE_TYPE_SUBMIT_INFO
         cbox := ffi.calloc(8)
         ffi.write_ptr(cbox, 0, cb)
-        ffi.write_u32(si, 32, u32(1))
-        ffi.write_ptr(si, 40, cbox)
+        ffi.write_u32(si, 40, u32(1))
+        ffi.write_ptr(si, 48, cbox)
         wbox := ffi.calloc(8)
         wmbox := ffi.calloc(4)
         sbox := ffi.calloc(8)
@@ -861,7 +1065,7 @@ pub fn be_gpu_cmd_submit(dev_id int, cmd_id int) int {
             ffi.write_u64(sbox, 0, pres_sem)
             ffi.write_u32(si, 16, u32(1))
             ffi.write_ptr(si, 24, wbox)
-            ffi.write_ptr(si, 48, wmbox)
+            ffi.write_ptr(si, 32, wmbox)
             ffi.write_u32(si, 56, u32(1))
             ffi.write_ptr(si, 64, sbox)
         }
@@ -1078,13 +1282,23 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
                 if ph < 1 { ph = 1 }
             }
             if ffi.read_i64(tx, VTR_SWAP_PROXY) != 0 {
-                vk_cmd_img_barrier(d, cb, ffi.read_u64(tx, VTR_IMG), u32(1), u32(0), u32(2), 0, 1, 0, 1)
+                if ffi.read_i64(tx, VTR_LAYOUT) == 0 {
+                    vk_cmd_img_barrier(d, cb, ffi.read_u64(tx, VTR_IMG), u32(1), u32(0), u32(2), 0, 1, 0, 1)
+                    ffi.write_i64(tx, VTR_LAYOUT, 2)
+                } else {
+                    mb := ffi.calloc(24)
+                    ffi.write_u32(mb, 0, u32(46)) // VK_STRUCTURE_TYPE_MEMORY_BARRIER
+                    ffi.write_u32(mb, 16, u32(0x100)) // COLOR_ATTACHMENT_WRITE_BIT
+                    ffi.write_u32(mb, 20, u32(0x180)) // COLOR_ATTACHMENT_READ_BIT | WRITE_BIT
+                    vk_cmd_barrier(ffi.read_ptr(d, VF_CMD_BARRIER), cb, u32(0x400), u32(0x400), u32(0), u32(1), mb, u32(0), ffi.null(), u32(0), ffi.null())
+                    ffi.free(mb)
+                }
             } else {
                 vk_transition_tex(d, cb, tx, 2)
             }
             $vw := ffi.read_u64(tx, VTR_VIEW)
             if c.mip > 0 || c.layer_or_depth > 0 {
-                vw = vk_make_image_view(d, ffi.read_u64(tx, VTR_IMG), u32(ffi.read_i64(tx, VTR_VK_FMT)), TEX_TYPE_2D, false, c.mip, 1, c.layer_or_depth, 1)
+                vw = vk_make_image_view(d, ffi.read_u64(tx, VTR_IMG), u32(ffi.read_i64(tx, VTR_VK_FMT)), TEX_TYPE_2D, u32(1), c.mip, 1, c.layer_or_depth, 1)
                 vk_defer_destroy(d, 4, vw)
             }
             ffi.write_u64(fviews, i * 8, vw)
@@ -1120,16 +1334,23 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
             if depth.load_op == LOAD_OP_CLEAR { lo = u32(1) } else if depth.load_op == LOAD_OP_DONT_CARE { lo = u32(2) }
             $so := u32(0)
             if depth.store_op == STORE_OP_DONT_CARE { so = u32(1) }
+            $slo := u32(0)
+            if depth.stencil_load_op == LOAD_OP_CLEAR { slo = u32(1) } else if depth.stencil_load_op == LOAD_OP_DONT_CARE { slo = u32(2) }
+            $sso := u32(0)
+            if depth.stencil_store_op == STORE_OP_DONT_CARE { sso = u32(1) }
             doff := n * 36
             ffi.write_u32(atts, doff + 4, u32(ffi.read_i64(dtx, VTR_VK_FMT)))
             ffi.write_u32(atts, doff + 8, u32(1))
             ffi.write_u32(atts, doff + 12, lo)
             ffi.write_u32(atts, doff + 16, so)
+            ffi.write_u32(atts, doff + 20, slo)
+            ffi.write_u32(atts, doff + 24, sso)
             ffi.write_u32(atts, doff + 28, u32(3))
             ffi.write_u32(atts, doff + 32, u32(3))
             ffi.write_u32(refs, n * 8, u32(n))
             ffi.write_u32(refs, n * 8 + 4, u32(3))
             ffi.write_f32(clears, n * 16, f32(depth.clear_depth))
+            ffi.write_u32(clears, n * 16 + 4, u32(depth.clear_stencil & 255))
         }
         sub := ffi.calloc(72)
         ffi.write_u32(sub, 4, u32(0))
@@ -1173,6 +1394,10 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
         ffi.write_u32(rpbi, 48, u32(tot))
         ffi.write_ptr(rpbi, 56, clears)
         vk_cmd_begin_rp(ffi.read_ptr(d, VF_CMD_BEGIN_RP), cb, rpbi, u32(0))
+        sref_fn := ffi.read_ptr(d, VF_CMD_SET_STENCIL_REF)
+        if !ffi.is_null(sref_fn) {
+            vk_cmd_set_stencil_ref(sref_fn, cb, u32(3), u32(0))
+        }
         ffi.free(rpbi)
         ffi.free(clears)
         ffi.write_i64(cmd, VCR_PASS_KIND, 2)
@@ -1208,11 +1433,11 @@ fn vk_flush_uni_set(d c_ptr, cmd c_ptr, pl u64, dsl_off int, set_idx u32, bind_p
         dp := ffi.read_u64(cmd, VCR_DPOOL)
         dbuf := ffi.read_u64(d, VD_DUMMY_BUF)
 
-        dsai := ffi.calloc(32)
+        dsai := ffi.calloc(40)
         ffi.write_u32(dsai, 0, u32(34))
         ffi.write_u64(dsai, 16, dp)
         ffi.write_u32(dsai, 24, u32(1))
-        ffi.write_ptr(dsai, 28, ffi.offset(d, dsl_off))
+        ffi.write_ptr(dsai, 32, ffi.offset(d, dsl_off))
         dsbox := ffi.calloc(8)
         _ := vk_alloc_ds(ffi.read_ptr(d, VF_ALLOC_DS), dev, dsai, dsbox)
         dset := ffi.read_u64(dsbox, 0)
@@ -1267,11 +1492,11 @@ fn vk_flush_res_set(d c_ptr, cmd c_ptr, pl u64, dsl_off int, set_idx u32, bind_p
         dview := ffi.read_u64(d, VD_DUMMY_VIEW)
         dsamp := ffi.read_u64(d, VD_DUMMY_SAMP)
 
-        dsai := ffi.calloc(32)
+        dsai := ffi.calloc(40)
         ffi.write_u32(dsai, 0, u32(34))
         ffi.write_u64(dsai, 16, dp)
         ffi.write_u32(dsai, 24, u32(1))
-        ffi.write_ptr(dsai, 28, ffi.offset(d, dsl_off))
+        ffi.write_ptr(dsai, 32, ffi.offset(d, dsl_off))
         dsbox := ffi.calloc(8)
         _ := vk_alloc_ds(ffi.read_ptr(d, VF_ALLOC_DS), dev, dsai, dsbox)
         dset := ffi.read_u64(dsbox, 0)
@@ -1356,11 +1581,11 @@ fn vk_flush_cmp_write_set(d c_ptr, cmd c_ptr) {
         dbuf := ffi.read_u64(d, VD_DUMMY_BUF)
         dview := ffi.read_u64(d, VD_DUMMY_VIEW)
 
-        dsai := ffi.calloc(32)
+        dsai := ffi.calloc(40)
         ffi.write_u32(dsai, 0, u32(34))
         ffi.write_u64(dsai, 16, dp)
         ffi.write_u32(dsai, 24, u32(1))
-        ffi.write_ptr(dsai, 28, ffi.offset(d, VD_CMP_DSL_WR))
+        ffi.write_ptr(dsai, 32, ffi.offset(d, VD_CMP_DSL_WR))
         dsbox := ffi.calloc(8)
         _ := vk_alloc_ds(ffi.read_ptr(d, VF_ALLOC_DS), dev, dsai, dsbox)
         dset := ffi.read_u64(dsbox, 0)
@@ -1543,13 +1768,21 @@ pub fn be_gpu_render_bind_sampler(dev_id int, cmd_id int, stage int, slot int, t
             vk_transition_tex(d, ffi.read_ptr(cmd, VCR_CB), tx, 5) // SHADER_READ_ONLY_OPTIMAL
         }
         sh := ffi.read_ptr(cmd, VCR_SHADOW)
+        new_v := ffi.read_u64(tx, VTR_VIEW)
+        new_s := ffi.read_u64(sm, VSR_SAMP)
         if stage == SHADER_STAGE_VERTEX {
-            ffi.write_u64(sh, VSH_VSAMP_VIEW + slot * 8, ffi.read_u64(tx, VTR_VIEW))
-            ffi.write_u64(sh, VSH_VSAMP_SMP + slot * 8, ffi.read_u64(sm, VSR_SAMP))
+            cur_v := ffi.read_u64(sh, VSH_VSAMP_VIEW + slot * 8)
+            cur_s := ffi.read_u64(sh, VSH_VSAMP_SMP + slot * 8)
+            if cur_v != u64(0) && cur_v == new_v && cur_s == new_s { << 0 }
+            ffi.write_u64(sh, VSH_VSAMP_VIEW + slot * 8, new_v)
+            ffi.write_u64(sh, VSH_VSAMP_SMP + slot * 8, new_s)
             ffi.write_i64(sh, VSH_VRES_DIRTY, 1)
         } else {
-            ffi.write_u64(sh, VSH_FSAMP_VIEW + slot * 8, ffi.read_u64(tx, VTR_VIEW))
-            ffi.write_u64(sh, VSH_FSAMP_SMP + slot * 8, ffi.read_u64(sm, VSR_SAMP))
+            cur_v := ffi.read_u64(sh, VSH_FSAMP_VIEW + slot * 8)
+            cur_s := ffi.read_u64(sh, VSH_FSAMP_SMP + slot * 8)
+            if cur_v != u64(0) && cur_v == new_v && cur_s == new_s { << 0 }
+            ffi.write_u64(sh, VSH_FSAMP_VIEW + slot * 8, new_v)
+            ffi.write_u64(sh, VSH_FSAMP_SMP + slot * 8, new_s)
             ffi.write_i64(sh, VSH_FRES_DIRTY, 1)
         }
         ffi.write_i64(sh, VSH_ANY_DIRTY, 1)
@@ -1661,173 +1894,6 @@ pub fn be_gpu_render_draw_indirect(dev_id int, cmd_id int, buf_id int, offset in
         } else {
             vk_cmd_draw_ind(ffi.read_ptr(d, VF_CMD_DRAW_IDX_IND), ffi.read_ptr(cmd, VCR_CB), ffi.read_u64(bf, VBR_BUF), u64(offset), u32(draw_count), u32(20))
         }
-    }
-    << 0
-}
-
-pub fn be_gpu_compute_begin(dev_id int, cmd_id int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) { << fail("invalid command buffer") }
-    unsafe {
-        ffi.write_i64(cmd, VCR_PASS_KIND, 3)
-        vk_shadow_reset(ffi.read_ptr(cmd, VCR_SHADOW))
-    }
-    << 0
-}
-
-pub fn be_gpu_compute_end(dev_id int, cmd_id int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    if !ffi.is_null(d) && !ffi.is_null(cmd) {
-        unsafe {
-            cb := ffi.read_ptr(cmd, VCR_CB)
-            mb := ffi.calloc(24)
-            ffi.write_u32(mb, 0, u32(46)) // VK_STRUCTURE_TYPE_MEMORY_BARRIER
-            ffi.write_u32(mb, 16, u32(0x100)) // SHADER_WRITE_BIT
-            ffi.write_u32(mb, 20, u32(0x1FFFF))
-            vk_cmd_barrier(ffi.read_ptr(d, VF_CMD_BARRIER), cb, u32(0x800), u32(0x10000), u32(0), u32(1), mb, u32(0), ffi.null(), u32(0), ffi.null())
-            ffi.free(mb)
-            ffi.write_i64(cmd, VCR_PASS_KIND, 0)
-        }
-    }
-    << 0
-}
-
-pub fn be_gpu_compute_bind_pipeline(dev_id int, cmd_id int, pipe_id int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    p := vk_find_pipe(d, pipe_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(p) { << fail("invalid compute pipeline") }
-    unsafe { vk_cmd_bind_pipe(ffi.read_ptr(d, VF_CMD_BIND_PIPE), ffi.read_ptr(cmd, VCR_CB), u32(1), ffi.read_u64(p, VPR_PIPE)) }
-    << 0
-}
-
-fn vk_flush_compute_sets(d c_ptr, cmd c_ptr) {
-    unsafe {
-        sh := ffi.read_ptr(cmd, VCR_SHADOW)
-        if ffi.read_i64(sh, VSH_ANY_DIRTY) == 0 { << }
-        pl := ffi.read_u64(d, VD_CMP_PL)
-        if ffi.read_i64(sh, VSH_VRES_DIRTY) != 0 {
-            vk_flush_res_set(d, cmd, pl, VD_CMP_DSL_RD, u32(0), u32(1), VSH_VSAMP_VIEW, VSH_VSAMP_SMP, VSH_VSTEX_VIEW, VSH_VSBUF_HDL, VSH_VSBUF_SZ)
-            ffi.write_i64(sh, VSH_VRES_DIRTY, 0)
-        }
-        if ffi.read_i64(sh, VSH_FRES_DIRTY) != 0 {
-            vk_flush_cmp_write_set(d, cmd)
-            ffi.write_i64(sh, VSH_FRES_DIRTY, 0)
-        }
-        if ffi.read_i64(sh, VSH_VUNI_DIRTY) != 0 {
-            vk_flush_uni_set(d, cmd, pl, VD_CMP_DSL_UNI, u32(2), u32(1), VSH_VUNI_BUF, VSH_VUNI_SZ, VSH_VUNI_OFF)
-            ffi.write_i64(sh, VSH_VUNI_DIRTY, 0)
-        }
-        ffi.write_i64(sh, VSH_ANY_DIRTY, 0)
-    }
-}
-
-pub fn be_gpu_compute_bind_sampler(dev_id int, cmd_id int, slot int, tex_id int, samp_id int) int {
-    << be_gpu_render_bind_sampler(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, tex_id, samp_id)
-}
-pub fn be_gpu_compute_bind_read_texture(dev_id int, cmd_id int, slot int, tex_id int) int {
-    << be_gpu_render_bind_storage_texture(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, tex_id)
-}
-pub fn be_gpu_compute_bind_write_texture(dev_id int, cmd_id int, write_idx int, tex_id int, _mip int, _layer int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    tx := vk_find_tex(d, tex_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(tx) || write_idx < 0 || write_idx >= 8 { << 0 }
-    unsafe {
-        vk_transition_tex(d, ffi.read_ptr(cmd, VCR_CB), tx, 1) // GENERAL
-        sh := ffi.read_ptr(cmd, VCR_SHADOW)
-        ffi.write_u64(sh, VSH_CWTEX_VIEW + write_idx * 8, ffi.read_u64(tx, VTR_VIEW))
-        ffi.write_i64(sh, VSH_FRES_DIRTY, 1)
-        ffi.write_i64(sh, VSH_ANY_DIRTY, 1)
-    }
-    << 0
-}
-pub fn be_gpu_compute_bind_storage_buffer(dev_id int, cmd_id int, slot int, buf_id int, is_write bool) int {
-    if !is_write { << be_gpu_render_bind_storage_buffer(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, buf_id) }
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    bf := vk_find_buf(d, buf_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(bf) || slot < 0 || slot >= 8 { << 0 }
-    unsafe {
-        sh := ffi.read_ptr(cmd, VCR_SHADOW)
-        ffi.write_u64(sh, VSH_CWBUF_HDL + slot * 8, ffi.read_u64(bf, VBR_BUF))
-        ffi.write_i64(sh, VSH_CWBUF_SZ + slot * 8, ffi.read_i64(bf, VBR_SIZE_B))
-        ffi.write_i64(sh, VSH_FRES_DIRTY, 1)
-        ffi.write_i64(sh, VSH_ANY_DIRTY, 1)
-    }
-    << 0
-}
-pub fn be_gpu_compute_push_uniform(dev_id int, cmd_id int, slot int, data &[]u8) int {
-    << be_gpu_render_push_uniform(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, data)
-}
-
-pub fn be_gpu_compute_dispatch(dev_id int, cmd_id int, gx int, gy int, gz int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) { << 0 }
-    vk_flush_compute_sets(d, cmd)
-    unsafe { vk_cmd_dispatch(ffi.read_ptr(d, VF_CMD_DISPATCH), ffi.read_ptr(cmd, VCR_CB), u32(gx), u32(gy), u32(gz)) }
-    << 0
-}
-
-pub fn be_gpu_compute_dispatch_indirect(dev_id int, cmd_id int, buf_id int, offset int) int {
-    d := vk_find_dev(dev_id)
-    cmd := vk_find_cmd(d, cmd_id)
-    bf := vk_find_buf(d, buf_id)
-    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(bf) { << 0 }
-    vk_flush_compute_sets(d, cmd)
-    unsafe { vk_cmd_dispatch_ind(ffi.read_ptr(d, VF_CMD_DISPATCH_IND), ffi.read_ptr(cmd, VCR_CB), ffi.read_u64(bf, VBR_BUF), u64(offset)) }
-    << 0
-}
-
-pub fn be_gpu_fence_ready(dev_id int, fence_id int) bool {
-    d := vk_find_dev(dev_id)
-    f := vk_find_fence(d, fence_id)
-    if ffi.is_null(d) || ffi.is_null(f) { << false }
-    unsafe {
-        if ffi.read_i64(f, VFR_DONE) != 0 { << true }
-        if vk_get_fence(ffi.read_ptr(d, VF_GET_FENCE), ffi.read_ptr(d, VD_DEV), ffi.read_u64(f, VFR_FENCE)) == i32(0) {
-            ffi.write_i64(f, VFR_DONE, 1)
-            vk_reclaim_deferred(d)
-            vk_ubuf_reclaim(d)
-            << true
-        }
-        << false
-    }
-}
-
-pub fn be_gpu_fence_wait(dev_id int, fence_id int) int {
-    d := vk_find_dev(dev_id)
-    f := vk_find_fence(d, fence_id)
-    if ffi.is_null(d) || ffi.is_null(f) { << fail("invalid Vulkan fence") }
-    unsafe {
-        if ffi.read_i64(f, VFR_DONE) == 0 {
-            _ := vk_wait_fences(ffi.read_ptr(d, VF_WAIT_FENCES), ffi.read_ptr(d, VD_DEV), u32(1), ffi.offset(f, VFR_FENCE), u32(1), u64(0x7FFFFFFFFFFFFFFF))
-            ffi.write_i64(f, VFR_DONE, 1)
-        }
-        vk_reclaim_deferred(d)
-        vk_ubuf_reclaim(d)
-    }
-    << 0
-}
-
-pub fn be_gpu_fence_close(dev_id int, fence_id int) int {
-    d := vk_find_dev(dev_id)
-    if ffi.is_null(d) { << 0 }
-    unsafe {
-        $prev := ffi.null()
-        $f := ffi.read_ptr(d, VD_FENCES)
-        while !ffi.is_null(f) {
-            if ffi.read_i64(f, VFR_ID) == fence_id { <- }
-            prev = f
-            f = ffi.read_ptr(f, VFR_NEXT)
-        }
-        if ffi.is_null(f) { << 0 }
-        if ffi.is_null(prev) { ffi.write_ptr(d, VD_FENCES, ffi.read_ptr(f, VFR_NEXT)) } else { ffi.write_ptr(prev, VFR_NEXT, ffi.read_ptr(f, VFR_NEXT)) }
-        vk_defer_destroy(d, 10, ffi.read_u64(f, VFR_FENCE))
-        ffi.free(f)
     }
     << 0
 }

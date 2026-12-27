@@ -94,8 +94,11 @@ const MB_SEL_SET_ALLOWS_TIMEOUT = 656
 const MB_SEL_SET_FB_ONLY = 664
 const MB_SEL_SET_DISPLAY_SYNC = 672
 const MB_SEL_NEW_BUF_NOCOPY = 680
+const MB_SEL_STENCIL_ATT = 688
+const MB_SEL_SET_CLEAR_STENCIL = 696
+const MB_SEL_SET_STENCIL_REF = 704
 
-const MB_SIZE = 704
+const MB_SIZE = 736
 
 const LUT_BUF_CAP = 512
 const LUT_BUF_MASK = 511
@@ -148,7 +151,8 @@ const MD_DEFER_HEAD = 296
 const MD_PENDING_DEFER = 304
 const MD_FREE_UBUFS = 312
 const MD_INFLIGHT_UBUFS = 320
-const MD_SIZE = 328
+const MD_RPD_HAD_STENCIL = 328
+const MD_SIZE = 336
 
 // Buffer record (56 bytes)
 const BR_ID = 0
@@ -351,9 +355,14 @@ fn mtl_ensure() bool {
         b := mtl_blob()
         if ffi.is_null(b) { << false }
         if ffi.read_i64(b, MB_INIT) != 0 { << true }
-        fw := ffi.dlopen(&"/System/Library/Frameworks/Metal.framework/Metal")
-        if ffi.is_null(fw) { << false }
-        fn_dev := ffi.dlsym(fw, &"MTLCreateSystemDefaultDevice")
+        $fw := ffi.null()
+        $fn_dev := ffi.dlsym_default(&"MTLCreateSystemDefaultDevice")
+        if ffi.is_null(fn_dev) {
+            fw = ffi.dlopen(&"/System/Library/Frameworks/Metal.framework/Metal")
+            if !ffi.is_null(fw) {
+                fn_dev = ffi.dlsym(fw, &"MTLCreateSystemDefaultDevice")
+            }
+        }
         if ffi.is_null(fn_dev) { << false }
         ffi.write_ptr(b, MB_FRAMEWORK, fw)
         ffi.write_ptr(b, MB_CREATE_DEV_FN, fn_dev)
@@ -441,6 +450,9 @@ fn mtl_ensure() bool {
         ffi.write_ptr(b, MB_SEL_SET_FB_ONLY, c_sel_reg(sel_reg_fn, &"setFramebufferOnly:"))
         ffi.write_ptr(b, MB_SEL_SET_DISPLAY_SYNC, c_sel_reg(sel_reg_fn, &"setDisplaySyncEnabled:"))
         ffi.write_ptr(b, MB_SEL_NEW_BUF_NOCOPY, c_sel_reg(sel_reg_fn, &"newBufferWithBytesNoCopy:length:options:deallocator:"))
+        ffi.write_ptr(b, MB_SEL_STENCIL_ATT, c_sel_reg(sel_reg_fn, &"stencilAttachment"))
+        ffi.write_ptr(b, MB_SEL_SET_CLEAR_STENCIL, c_sel_reg(sel_reg_fn, &"setClearStencil:"))
+        ffi.write_ptr(b, MB_SEL_SET_STENCIL_REF, c_sel_reg(sel_reg_fn, &"setStencilReferenceValue:"))
 
         ffi.write_i64(b, MB_NEXT_ID, 1)
         ffi.write_i64(b, MB_INIT, 1)
@@ -622,6 +634,7 @@ fn mtl_pixel_format(fmt int) int {
     if fmt == 23 { << 60 }  // RG16Unorm
     if fmt == 24 { << 110 } // RGBA16Unorm
     if fmt == 25 { << 90 }  // RGB10A2Unorm
+    if fmt == 26 || fmt == 27 { << 260 } // Depth32Float_Stencil8 (portable across macOS & iOS/iPadOS)
     << 0
 }
 
@@ -1439,8 +1452,8 @@ pub fn be_gpu_transfer_unmap(dev_id int, buf_id int) int {
 pub fn be_gpu_supports_texture(dev_id int, tex_type int, fmt int, usage int) bool {
     if ffi.is_null(find_dev(dev_id)) { << false }
     if mtl_pixel_format(fmt) == 0 { << false }
-    if fmt == 13 {
-        // DEPTH32_FLOAT
+    if gpu_is_depth_format(fmt) {
+        // DEPTH32_FLOAT / DEPTH24_STENCIL8 / DEPTH32_FLOAT_STENCIL8
         if tex_type == TEX_TYPE_3D { << false }
         if (usage & (TEX_COLOR_TARGET | TEX_GRAPHICS_STORAGE_READ | TEX_COMPUTE_STORAGE_READ | TEX_COMPUTE_STORAGE_WRITE | TEX_COMPUTE_STORAGE_RW)) != 0 { << false }
         << true

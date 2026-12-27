@@ -71,6 +71,9 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
                 << fail("unsupported depth attachment format")
             }
             msg_v1u(pd, "setDepthAttachmentPixelFormat:", u64(dfmt))
+            if gpu_is_stencil_format(desc.depth_format) {
+                msg_v1u(pd, "setStencilAttachmentPixelFormat:", u64(dfmt))
+            }
         }
 
         err_slot := ffi.calloc(8)
@@ -97,6 +100,27 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
             if desc.depth_test { cmp = mtl_compare(desc.depth_compare) }
             msg_v1u(dsd, "setDepthCompareFunction:", cmp)
             msg_v1b(dsd, "setDepthWriteEnabled:", desc.depth_write)
+            if desc.stencil_enable {
+                fsd := msg0(objc_cls("MTLStencilDescriptor"), "new")
+                msg_v1u(fsd, "setStencilCompareFunction:", mtl_compare(desc.stencil_front_compare))
+                msg_v1u(fsd, "setStencilFailureOperation:", u64(desc.stencil_front_fail))
+                msg_v1u(fsd, "setDepthFailureOperation:", u64(desc.stencil_front_depth_fail))
+                msg_v1u(fsd, "setDepthStencilPassOperation:", u64(desc.stencil_front_pass))
+                msg_v1u(fsd, "setReadMask:", u64(desc.stencil_read_mask & 255))
+                msg_v1u(fsd, "setWriteMask:", u64(desc.stencil_write_mask & 255))
+                msg_v1p(dsd, "setFrontFaceStencil:", fsd)
+                objc_release(fsd)
+
+                bsd := msg0(objc_cls("MTLStencilDescriptor"), "new")
+                msg_v1u(bsd, "setStencilCompareFunction:", mtl_compare(desc.stencil_back_compare))
+                msg_v1u(bsd, "setStencilFailureOperation:", u64(desc.stencil_back_fail))
+                msg_v1u(bsd, "setDepthFailureOperation:", u64(desc.stencil_back_depth_fail))
+                msg_v1u(bsd, "setDepthStencilPassOperation:", u64(desc.stencil_back_pass))
+                msg_v1u(bsd, "setReadMask:", u64(desc.stencil_read_mask & 255))
+                msg_v1u(bsd, "setWriteMask:", u64(desc.stencil_write_mask & 255))
+                msg_v1p(dsd, "setBackFaceStencil:", bsd)
+                objc_release(bsd)
+            }
             ds_state = msg1p(mtl_dev, "newDepthStencilStateWithDescriptor:", dsd)
             objc_release(dsd)
         }
@@ -240,15 +264,20 @@ pub fn be_gpu_swapchain_open(dev_id int, win_id int, present_mode int) int {
     if ph < 1 { ph = 1 }
     pool := pool_push()
     unsafe {
-        ca_mtl_cls := objc_cls("CAMetalLayer")
-        if ffi.is_null(ca_mtl_cls) {
-            pool_pop(pool)
-            << fail("CAMetalLayer class unavailable")
-        }
-        layer := msg0(ca_mtl_cls, "layer")
-        if ffi.is_null(layer) {
-            pool_pop(pool)
-            << fail("CAMetalLayer creation failed")
+        $layer := ffi.null()
+        if mobile_host_is_ios() {
+            layer = nsview
+        } else {
+            ca_mtl_cls := objc_cls("CAMetalLayer")
+            if ffi.is_null(ca_mtl_cls) {
+                pool_pop(pool)
+                << fail("CAMetalLayer class unavailable")
+            }
+            layer = msg0(ca_mtl_cls, "layer")
+            if ffi.is_null(layer) {
+                pool_pop(pool)
+                << fail("CAMetalLayer creation failed")
+            }
         }
         b := mtl_blob()
         ms := ffi.read_ptr(b, MB_MSG_SEND)
@@ -263,10 +292,14 @@ pub fn be_gpu_swapchain_open(dev_id int, win_id int, present_mode int) int {
         c_msg_void_1f64(ms, layer, ffi.read_ptr(b, MB_SEL_SET_CONTENTS_SCALE), snap.scale)
         $vsync_b := u8(0)
         if present_mode == PRESENT_VSYNC { vsync_b = u8(1) }
-        c_msg_void_1b(ms, layer, ffi.read_ptr(b, MB_SEL_SET_DISPLAY_SYNC), vsync_b)
+        if !mobile_host_is_ios() {
+            c_msg_void_1b(ms, layer, ffi.read_ptr(b, MB_SEL_SET_DISPLAY_SYNC), vsync_b)
+        }
         c_msg_void_size(ms, layer, ffi.read_ptr(b, MB_SEL_SET_DRAWABLE_SZ), NSSize{width: f64(pw), height: f64(ph)})
-        c_msg_void_1p(ms, nsview, objc_sel("setLayer:"), layer)
-        c_msg_void_1b(ms, nsview, objc_sel("setWantsLayer:"), u8(1))
+        if !mobile_host_is_ios() {
+            c_msg_void_1p(ms, nsview, objc_sel("setLayer:"), layer)
+            c_msg_void_1b(ms, nsview, objc_sel("setWantsLayer:"), u8(1))
+        }
 
         r := ffi.calloc(SW_REC_SIZE)
         if ffi.is_null(r) {
@@ -333,7 +366,9 @@ pub fn be_gpu_swapchain_set_mode(dev_id int, swap_id int, mode int) int {
         c_msg_void_1u(ms, layer, ffi.read_ptr(b, MB_SEL_SET_MAX_DRAWABLES), max_dr)
         $vsync_b := u8(0)
         if mode == PRESENT_VSYNC { vsync_b = u8(1) }
-        c_msg_void_1b(ms, layer, ffi.read_ptr(b, MB_SEL_SET_DISPLAY_SYNC), vsync_b)
+        if !mobile_host_is_ios() {
+            c_msg_void_1b(ms, layer, ffi.read_ptr(b, MB_SEL_SET_DISPLAY_SYNC), vsync_b)
+        }
         ffi.write_i64(sw, SW_MODE, mode)
         $max_inf := 2
         if mode == PRESENT_MAILBOX { max_inf = 3 }
@@ -819,10 +854,29 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
             c_msg_void_1u(ms, da, sel_set_store, mtl_store_action(depth.store_op))
             c_msg_void_1f64(ms, da, ffi.read_ptr(b, MB_SEL_SET_CLEAR_DEPTH), depth.clear_depth)
             ffi.write_i64(d, MD_RPD_HAD_DEPTH, 1)
-        } else if ffi.read_i64(d, MD_RPD_HAD_DEPTH) != 0 {
-            da := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_DEPTH_ATT))
-            c_msg_void_1p(ms, da, sel_set_tex, ffi.null())
-            ffi.write_i64(d, MD_RPD_HAD_DEPTH, 0)
+            if gpu_is_stencil_format(ffi.read_i64(dtx, TR_FMT)) {
+                sa := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_STENCIL_ATT))
+                c_msg_void_1p(ms, sa, sel_set_tex, ffi.read_ptr(dtx, TR_MTL))
+                c_msg_void_1u(ms, sa, sel_set_load, mtl_load_action(depth.stencil_load_op))
+                c_msg_void_1u(ms, sa, sel_set_store, mtl_store_action(depth.stencil_store_op))
+                c_msg_void_1u(ms, sa, ffi.read_ptr(b, MB_SEL_SET_CLEAR_STENCIL), u64(depth.clear_stencil & 255))
+                ffi.write_i64(d, MD_RPD_HAD_STENCIL, 1)
+            } else if ffi.read_i64(d, MD_RPD_HAD_STENCIL) != 0 {
+                sa := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_STENCIL_ATT))
+                c_msg_void_1p(ms, sa, sel_set_tex, ffi.null())
+                ffi.write_i64(d, MD_RPD_HAD_STENCIL, 0)
+            }
+        } else {
+            if ffi.read_i64(d, MD_RPD_HAD_DEPTH) != 0 {
+                da := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_DEPTH_ATT))
+                c_msg_void_1p(ms, da, sel_set_tex, ffi.null())
+                ffi.write_i64(d, MD_RPD_HAD_DEPTH, 0)
+            }
+            if ffi.read_i64(d, MD_RPD_HAD_STENCIL) != 0 {
+                sa := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_STENCIL_ATT))
+                c_msg_void_1p(ms, sa, sel_set_tex, ffi.null())
+                ffi.write_i64(d, MD_RPD_HAD_STENCIL, 0)
+            }
         }
         enc := c_msg_ptr_1p(ms, ffi.read_ptr(cmd, CR_MTL_CMD), ffi.read_ptr(b, MB_SEL_RENDER_ENC), rpd)
         for ci in 0:colors.len {
@@ -834,6 +888,11 @@ pub fn be_gpu_render_begin(dev_id int, cmd_id int, colors &[]GpuColorAttachment,
             da := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_DEPTH_ATT))
             c_msg_void_1p(ms, da, sel_set_tex, ffi.null())
             ffi.write_i64(d, MD_RPD_HAD_DEPTH, 0)
+            if ffi.read_i64(d, MD_RPD_HAD_STENCIL) != 0 {
+                sa := c_msg_ptr_0(ms, rpd, ffi.read_ptr(b, MB_SEL_STENCIL_ATT))
+                c_msg_void_1p(ms, sa, sel_set_tex, ffi.null())
+                ffi.write_i64(d, MD_RPD_HAD_STENCIL, 0)
+            }
         }
         if ffi.is_null(enc) { << fail("Metal renderCommandEncoderWithDescriptor failed") }
         _ := c_msg_ptr_0(ms, enc, ffi.read_ptr(b, MB_SEL_RETAIN))
@@ -1755,4 +1814,18 @@ pub fn be_gpu_fence_close(dev_id int, fence_id int) int {
         ffi.write_ptr(d, MD_FREE_FENCES, f)
         << 0
     }
+}
+
+pub fn be_gpu_render_set_stencil_ref(dev_id int, cmd_id int, ref_val int) int {
+    d := find_dev(dev_id)
+    if ffi.is_null(d) { << fail("invalid Metal device") }
+    cmd := find_cmd(d, cmd_id)
+    if ffi.is_null(cmd) { << fail("invalid command buffer") }
+    unsafe {
+        enc := ffi.read_ptr(cmd, CR_PASS_ENC)
+        if ffi.is_null(enc) || ffi.read_i64(cmd, CR_PASS_KIND) != 2 { << fail("no active render pass") }
+        b := mtl_blob()
+        c_msg_void_1u(ffi.read_ptr(b, MB_MSG_SEND), enc, ffi.read_ptr(b, MB_SEL_SET_STENCIL_REF), u64(ref_val & 255))
+    }
+    << 0
 }

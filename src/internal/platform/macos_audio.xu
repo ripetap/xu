@@ -75,19 +75,20 @@ fn audio_ensure() bool {
         if !objc_ensure() { << false }
         tb := ffi.dlopen(&"/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox")
         ca := ffi.dlopen(&"/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
-        if ffi.is_null(tb) || ffi.is_null(ca) { << false }
         ffi.write_ptr(b, AB_TOOLBOX, tb)
         ffi.write_ptr(b, AB_COREAUDIO, ca)
-        ffi.write_ptr(b, AB_FIND_NEXT, ffi.dlsym(tb, &"AudioComponentFindNext"))
-        ffi.write_ptr(b, AB_COMP_NEW, ffi.dlsym(tb, &"AudioComponentInstanceNew"))
-        ffi.write_ptr(b, AB_COMP_DISPOSE, ffi.dlsym(tb, &"AudioComponentInstanceDispose"))
-        ffi.write_ptr(b, AB_AU_SET_PROP, ffi.dlsym(tb, &"AudioUnitSetProperty"))
-        ffi.write_ptr(b, AB_AU_INIT, ffi.dlsym(tb, &"AudioUnitInitialize"))
-        ffi.write_ptr(b, AB_AU_UNINIT, ffi.dlsym(tb, &"AudioUnitUninitialize"))
-        ffi.write_ptr(b, AB_AU_START, ffi.dlsym(tb, &"AudioOutputUnitStart"))
-        ffi.write_ptr(b, AB_AU_STOP, ffi.dlsym(tb, &"AudioOutputUnitStop"))
-        ffi.write_ptr(b, AB_AO_ADD_LISTENER, ffi.dlsym(ca, &"AudioObjectAddPropertyListener"))
-        ffi.write_ptr(b, AB_AO_REM_LISTENER, ffi.dlsym(ca, &"AudioObjectRemovePropertyListener"))
+        ffi.write_ptr(b, AB_FIND_NEXT, objc_sym_or_default(tb, &"AudioComponentFindNext"))
+        ffi.write_ptr(b, AB_COMP_NEW, objc_sym_or_default(tb, &"AudioComponentInstanceNew"))
+        ffi.write_ptr(b, AB_COMP_DISPOSE, objc_sym_or_default(tb, &"AudioComponentInstanceDispose"))
+        ffi.write_ptr(b, AB_AU_SET_PROP, objc_sym_or_default(tb, &"AudioUnitSetProperty"))
+        ffi.write_ptr(b, AB_AU_INIT, objc_sym_or_default(tb, &"AudioUnitInitialize"))
+        ffi.write_ptr(b, AB_AU_UNINIT, objc_sym_or_default(tb, &"AudioUnitUninitialize"))
+        ffi.write_ptr(b, AB_AU_START, objc_sym_or_default(tb, &"AudioOutputUnitStart"))
+        ffi.write_ptr(b, AB_AU_STOP, objc_sym_or_default(tb, &"AudioOutputUnitStop"))
+        if !ffi.is_null(ca) {
+            ffi.write_ptr(b, AB_AO_ADD_LISTENER, ffi.dlsym(ca, &"AudioObjectAddPropertyListener"))
+            ffi.write_ptr(b, AB_AO_REM_LISTENER, ffi.dlsym(ca, &"AudioObjectRemovePropertyListener"))
+        }
         if ffi.is_null(ffi.read_ptr(b, AB_FIND_NEXT)) || ffi.is_null(ffi.read_ptr(b, AB_AU_START)) {
             << false
         }
@@ -160,7 +161,11 @@ fn audio_create_default_unit(b c_ptr, ring c_ptr, sample_rate int, channels int,
             << ffi.null()
         }
         ffi.write_u32(desc, 0, u32(0x61756f75))
-        ffi.write_u32(desc, 4, u32(0x64656620))
+        if mobile_host_is_ios() || ffi.is_null(ffi.read_ptr(b, AB_COREAUDIO)) {
+            ffi.write_u32(desc, 4, u32(0x72696f63)) // kAudioUnitSubType_RemoteIO
+        } else {
+            ffi.write_u32(desc, 4, u32(0x64656620)) // kAudioUnitSubType_DefaultOutput
+        }
         ffi.write_u32(desc, 8, u32(0x6170706c))
         comp := c_au_find_next(ffi.read_ptr(b, AB_FIND_NEXT), ffi.null(), desc)
         ffi.free(desc)

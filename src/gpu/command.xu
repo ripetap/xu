@@ -28,11 +28,22 @@ pub struct DepthAttachment {
     load int
     store int
     clear f64
+    stencil_load int
+    stencil_store int
+    clear_stencil int
 }
-pub fn no_depth() DepthAttachment { << DepthAttachment{present: false, owner: 0, handle: 0, load: DISCARD, store: DONT_STORE, clear: 1.0} }
+pub fn no_depth() DepthAttachment {
+    << DepthAttachment{present: false, owner: 0, handle: 0, load: DISCARD, store: DONT_STORE, clear: 1.0,
+        stencil_load: DISCARD, stencil_store: DONT_STORE, clear_stencil: 0}
+}
 // Depth attachment uses mip zero; its extent must match the color view.
 pub fn depth_attachment(texture &Texture, load int, store int, clear f64) DepthAttachment {
-    << DepthAttachment{present: true, owner: texture.owner, handle: texture.handle, load: load, store: store, clear: clear}
+    << DepthAttachment{present: true, owner: texture.owner, handle: texture.handle, load: load, store: store, clear: clear,
+        stencil_load: load, stencil_store: store, clear_stencil: 0}
+}
+pub fn depth_stencil_attachment(texture &Texture, depth_load int, depth_store int, clear_depth f64, stencil_load int, stencil_store int, clear_stencil int) DepthAttachment {
+    << DepthAttachment{present: true, owner: texture.owner, handle: texture.handle, load: depth_load, store: depth_store, clear: clear_depth,
+        stencil_load: stencil_load, stencil_store: stencil_store, clear_stencil: clear_stencil & 255}
 }
 pub struct CommandEncoder { owner int
     handle int }
@@ -52,7 +63,8 @@ pub fn (encoder &CommandEncoder) begin_render(color ColorAttachment, depth Depth
         require_owner(encoder.owner, depth.owner) >>>
         if depth.handle <= 0 { >> errors.new("gpu: closed depth attachment") }
     }
-    values := [color.view.handle, color.view.mip, color.view.layer, color.load, color.store, depth.handle, depth.load, depth.store]
+    values := [color.view.handle, color.view.mip, color.view.layer, color.load, color.store,
+        depth.handle, depth.load, depth.store, depth.stencil_load, depth.stencil_store, depth.clear_stencil]
     handle := checked(driver.pass_begin(encoder.owner, encoder.handle, &values,
         color.clear.r, color.clear.g, color.clear.b, color.clear.a, depth.clear)) >>>
     << RenderPass{owner: encoder.owner, handle: handle}
@@ -80,7 +92,7 @@ pub fn (encoder &CommandEncoder) begin_render_targets(colors &[]ColorAttachment,
         rgba.push(c.clear.b)
         rgba.push(c.clear.a)
     }
-    dvalues := [depth.handle, depth.load, depth.store]
+    dvalues := [depth.handle, depth.load, depth.store, depth.stencil_load, depth.stencil_store, depth.clear_stencil]
     handle := checked(driver.pass_begin_targets(encoder.owner, encoder.handle, &cvalues, &dvalues, &rgba, depth.clear)) >>>
     << RenderPass{owner: encoder.owner, handle: handle}
 }
@@ -116,6 +128,9 @@ pub fn (pass &RenderPass) viewport(x int, y int, width int, height int) int {
 }
 pub fn (pass &RenderPass) scissor(x int, y int, width int, height int) int {
     << checked(driver.pass_rect(pass.owner, pass.handle, x, y, width, height, 1)) >>>
+}
+pub fn (pass &RenderPass) stencil_reference(reference int) int {
+    << checked(driver.pass_stencil_ref(pass.owner, pass.handle, reference)) >>>
 }
 pub fn (pass &RenderPass) draw(vertex_count int, first_vertex int, instance_count int, first_instance int) int {
     << checked(driver.pass_draw(pass.owner, pass.handle, vertex_count, first_vertex, instance_count, first_instance, 0, 0)) >>>

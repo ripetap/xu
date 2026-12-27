@@ -141,6 +141,24 @@ pub const ADDR_REPEAT = 0
 pub const ADDR_MIRRORED_REPEAT = 1
 pub const ADDR_CLAMP_TO_EDGE = 2
 
+// GPU Stencil operations (matching #gpu, MTLStencilOperation, VkStencilOp)
+pub const STENCIL_OP_KEEP = 0
+pub const STENCIL_OP_ZERO = 1
+pub const STENCIL_OP_REPLACE = 2
+pub const STENCIL_OP_INC_CLAMP = 3
+pub const STENCIL_OP_DEC_CLAMP = 4
+pub const STENCIL_OP_INVERT = 5
+pub const STENCIL_OP_INC_WRAP = 6
+pub const STENCIL_OP_DEC_WRAP = 7
+
+pub fn gpu_is_depth_format(fmt int) bool {
+    << fmt == 13 || fmt == 26 || fmt == 27
+}
+
+pub fn gpu_is_stencil_format(fmt int) bool {
+    << fmt == 26 || fmt == 27
+}
+
 pub struct WindowConfig {
     pub title string
     pub width int
@@ -273,6 +291,17 @@ pub struct GpuGraphicsPipelineDesc {
     pub topology int
     pub cull_mode int
     pub front_face int
+    pub stencil_enable bool
+    pub stencil_read_mask int
+    pub stencil_write_mask int
+    pub stencil_front_compare int
+    pub stencil_front_fail int
+    pub stencil_front_depth_fail int
+    pub stencil_front_pass int
+    pub stencil_back_compare int
+    pub stencil_back_fail int
+    pub stencil_back_depth_fail int
+    pub stencil_back_pass int
 }
 
 pub struct GpuColorAttachment {
@@ -292,4 +321,7 @@ pub struct GpuDepthAttachment {
     pub load_op int
     pub store_op int
     pub clear_depth f64
+    pub stencil_load_op int
+    pub stencil_store_op int
+    pub clear_stencil int
 }

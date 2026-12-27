@@ -749,6 +749,7 @@ pub fn be_gpu_render_end(_dev_id int, _cmd_id int) int { << 0 }
 pub fn be_gpu_render_bind_pipeline(_dev_id int, _cmd_id int, _pipe_id int) int { << 0 }
 pub fn be_gpu_render_set_viewport(_dev_id int, _cmd_id int, _x f64, _y f64, _w f64, _h f64, _zmin f64, _zmax f64) int { << 0 }
 pub fn be_gpu_render_set_scissor(_dev_id int, _cmd_id int, _x int, _y int, _w int, _h int) int { << 0 }
+pub fn be_gpu_render_set_stencil_ref(_dev_id int, _cmd_id int, _ref_val int) int { << 0 }
 pub fn be_gpu_render_bind_vertex_buffer(_dev_id int, _cmd_id int, _slot int, _buf_id int, _offset int) int { << 0 }
 pub fn be_gpu_render_bind_index_buffer(_dev_id int, _cmd_id int, _buf_id int, _offset int, _index_32 bool) int { << 0 }
 pub fn be_gpu_render_bind_sampler(_dev_id int, _cmd_id int, _stage int, _slot int, _tex_id int, _samp_id int) int { << 0 }

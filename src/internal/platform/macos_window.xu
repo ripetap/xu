@@ -107,7 +107,7 @@ extern "C" fn pthread_main_np() c_int
 extern "C" fn c_live_resize_call(fn_ptr c_ptr, win_id int, w int, h int, ud c_ptr) = dynamic
 
 pub fn be_is_main_thread() bool {
-    unsafe { << pthread_main_np() != i32(0) }
+    unsafe { << pthread_main_np() != i32(0) || mobile_host_on_main_thread() }
 }
 
 fn win_blob() c_ptr {
@@ -571,12 +571,53 @@ fn hit_test_point(w c_ptr, x f64, y f64) int {
     }
 }
 
+fn sync_ios_metrics(w c_ptr) {
+    unsafe {
+        buf := ffi.calloc(80)
+        if ffi.is_null(buf) { << }
+        if mobile_host_read_metrics(buf) {
+            ffi.write_i64(w, WR_WIDTH, ffi.read_i64(buf, 0))
+            ffi.write_i64(w, WR_HEIGHT, ffi.read_i64(buf, 8))
+            ffi.write_i64(w, WR_PW, ffi.read_i64(buf, 16))
+            ffi.write_i64(w, WR_PH, ffi.read_i64(buf, 24))
+            sc_x1000 := ffi.read_i64(buf, 32)
+            $sc := f64(sc_x1000) / 1000.0
+            if sc < 0.5 { sc = 1.0 }
+            ffi.write_f64(w, WR_SCALE_BITS, sc)
+            flags := ffi.read_i64(buf, 72)
+            ffi.write_i64(w, WR_VISIBLE, flags & 1)
+            ffi.write_i64(w, WR_FOCUSED, (flags >> 1) & 1)
+            ffi.write_i64(w, WR_MINIMIZED, (flags >> 2) & 1)
+            if ((flags >> 3) & 1) != 0 { ffi.write_i64(w, WR_CLOSE_REQ, 1) }
+        }
+        ffi.free(buf)
+    }
+}
+
 pub fn be_window_open(cfg &WindowConfig) int {
     if !be_is_main_thread() {
         << fail("window operations require the application main thread")
     }
     if cfg.title.len < 1 || cfg.title.len > 4096 || cfg.width < 1 || cfg.height < 1 {
         << fail("invalid window title, dimensions or options")
+    }
+    if mobile_host_is_ios() {
+        unsafe {
+            b := win_blob()
+            id := ffi.read_i64(b, WB_NEXT_ID)
+            ffi.write_i64(b, WB_NEXT_ID, id + 1)
+            w := ffi.calloc(WR_SIZE)
+            if ffi.is_null(w) { << fail("window record allocation failed") }
+            ffi.write_i64(w, WR_ID, id)
+            ffi.write_ptr(w, WR_NSVIEW, mobile_host_surface())
+            ffi.write_i64(w, WR_VISIBLE, 1)
+            ffi.write_i64(w, WR_FOCUSED, 1)
+            ffi.write_f64(w, WR_SCALE_BITS, 1.0)
+            sync_ios_metrics(w)
+            ffi.write_ptr(w, WR_NEXT, ffi.read_ptr(b, WB_HEAD))
+            ffi.write_ptr(b, WB_HEAD, w)
+            << id
+        }
     }
     if !ensure_app_and_classes() {
         << fail("failed to initialize macOS AppKit runtime")
@@ -684,6 +725,12 @@ pub fn be_window_close(id int) int {
             ffi.write_ptr(prev, WR_NEXT, ffi.read_ptr(w, WR_NEXT))
         }
         ffi.write_i64(w, WR_CLOSED, 1)
+        if mobile_host_is_ios() {
+            clear_c_events(w)
+            ffi.free(w)
+            pool_pop(pool)
+            << 0
+        }
         be_surface_release_window(w)
         clear_c_events(w)
         clear_marked_text(w)
@@ -720,6 +767,7 @@ pub fn be_window_live_count() int {
 }
 
 pub fn be_window_native_view(id int) c_ptr {
+    if mobile_host_is_ios() { << mobile_host_surface() }
     w := find_win_rec(id)
     if ffi.is_null(w) { << ffi.null() }
     unsafe { << ffi.read_ptr(w, WR_NSVIEW) }
@@ -728,6 +776,38 @@ pub fn be_window_native_view(id int) c_ptr {
 pub fn be_window_pump() int {
     if !be_is_main_thread() {
         << fail("window pump requires the application main thread")
+    }
+    if mobile_host_is_ios() {
+        unsafe {
+            b := win_blob()
+            w := ffi.read_ptr(b, WB_HEAD)
+            $cnt := 0
+            if !ffi.is_null(w) && ffi.read_i64(w, WR_CLOSED) == 0 {
+                win_id := ffi.read_i64(w, WR_ID)
+                raw := ffi.calloc(WIN_EV_WORDS * 8)
+                if !ffi.is_null(raw) {
+                    while cnt < 256 && mobile_host_poll_event(raw) {
+                        mobile_host_push_raw_event(w, win_id, raw, WR_EV_HEAD, WR_EV_COUNT, WR_EV_SLOTS, WR_CLOSED, WR_CLOSE_REQ)
+                        ek := ffi.read_i64(raw, 0)
+                        if ek == EVENT_TOUCH_DOWN || ek == EVENT_TOUCH_MOVE || ek == EVENT_POINTER_DOWN || ek == EVENT_POINTER_MOVE {
+                            ffi.write_i64(w, WR_LAST_X_BITS, ffi.read_i64(raw, 80))
+                            ffi.write_i64(w, WR_LAST_Y_BITS, ffi.read_i64(raw, 88))
+                            ffi.write_i64(w, WR_LAST_BTNS, ffi.read_i64(raw, 152))
+                        } else if ek == EVENT_TOUCH_UP || ek == EVENT_TOUCH_CANCEL || ek == EVENT_POINTER_UP {
+                            ffi.write_i64(w, WR_LAST_BTNS, ffi.read_i64(raw, 152))
+                        }
+                        cnt += 1
+                    }
+                    ffi.free(raw)
+                }
+                sync_ios_metrics(w)
+                if mobile_host_pump() == 0 {
+                    ffi.write_i64(w, WR_CLOSE_REQ, 1)
+                    push_c_event(w, EVENT_CLOSE_REQUESTED, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, "")
+                }
+            }
+            << cnt
+        }
     }
     unsafe {
         b := win_blob()
@@ -833,9 +913,13 @@ pub fn be_window_state(id int) WindowSnapshot {
         << WindowSnapshot{width: 0, height: 0, pixel_width: 0, pixel_height: 0, scale: 1.0,
             close_requested: false, minimized: false, maximized: false, visible: false, focused: false, bordered: false, resizable: false}
     }
-    pool := pool_push()
-    sync_window_metrics(w)
-    pool_pop(pool)
+    if mobile_host_is_ios() {
+        sync_ios_metrics(w)
+    } else {
+        pool := pool_push()
+        sync_window_metrics(w)
+        pool_pop(pool)
+    }
     unsafe {
         << WindowSnapshot{
             width: ffi.read_i64(w, WR_WIDTH),
@@ -899,6 +983,7 @@ pub fn be_window_pointer_bits(id int, out_words $&[]int) int {
 }
 
 pub fn be_window_set_title(id int, title string) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     pool := pool_push()
@@ -912,6 +997,7 @@ pub fn be_window_set_title(id int, title string) int {
 }
 
 pub fn be_window_resize(id int, width int, height int) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     if width < 1 || height < 1 { << fail("invalid window dimensions") }
@@ -926,6 +1012,7 @@ pub fn be_window_resize(id int, width int, height int) int {
 }
 
 pub fn be_window_set_min_size(id int, min_w int, min_h int) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     pool := pool_push()
@@ -938,6 +1025,7 @@ pub fn be_window_set_min_size(id int, min_w int, min_h int) int {
 }
 
 pub fn be_window_set_max_size(id int, max_w int, max_h int) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     pool := pool_push()
@@ -950,6 +1038,7 @@ pub fn be_window_set_max_size(id int, max_w int, max_h int) int {
 }
 
 pub fn be_window_set_bordered(id int, bordered bool) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     pool := pool_push()
@@ -971,6 +1060,7 @@ pub fn be_window_set_bordered(id int, bordered bool) int {
 }
 
 pub fn be_window_set_resizable(id int, resizable bool) int {
+    if mobile_host_is_ios() { << 0 }
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
     pool := pool_push()
@@ -988,6 +1078,7 @@ pub fn be_window_set_resizable(id int, resizable bool) int {
 }
 
 pub fn be_window_visibility(id int, mode int) int {
+    if mobile_host_is_ios() { << 0 }
     // 0=hide, 1=show, 2=minimize, 3=restore, 4=maximize, 5=raise
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }

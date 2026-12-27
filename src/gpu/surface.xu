@@ -47,7 +47,7 @@ pub fn (frame &Frame) begin_render(load int, clear Color, depth DepthAttachment)
         if depth.handle <= 0 { >> errors.new("gpu: closed depth attachment") }
         require_owner(frame.owner, depth.owner) >>>
     }
-    values := [load,depth.handle,depth.load,depth.store]
+    values := [load, depth.handle, depth.load, depth.store, depth.stencil_load, depth.stencil_store, depth.clear_stencil]
     handle := checked(driver.frame_begin(frame.owner,frame.handle,&values,clear.r,clear.g,clear.b,clear.a,depth.clear)) >>>
     << RenderPass{owner: frame.owner,handle: handle}
 }

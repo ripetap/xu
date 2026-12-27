@@ -1,0 +1,185 @@
+@internal/platform
+$linux
+
+#ffi
+
+pub fn be_gpu_compute_begin(dev_id int, cmd_id int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) { << fail("invalid command buffer") }
+    unsafe {
+        ffi.write_i64(cmd, VCR_PASS_KIND, 3)
+        vk_shadow_reset(ffi.read_ptr(cmd, VCR_SHADOW))
+    }
+    << 0
+}
+
+pub fn be_gpu_compute_end(dev_id int, cmd_id int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    if !ffi.is_null(d) && !ffi.is_null(cmd) {
+        unsafe {
+            cb := ffi.read_ptr(cmd, VCR_CB)
+            mb := ffi.calloc(24)
+            ffi.write_u32(mb, 0, u32(46)) // VK_STRUCTURE_TYPE_MEMORY_BARRIER
+            ffi.write_u32(mb, 16, u32(0x100)) // SHADER_WRITE_BIT
+            ffi.write_u32(mb, 20, u32(0x1FFFF))
+            vk_cmd_barrier(ffi.read_ptr(d, VF_CMD_BARRIER), cb, u32(0x800), u32(0x10000), u32(0), u32(1), mb, u32(0), ffi.null(), u32(0), ffi.null())
+            ffi.free(mb)
+            ffi.write_i64(cmd, VCR_PASS_KIND, 0)
+        }
+    }
+    << 0
+}
+
+pub fn be_gpu_compute_bind_pipeline(dev_id int, cmd_id int, pipe_id int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    p := vk_find_pipe(d, pipe_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(p) { << fail("invalid compute pipeline") }
+    unsafe { vk_cmd_bind_pipe(ffi.read_ptr(d, VF_CMD_BIND_PIPE), ffi.read_ptr(cmd, VCR_CB), u32(1), ffi.read_u64(p, VPR_PIPE)) }
+    << 0
+}
+
+fn vk_flush_compute_sets(d c_ptr, cmd c_ptr) {
+    unsafe {
+        sh := ffi.read_ptr(cmd, VCR_SHADOW)
+        if ffi.read_i64(sh, VSH_ANY_DIRTY) == 0 { << }
+        pl := ffi.read_u64(d, VD_CMP_PL)
+        if ffi.read_i64(sh, VSH_VRES_DIRTY) != 0 {
+            vk_flush_res_set(d, cmd, pl, VD_CMP_DSL_RD, u32(0), u32(1), VSH_VSAMP_VIEW, VSH_VSAMP_SMP, VSH_VSTEX_VIEW, VSH_VSBUF_HDL, VSH_VSBUF_SZ)
+            ffi.write_i64(sh, VSH_VRES_DIRTY, 0)
+        }
+        if ffi.read_i64(sh, VSH_FRES_DIRTY) != 0 {
+            vk_flush_cmp_write_set(d, cmd)
+            ffi.write_i64(sh, VSH_FRES_DIRTY, 0)
+        }
+        if ffi.read_i64(sh, VSH_VUNI_DIRTY) != 0 {
+            vk_flush_uni_set(d, cmd, pl, VD_CMP_DSL_UNI, u32(2), u32(1), VSH_VUNI_BUF, VSH_VUNI_SZ, VSH_VUNI_OFF)
+            ffi.write_i64(sh, VSH_VUNI_DIRTY, 0)
+        }
+        ffi.write_i64(sh, VSH_ANY_DIRTY, 0)
+    }
+}
+
+pub fn be_gpu_compute_bind_sampler(dev_id int, cmd_id int, slot int, tex_id int, samp_id int) int {
+    << be_gpu_render_bind_sampler(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, tex_id, samp_id)
+}
+pub fn be_gpu_compute_bind_read_texture(dev_id int, cmd_id int, slot int, tex_id int) int {
+    << be_gpu_render_bind_storage_texture(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, tex_id)
+}
+pub fn be_gpu_compute_bind_write_texture(dev_id int, cmd_id int, write_idx int, tex_id int, _mip int, _layer int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    tx := vk_find_tex(d, tex_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(tx) || write_idx < 0 || write_idx >= 8 { << 0 }
+    unsafe {
+        vk_transition_tex(d, ffi.read_ptr(cmd, VCR_CB), tx, 1) // GENERAL
+        sh := ffi.read_ptr(cmd, VCR_SHADOW)
+        ffi.write_u64(sh, VSH_CWTEX_VIEW + write_idx * 8, ffi.read_u64(tx, VTR_VIEW))
+        ffi.write_i64(sh, VSH_FRES_DIRTY, 1)
+        ffi.write_i64(sh, VSH_ANY_DIRTY, 1)
+    }
+    << 0
+}
+pub fn be_gpu_compute_bind_storage_buffer(dev_id int, cmd_id int, slot int, buf_id int, is_write bool) int {
+    if !is_write { << be_gpu_render_bind_storage_buffer(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, buf_id) }
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    bf := vk_find_buf(d, buf_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(bf) || slot < 0 || slot >= 8 { << 0 }
+    unsafe {
+        sh := ffi.read_ptr(cmd, VCR_SHADOW)
+        ffi.write_u64(sh, VSH_CWBUF_HDL + slot * 8, ffi.read_u64(bf, VBR_BUF))
+        ffi.write_i64(sh, VSH_CWBUF_SZ + slot * 8, ffi.read_i64(bf, VBR_SIZE_B))
+        ffi.write_i64(sh, VSH_FRES_DIRTY, 1)
+        ffi.write_i64(sh, VSH_ANY_DIRTY, 1)
+    }
+    << 0
+}
+pub fn be_gpu_compute_push_uniform(dev_id int, cmd_id int, slot int, data &[]u8) int {
+    << be_gpu_render_push_uniform(dev_id, cmd_id, SHADER_STAGE_VERTEX, slot, data)
+}
+
+pub fn be_gpu_compute_dispatch(dev_id int, cmd_id int, gx int, gy int, gz int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) { << 0 }
+    vk_flush_compute_sets(d, cmd)
+    unsafe { vk_cmd_dispatch(ffi.read_ptr(d, VF_CMD_DISPATCH), ffi.read_ptr(cmd, VCR_CB), u32(gx), u32(gy), u32(gz)) }
+    << 0
+}
+
+pub fn be_gpu_compute_dispatch_indirect(dev_id int, cmd_id int, buf_id int, offset int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    bf := vk_find_buf(d, buf_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) || ffi.is_null(bf) { << 0 }
+    vk_flush_compute_sets(d, cmd)
+    unsafe { vk_cmd_dispatch_ind(ffi.read_ptr(d, VF_CMD_DISPATCH_IND), ffi.read_ptr(cmd, VCR_CB), ffi.read_u64(bf, VBR_BUF), u64(offset)) }
+    << 0
+}
+
+pub fn be_gpu_fence_ready(dev_id int, fence_id int) bool {
+    d := vk_find_dev(dev_id)
+    f := vk_find_fence(d, fence_id)
+    if ffi.is_null(d) || ffi.is_null(f) { << false }
+    unsafe {
+        if ffi.read_i64(f, VFR_DONE) != 0 { << true }
+        if vk_get_fence(ffi.read_ptr(d, VF_GET_FENCE), ffi.read_ptr(d, VD_DEV), ffi.read_u64(f, VFR_FENCE)) == i32(0) {
+            ffi.write_i64(f, VFR_DONE, 1)
+            vk_reclaim_deferred(d)
+            vk_ubuf_reclaim(d)
+            << true
+        }
+        << false
+    }
+}
+
+pub fn be_gpu_fence_wait(dev_id int, fence_id int) int {
+    d := vk_find_dev(dev_id)
+    f := vk_find_fence(d, fence_id)
+    if ffi.is_null(d) || ffi.is_null(f) { << fail("invalid Vulkan fence") }
+    unsafe {
+        if ffi.read_i64(f, VFR_DONE) == 0 {
+            _ := vk_wait_fences(ffi.read_ptr(d, VF_WAIT_FENCES), ffi.read_ptr(d, VD_DEV), u32(1), ffi.offset(f, VFR_FENCE), u32(1), u64(0x7FFFFFFFFFFFFFFF))
+            ffi.write_i64(f, VFR_DONE, 1)
+        }
+        vk_reclaim_deferred(d)
+        vk_ubuf_reclaim(d)
+    }
+    << 0
+}
+
+pub fn be_gpu_fence_close(dev_id int, fence_id int) int {
+    d := vk_find_dev(dev_id)
+    if ffi.is_null(d) { << 0 }
+    unsafe {
+        $prev := ffi.null()
+        $f := ffi.read_ptr(d, VD_FENCES)
+        while !ffi.is_null(f) {
+            if ffi.read_i64(f, VFR_ID) == fence_id { <- }
+            prev = f
+            f = ffi.read_ptr(f, VFR_NEXT)
+        }
+        if ffi.is_null(f) { << 0 }
+        if ffi.is_null(prev) { ffi.write_ptr(d, VD_FENCES, ffi.read_ptr(f, VFR_NEXT)) } else { ffi.write_ptr(prev, VFR_NEXT, ffi.read_ptr(f, VFR_NEXT)) }
+        fh := ffi.read_u64(f, VFR_FENCE)
+        ffi.free(f)
+        vk_defer_destroy_fence(d, fh)
+    }
+    << 0
+}
+
+pub fn be_gpu_render_set_stencil_ref(dev_id int, cmd_id int, ref_val int) int {
+    d := vk_find_dev(dev_id)
+    cmd := vk_find_cmd(d, cmd_id)
+    if ffi.is_null(d) || ffi.is_null(cmd) { << fail("invalid Vulkan command") }
+    unsafe {
+        sref_fn := ffi.read_ptr(d, VF_CMD_SET_STENCIL_REF)
+        if !ffi.is_null(sref_fn) {
+            vk_cmd_set_stencil_ref(sref_fn, ffi.read_ptr(cmd, VCR_CB), u32(3), u32(ref_val & 255))
+        }
+    }
+    << 0
+}

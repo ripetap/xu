@@ -1,0 +1,165 @@
+@internal/platform
+
+// Dynamic bridge to an embedded mobile native host (iOS UIKit/Metal or Android SurfaceView/Vulkan).
+// Zero link-time C dependencies: on desktop macOS/Linux, dlsym_default returns null and mode stays 0.
+
+#ffi
+
+const MH_INIT = 0
+const MH_MODE = 8
+const MH_FN_ACTIVE = 16
+const MH_FN_SURFACE = 24
+const MH_FN_METRICS = 32
+const MH_FN_POLL_EV = 40
+const MH_FN_PUMP = 48
+const MH_FN_ON_MAIN = 56
+const MH_SIZE = 64
+
+extern "C" {
+    fn c_mh_i32_0(fp c_ptr) i32 = dynamic
+    fn c_mh_ptr_0(fp c_ptr) c_ptr = dynamic
+    fn c_mh_i32_1p(fp c_ptr, p c_ptr) i32 = dynamic
+}
+
+fn mobile_host_blob() c_ptr {
+    unsafe {
+        p := platform_hub_slot(HUB_MOBILE, MH_SIZE)
+        if ffi.is_null(p) { << ffi.null() }
+        if ffi.read_i64(p, MH_INIT) == 0 {
+            fn_act := ffi.dlsym_default(&"xu_mobile_host_active")
+            fn_surf := ffi.dlsym_default(&"xu_mobile_host_native_surface")
+            fn_met := ffi.dlsym_default(&"xu_mobile_host_metrics")
+            fn_poll := ffi.dlsym_default(&"xu_mobile_host_poll_event")
+            fn_pump := ffi.dlsym_default(&"xu_mobile_host_pump")
+            fn_main := ffi.dlsym_default(&"xu_phone_game_on_main_thread")
+            ffi.write_ptr(p, MH_FN_ACTIVE, fn_act)
+            ffi.write_ptr(p, MH_FN_SURFACE, fn_surf)
+            ffi.write_ptr(p, MH_FN_METRICS, fn_met)
+            ffi.write_ptr(p, MH_FN_POLL_EV, fn_poll)
+            ffi.write_ptr(p, MH_FN_PUMP, fn_pump)
+            ffi.write_ptr(p, MH_FN_ON_MAIN, fn_main)
+            $mode := 0
+            if !ffi.is_null(fn_act) {
+                mode = int(c_mh_i32_0(fn_act))
+            }
+            ffi.write_i64(p, MH_MODE, mode)
+            ffi.write_i64(p, MH_INIT, 1)
+        }
+        << p
+    }
+}
+
+pub fn mobile_host_mode() int {
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << 0 }
+        << ffi.read_i64(b, MH_MODE)
+    }
+}
+
+pub fn mobile_host_is_ios() bool {
+    << mobile_host_mode() == 1
+}
+
+pub fn mobile_host_is_android() bool {
+    << mobile_host_mode() == 2
+}
+
+pub fn mobile_host_on_main_thread() bool {
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << false }
+        fp := ffi.read_ptr(b, MH_FN_ON_MAIN)
+        if ffi.is_null(fp) { << false }
+        << c_mh_i32_0(fp) != i32(0)
+    }
+}
+
+pub fn mobile_host_surface() c_ptr {
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << ffi.null() }
+        fp := ffi.read_ptr(b, MH_FN_SURFACE)
+        if ffi.is_null(fp) { << ffi.null() }
+        << c_mh_ptr_0(fp)
+    }
+}
+
+pub fn mobile_host_read_metrics(out10 c_ptr) bool {
+    if ffi.is_null(out10) { << false }
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << false }
+        fp := ffi.read_ptr(b, MH_FN_METRICS)
+        if ffi.is_null(fp) { << false }
+        << c_mh_i32_1p(fp, out10) != i32(0)
+    }
+}
+
+pub fn mobile_host_read_safe_area(output $&[]int) bool {
+    if output.len != 4 { << false }
+    unsafe {
+        buf := ffi.calloc(80)
+        if ffi.is_null(buf) { << false }
+        ok := mobile_host_read_metrics(buf)
+        if ok {
+            output[0] = ffi.read_i64(buf, 40)
+            output[1] = ffi.read_i64(buf, 48)
+            output[2] = ffi.read_i64(buf, 56)
+            output[3] = ffi.read_i64(buf, 64)
+        }
+        ffi.free(buf)
+        << ok
+    }
+}
+
+pub fn mobile_host_poll_event(out23 c_ptr) bool {
+    if ffi.is_null(out23) { << false }
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << false }
+        fp := ffi.read_ptr(b, MH_FN_POLL_EV)
+        if ffi.is_null(fp) { << false }
+        << c_mh_i32_1p(fp, out23) != i32(0)
+    }
+}
+
+pub fn mobile_host_pump() int {
+    unsafe {
+        b := mobile_host_blob()
+        if ffi.is_null(b) { << 1 }
+        fp := ffi.read_ptr(b, MH_FN_PUMP)
+        if ffi.is_null(fp) { << 1 }
+        << int(c_mh_i32_0(fp))
+    }
+}
+
+pub fn mobile_host_push_raw_event(
+    w c_ptr,
+    win_id int,
+    raw23 c_ptr,
+    head_off int,
+    cnt_off int,
+    slots_off int,
+    closed_off int,
+    close_req_off int
+) {
+    unsafe {
+        if ffi.is_null(w) || ffi.is_null(raw23) { << }
+        if ffi.read_i64(w, closed_off) != 0 { << }
+        cnt := ffi.read_i64(w, cnt_off)
+        if cnt >= WIN_EV_Q_CAP { << }
+        head := ffi.read_i64(w, head_off)
+        slot := ffi.offset(w, slots_off + ((head + cnt) % WIN_EV_Q_CAP) * WIN_EV_STRIDE)
+        ffi.memset(slot, 0, WIN_EV_STRIDE)
+        for i in 0:WIN_EV_WORDS {
+            ffi.write_i64(slot, i * 8, ffi.read_i64(raw23, i * 8))
+        }
+        ffi.write_i64(slot, 8, win_id)
+        ffi.write_i64(slot, WIN_EV_TLEN, 0)
+        ffi.write_i64(w, cnt_off, cnt + 1)
+        if ffi.read_i64(raw23, 0) == EVENT_CLOSE_REQUESTED {
+            ffi.write_i64(w, close_req_off, 1)
+        }
+    }
+}
