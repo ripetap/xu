@@ -134,7 +134,11 @@ fn add_iface_drop(out $&[]int, ty int) {
     out.push(ty)
 }
 
-fn resource_drop_label(ty int) string { << "_xu_resource_drop_" + str(ty) }
+fn resource_drop_label(ty int) string {
+    if types.is_interface_type(ty) { << "_xu_resource_drop_iface" }
+    if types.is_fn_type(ty) { << "_xu_resource_drop_fn" }
+    << "_xu_resource_drop_" + str(ty)
+}
 
 // Every type that can own heap memory gets a glue label. Scope exits call
 // the glue only for resource_drop_type; boxes and closure environments store

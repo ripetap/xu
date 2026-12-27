@@ -535,7 +535,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         eff_opt_size = 0
     }
     eff_strip := strip_syms || (eff_opt_size >= 2 && !dwarf && !is_debug)
-    use_fn_cache := use_ra && !emit_object && !emit_pgo_map &&
+    use_fn_cache := use_ra && !emit_object && !emit_pgo_map && pgo_file.len == 0 &&
                     tgt_os != target.OS_NONE && tgt_os != target.OS_UEFI && tgt_os != target.OS_XUOS &&
                     (tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64) &&
                     !eopts.no_stdlib_cache && active_plugins.len == 0
@@ -569,8 +569,9 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         // XU_NO_IFCONV=1 if-conversion (likewise for MI_SELECT).
         opt64 := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64
         opt_rv32 := tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB
+        opt_r64_la := tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64
         is_wasm := tgt_arch == target.ARCH_WASM
-        opt_scalar := opt64 || opt_rv32 || is_wasm
+        opt_scalar := opt64 || opt_rv32 || opt_r64_la || is_wasm
         is_freestanding := tgt_os == target.OS_NONE || tgt_os == target.OS_UEFI
         $pm_opt_size := eff_opt_size
         if is_wasm && pm_opt_size < 1 {
@@ -592,7 +593,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             has_fused_alu: tgt_spec.features.has_fused_alu,
             is_freestanding: is_freestanding,
             do_tail: opt_scalar && !eopts.no_tail,
-            do_inline: (opt64 || tgt_arch == target.ARCH_RISCV32 || is_wasm) && !eopts.no_inline,
+            do_inline: (opt64 || opt_r64_la || tgt_arch == target.ARCH_RISCV32 || is_wasm) && !eopts.no_inline,
             do_locals: !eopts.no_locals,
             do_gvn: opt_scalar && !eopts.no_gvn,
             do_sroa: opt_scalar && !eopts.no_sroa,
@@ -764,7 +765,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             _ := opt.opt_v128_scalarize($&mir_unit.fns[sfi])
         }
     }
-    pcc_opt_scalar := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_WASM
+    pcc_opt_scalar := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 || tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_WASM
     if !driver_run_pcc_and_kernel_outputs(&mir_unit, &kernel_snaps, &eopts, size_cfg, use_ra && !eff_fast && pcc_opt_scalar) {
         << 1
     }
@@ -907,6 +908,13 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
 
     $text_max_align := 16
     can_release_mir := !dwarf && !emit_pgo_map && !baremetal_obj
+    if can_release_mir {
+        for hi in 0:fn_hit.len {
+            if fn_hit[hi] && hi < mir_unit.fns.len {
+                mir.mfn_release_body($&mir_unit.fns[hi])
+            }
+        }
+    }
     if tgt_arch == target.ARCH_X64 {
         if tgt_os == target.OS_NONE && !emit_object {
             // Multiboot entry, GDT, boot page tables and boot stack come

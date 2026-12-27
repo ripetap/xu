@@ -603,7 +603,7 @@ fn pm_mid_ifc_jt_fn(
             mid_ch = true
             pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, true, tv_failed, ps)
         }
-        if cfg.is_arm64 || cfg.is_x64 {
+        if cfg.opt_size == 0 && (cfg.is_arm64 || cfg.is_x64) {
             if pm_ps_b(ps, PS_SHORT_SLICE_EQ_FAST, opt_short_slice_eq_fast(f)) {
                 mid_ch = true
                 pm_par_fold_gvn_tv(cfg, f, fold_w, gvn_w, true, tv_failed, ps)

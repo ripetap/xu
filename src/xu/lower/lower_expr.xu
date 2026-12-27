@@ -1549,7 +1549,9 @@ pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_a
     // Queue keys: user function, fn-value shim, then typed resource glue.
     for ri in 0:resource_types.len {
         label := resource_drop_label(resource_types[ri])
-        by_label.put(&label, tp.fns.len * 2 + ri)
+        if by_label.get(&label) < 0 {
+            by_label.put(&label, tp.fns.len * 2 + ri)
+        }
     }
     for ci in 0:clone_types.len {
         label := clone_glue_label(clone_types[ci])

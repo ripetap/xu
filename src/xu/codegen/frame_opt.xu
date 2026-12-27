@@ -624,17 +624,15 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
             }
         }
 
-        $adj := [][]int{}
-        $last_edge := []int{}
-        for _ in 0:n_sp {
-            adj.push([]int{})
-            last_edge.push(-1)
-        }
+        // Flat symmetric bitset interference matrix avoids [][]int adj allocations.
+        $mat := []int{}
+        mat.resize_zero(n_sp * nw)
+        $deg := []int{}
+        deg.resize_zero(n_sp)
         $live := []int{}
         for _ in 0:nw {
             live.push(0)
         }
-        $step_id := 0
         for bi in 0:nb {
             base := bi * nw
             for w in 0:nw {
@@ -672,8 +670,14 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
                         s0 := spill_dense[d0]
                         s1 := spill_dense[d1]
                         if s0 >= 0 && s1 >= 0 && s0 != s1 {
-                            adj[s0].push(s1)
-                            adj[s1].push(s0)
+                            idx01 := s0 * nw + (s1 / FO_BITS_PER_WORD)
+                            bit01 := 1 << (s1 % FO_BITS_PER_WORD)
+                            if (mat[idx01] & bit01) == 0 {
+                                mat[idx01] = mat[idx01] | bit01
+                                mat[s1 * nw + (s0 / FO_BITS_PER_WORD)] = mat[s1 * nw + (s0 / FO_BITS_PER_WORD)] | (1 << (s0 % FO_BITS_PER_WORD))
+                                deg[s0] = deg[s0] + 1
+                                deg[s1] = deg[s1] + 1
+                            }
                         }
                     }
                 }
@@ -682,7 +686,9 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
                     if d >= 0 && d < nt {
                         sd := spill_dense[d]
                         if sd >= 0 {
-                            step_id += 1
+                            sd_base := sd * nw
+                            sd_w := sd / FO_BITS_PER_WORD
+                            sd_bit := 1 << (sd % FO_BITS_PER_WORD)
                             for w in 0:nw {
                                 $m := live[w]
                                 if m == 0 {
@@ -697,10 +703,14 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
                                     }
                                     if (m & 1) != 0 {
                                         t_si := sbase
-                                        if t_si < n_sp && t_si != sd && last_edge[t_si] != step_id {
-                                            last_edge[t_si] = step_id
-                                            adj[sd].push(t_si)
-                                            adj[t_si].push(sd)
+                                        if t_si < n_sp && t_si != sd {
+                                            bit_t := 1 << (t_si % FO_BITS_PER_WORD)
+                                            if (mat[sd_base + w] & bit_t) == 0 {
+                                                mat[sd_base + w] = mat[sd_base + w] | bit_t
+                                                mat[t_si * nw + sd_w] = mat[t_si * nw + sd_w] | sd_bit
+                                                deg[sd] = deg[sd] + 1
+                                                deg[t_si] = deg[t_si] + 1
+                                            }
                                         }
                                     }
                                     m = m >> 1
@@ -738,18 +748,25 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
         }
         for i in 0:entry_live.len {
             s1 := entry_live[i]
+            s1_base := s1 * nw
+            s1_w := s1 / FO_BITS_PER_WORD
+            s1_bit := 1 << (s1 % FO_BITS_PER_WORD)
             for j in i + 1:entry_live.len {
                 s2 := entry_live[j]
-                adj[s1].push(s2)
-                adj[s2].push(s1)
+                s2_w := s2 / FO_BITS_PER_WORD
+                s2_bit := 1 << (s2 % FO_BITS_PER_WORD)
+                if (mat[s1_base + s2_w] & s2_bit) == 0 {
+                    mat[s1_base + s2_w] = mat[s1_base + s2_w] | s2_bit
+                    mat[s2 * nw + s1_w] = mat[s2 * nw + s1_w] | s1_bit
+                    deg[s1] = deg[s1] + 1
+                    deg[s2] = deg[s2] + 1
+                }
             }
         }
 
         $order := []int{}
-        $deg := []int{}
         for si in 0:n_sp {
             order.push(si)
-            deg.push(adj[si].len)
         }
         cg_sort_desc($&order, &deg)
 
@@ -761,11 +778,25 @@ fn frame_layout_ra_opt(f &mir.MFn, reg_args int, ra &RaInfo, prefer_short_disp b
         for oi in 0:order.len {
             si := order[oi]
             stamp += 1
-            nbs := &adj[si]
-            for ni in 0:nbs.len {
-                c := sp_color[nbs[ni]]
-                if c >= 0 {
-                    used_stamp[c] = stamp
+            si_base := si * nw
+            for w in 0:nw {
+                $m := mat[si_base + w]
+                if m == 0 { -> }
+                $nb_base := w * FO_BITS_PER_WORD
+                while m != 0 {
+                    if (m & 1023) == 0 {
+                        m = m >> 10
+                        nb_base += 10
+                        ->
+                    }
+                    if (m & 1) != 0 && nb_base < n_sp {
+                        c := sp_color[nb_base]
+                        if c >= 0 {
+                            used_stamp[c] = stamp
+                        }
+                    }
+                    m = m >> 1
+                    nb_base += 1
                 }
             }
             $c := 0

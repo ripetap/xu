@@ -290,14 +290,14 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             is_inst = true
         }
         if is_inst && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len {
-            out.inst_type.push(types.tp_copy_ints(&c.inst_snap_type[fi]))
-            out.inst_local.push(types.tp_copy_ints(&c.inst_snap_local[fi]))
-            out.inst_call.push(types.tp_copy_ints(&c.inst_snap_call[fi]))
-            out.inst_str.push(types.tp_copy_ints(&c.inst_snap_str[fi]))
-            out.inst_const.push(types.tp_copy_ints(&c.inst_snap_const[fi]))
-            out.inst_clone.push(types.tp_copy_ints(&c.inst_snap_clone[fi]))
-            out.inst_shared.push(types.tp_copy_ints(&c.inst_snap_shared[fi]))
-            out.inst_box.push(types.tp_copy_ints(&c.inst_snap_box[fi]))
+            out.inst_type.push(core.slice_take($&c.inst_snap_type[fi]))
+            out.inst_local.push(core.slice_take($&c.inst_snap_local[fi]))
+            out.inst_call.push(core.slice_take($&c.inst_snap_call[fi]))
+            out.inst_str.push(core.slice_take($&c.inst_snap_str[fi]))
+            out.inst_const.push(core.slice_take($&c.inst_snap_const[fi]))
+            out.inst_clone.push(core.slice_take($&c.inst_snap_clone[fi]))
+            out.inst_shared.push(core.slice_take($&c.inst_snap_shared[fi]))
+            out.inst_box.push(core.slice_take($&c.inst_snap_box[fi]))
             out.inst_lo.push(c.inst_snap_lo[fi])
         } else {
             is_inst = false

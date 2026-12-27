@@ -327,22 +327,54 @@ fn emit_size_report_and_gate(
         }
     }
 
-    // Function leaderboard sorted descending by emitted bytes.
+    // Function leaderboard sorted descending by emitted bytes (O(N log N) merge sort).
     $ford := []int{}
-    for fi in 0:nfns { ford.push(fi) }
-    for a in 1:ford.len {
-        $pos := a
-        while pos > 0 {
-            $sa := 0
-            $sb := 0
-            if ford[pos] < fn_sizes.len { sa = fn_sizes[ford[pos]] }
-            if ford[pos - 1] < fn_sizes.len { sb = fn_sizes[ford[pos - 1]] }
-            if sa <= sb { <- }
-            tmp := ford[pos]
-            ford[pos] = ford[pos - 1]
-            ford[pos - 1] = tmp
-            pos -= 1
+    $ftmp := []int{}
+    ford.reserve(nfns)
+    ftmp.reserve(nfns)
+    for fi in 0:nfns {
+        ford.push(fi)
+        ftmp.push(fi)
+    }
+    $mw := 1
+    while mw < nfns {
+        $lo := 0
+        while lo < nfns {
+            $mid := lo + mw
+            if mid > nfns { mid = nfns }
+            $hi := lo + mw * 2
+            if hi > nfns { hi = nfns }
+            $li := lo
+            $ri := mid
+            $di := lo
+            while li < mid && ri < hi {
+                $sa := 0
+                $sb := 0
+                if ford[li] < fn_sizes.len { sa = fn_sizes[ford[li]] }
+                if ford[ri] < fn_sizes.len { sb = fn_sizes[ford[ri]] }
+                if sa >= sb {
+                    ftmp[di] = ford[li]
+                    li += 1
+                } else {
+                    ftmp[di] = ford[ri]
+                    ri += 1
+                }
+                di += 1
+            }
+            while li < mid {
+                ftmp[di] = ford[li]
+                li += 1
+                di += 1
+            }
+            while ri < hi {
+                ftmp[di] = ford[ri]
+                ri += 1
+                di += 1
+            }
+            lo = hi
         }
+        for fi in 0:nfns { ford[fi] = ftmp[fi] }
+        mw = mw * 2
     }
     $show_n := cfg.report_top
     if show_n < 0 {

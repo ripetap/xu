@@ -906,7 +906,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                 load_stdlib_pkg_cached(&ast_cache, &work[i].pkg_name, &work[i].pkg_paths, os_name, arch_name, cfgs, program, $&pkg_imports)
             }
             from_core := is_runtime_core_pkg(&work[i].pkg_name) || work[i].pkg_name == "internal/uiabi"
-            allow_doc_imp := work[i].pkg_name != "runtime"
+            allow_doc_imp := work[i].pkg_name != "runtime" && work[i].pkg_name != "runtime_algo"
             for j in 0:pkg_imports.len {
                 imp := pkg_imports[j] + ""
                 maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
@@ -1002,14 +1002,36 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
         runtime := "runtime"
         if allow_runtime_pkg && i == work.len && seen_pkgs.lookup(&runtime) < 0 && (force_runtime || needs_runtime_algo(&*program)) {
             seen_pkgs.put(~runtime, 1)
-            maybe_queue_core_shards_for_import(&runtime, false, false, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
             $paths := []string{}
             if pkgmgr.resolve_package_files(&runtime, &stdlib, $&paths) {
-                if ast_cache.enabled {
-                    queue_stdlib_pkg(&runtime, &paths, $&work, $&seen_files, stdlib_mods)
+                if force_runtime {
+                    maybe_queue_core_shards_for_import(&runtime, false, false, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
+                    if ast_cache.enabled {
+                        queue_stdlib_pkg(&runtime, &paths, $&work, $&seen_files, stdlib_mods)
+                    } else {
+                        if !any_path_seen(&paths, &seen_files) { stdlib_mods.push("runtime") }
+                        queue_files(&paths, $&work, $&seen_files)
+                    }
                 } else {
-                    if !any_path_seen(&paths, &seen_files) { stdlib_mods.push("runtime") }
-                    queue_files(&paths, $&work, $&seen_files)
+                    // Implicit map/str() support only needs map_algo.xu + str_algo.xu;
+                    // skip mod.xu/xuos_api.xu and the 18.5k-line runtime/core_crypto shard.
+                    $algo_paths := []string{}
+                    for pi in 0:paths.len {
+                        p_item := &paths[pi]
+                        if str_ends_with(p_item, "map_algo.xu") || str_ends_with(p_item, "str_algo.xu") {
+                            algo_paths.push(*p_item + "")
+                        }
+                    }
+                    if algo_paths.len > 0 {
+                        if !any_path_seen(&algo_paths, &seen_files) { stdlib_mods.push("runtime") }
+                        if ast_cache.enabled {
+                            $dummy_mods := []string{}
+                            algo_pkg := "runtime_algo"
+                            queue_stdlib_pkg(&algo_pkg, &algo_paths, $&work, $&seen_files, $&dummy_mods)
+                        } else {
+                            queue_files(&algo_paths, $&work, $&seen_files)
+                        }
+                    }
                 }
             }
         }

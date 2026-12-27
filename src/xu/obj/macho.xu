@@ -333,21 +333,21 @@ fn macho_cd_hash_page(bytes &[]u8, start int, end int, out $&[]int) {
     $h7 := 0x5be0cd19
     $blk := 0
     while blk < total_bytes {
-        $w := []int{}
+        $w := [64]int{}
         for i in 0:16 {
             p := blk + i * 4
             b0 := macho_cd_msg_byte(bytes, start, p, msg_len, total_bytes)
             b1 := macho_cd_msg_byte(bytes, start, p + 1, msg_len, total_bytes)
             b2 := macho_cd_msg_byte(bytes, start, p + 2, msg_len, total_bytes)
             b3 := macho_cd_msg_byte(bytes, start, p + 3, msg_len, total_bytes)
-            w.push((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+            w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
         }
         for i in 16:64 {
             v15 := w[i - 15] & 0xffffffff
             v2 := w[i - 2] & 0xffffffff
             s0 := macho_rotr32(v15, 7) ^ macho_rotr32(v15, 18) ^ (v15 >> 3)
             s1 := macho_rotr32(v2, 17) ^ macho_rotr32(v2, 19) ^ (v2 >> 10)
-            w.push((w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff)
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff
         }
         $a := h0
         $b := h1
@@ -393,13 +393,16 @@ fn macho_cd_hash_page(bytes &[]u8, start int, end int, out $&[]int) {
     }
 }
 
-// Emit an Apple CS_ADHOC SuperBlob covering buf[0:cs_off] with 4KB SHA-256 pages.
-fn macho_emit_adhoc_sig(buf $&mc.CodeBuffer, cs_off int, text_file_size int) {
+// Emit an Apple CS_ADHOC SuperBlob covering buf[0:cs_off] with 4KB SHA-256 pages,
+// and patch LC_UUID at `uuid_off` from the digest of the page-hash table so we
+// avoid hashing the entire binary twice.
+fn macho_emit_adhoc_sig(buf $&mc.CodeBuffer, cs_off int, text_file_size int, uuid_off int) {
     n_slots := (cs_off + 4095) / 4096
     cd_len := 88 + 6 + n_slots * 32
     sb_len := 20 + cd_len
 
     $hashes := []int{}
+    hashes.reserve(n_slots * 32)
     for p in 0:n_slots {
         start := p * 4096
         $end := start + 4096
@@ -407,6 +410,20 @@ fn macho_emit_adhoc_sig(buf $&mc.CodeBuffer, cs_off int, text_file_size int) {
             end = cs_off
         }
         macho_cd_hash_page(&buf.bytes, start, end, $&hashes)
+    }
+
+    if uuid_off >= 0 {
+        $hbytes := []u8{}
+        hbytes.reserve(hashes.len)
+        for hi in 0:hashes.len { hbytes.push(u8(hashes[hi] & 255)) }
+        $uuid_digest := []int{}
+        macho_cd_hash_page(&hbytes, 0, hbytes.len, $&uuid_digest)
+        for ui in 0:16 {
+            $b := uuid_digest[ui] & 255
+            if ui == 6 { b = (b & 0x0f) | 0x50 } // RFC 4122 version 5
+            if ui == 8 { b = (b & 0x3f) | 0x80 } // RFC 4122 variant
+            buf.bytes[uuid_off + ui] = u8(b)
+        }
     }
 
     // SuperBlob header + 1 CodeDirectory BlobIndex
@@ -532,7 +549,6 @@ pub fn macho_write_executable_debug_bss_ex(code_bytes &[]u8, cpu_type int, entry
     if debug { seg_count += 1 }
     fixups := macho_chained_fixups(page, data_const_off, seg_count, has_got)
     exports := macho_exports_trie()
-    code_digest := obj_sha256_bytes(code_bytes)
 
     // Symbol and string tables.
     $strtab := []int{}
@@ -700,11 +716,9 @@ pub fn macho_write_executable_debug_bss_ex(code_bytes &[]u8, cpu_type int, entry
 
     buf.emit_u32_le(LC_UUID)
     buf.emit_u32_le(24)
-    for ui in 0:16 {
-        $b := code_digest[ui] & 255
-        if ui == 6 { b = (b & 0x0f) | 0x50 } // RFC 4122 version 5
-        if ui == 8 { b = (b & 0x3f) | 0x80 } // RFC 4122 variant
-        buf.emit_u8(b)
+    uuid_off := buf.len()
+    for _ in 0:16 {
+        buf.emit_u8(0)
     }
 
     buf.emit_u32_le(LC_BUILD_VERSION)
@@ -752,6 +766,6 @@ pub fn macho_write_executable_debug_bss_ex(code_bytes &[]u8, cpu_type int, entry
     buf.emit_int_bytes(&nlist)
     buf.emit_int_bytes(&strtab)
     pad_to($&buf, cs_off)
-    macho_emit_adhoc_sig($&buf, cs_off, data_const_off)
+    macho_emit_adhoc_sig($&buf, cs_off, data_const_off, uuid_off)
     << buf
 }

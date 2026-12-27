@@ -260,7 +260,8 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
     }
     $cap_names := []string{}
     $seen := []string{}
-    c.collect_free_idents(p, p.nodes[n].c, bound, $&cap_names, $&seen)
+    $blen := bound.len
+    c.collect_free_idents(p, p.nodes[n].c, $&bound, $&blen, $&cap_names, $&seen)
     // Resolve captures against outer locals or outer remapped captures (M111).
     $cap_outer := []int{}
     $cap_tys := []int{}
@@ -647,87 +648,93 @@ fn (c $&Checker) check_fn_lit(p &ast.Program, n int) int {
 }
 
 
-fn (c $&Checker) collect_free_idents(p &ast.Program, head int, bound []string, out $&[]string, seen $&[]string) {
-    $s := head
-    $bcopy := []string{}
-    for i in 0:bound.len { bcopy.push(bound[i]) }
-    while s >= 0 {
-    c.collect_free_idents_stmt(p, s, $&bcopy, out, seen)
-    s = p.nodes[s].next
+fn push_bound_ident(bound $&[]string, blen $&int, name string) {
+    idx := *blen
+    if idx < bound.len {
+        bound[idx] = name
+    } else {
+        bound.push(name)
     }
+    *blen = idx + 1
 }
 
-fn (c $&Checker) collect_free_idents_stmt(p &ast.Program, s int, bound $&[]string, out $&[]string, seen $&[]string) {
+fn (c $&Checker) collect_free_idents(p &ast.Program, head int, bound $&[]string, blen $&int, out $&[]string, seen $&[]string) {
+    mark := *blen
+    $s := head
+    while s >= 0 {
+        c.collect_free_idents_stmt(p, s, bound, blen, out, seen)
+        s = p.nodes[s].next
+    }
+    *blen = mark
+}
+
+fn (c $&Checker) collect_free_idents_stmt(p &ast.Program, s int, bound $&[]string, blen $&int, out $&[]string, seen $&[]string) {
     k := p.nodes[s].kind
     if k == ast.NK_LET { // Let
         if p.nodes[s].a >= 0 {
-            c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen)
+            c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen)
         }
-        bound.push(p.nodes[s].sval)
+        push_bound_ident(bound, blen, p.nodes[s].sval)
         <<
     }
     if k == ast.NK_ASSIGN { // Assign
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
-        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, out, seen) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
+        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, blen, out, seen) }
         <<
     }
     if k == ast.NK_EXPR_STMT || k == ast.NK_RETURN || k == ast.NK_THROW || k == ast.NK_EXIT { // ExprStmt / Return / Throw / Exit
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
         <<
     }
     if k == ast.NK_IF { // If
         $br := p.nodes[s].a
         while br >= 0 {
-        c.collect_free_idents_expr(p, p.nodes[br].a, bound, out, seen)
-        $inner := []string{}
-        for j in 0:bound.len { inner.push(bound[j]) }
-        c.collect_free_idents(p, p.nodes[br].b, inner, out, seen)
-        br = p.nodes[br].next
+            c.collect_free_idents_expr(p, p.nodes[br].a, bound, blen, out, seen)
+            c.collect_free_idents(p, p.nodes[br].b, bound, blen, out, seen)
+            br = p.nodes[br].next
         }
         if p.nodes[s].b >= 0 {
-            $inner := []string{}
-            for j in 0:bound.len { inner.push(bound[j]) }
-            c.collect_free_idents(p, p.nodes[s].b, inner, out, seen)
+            c.collect_free_idents(p, p.nodes[s].b, bound, blen, out, seen)
         }
         <<
     }
     if k == ast.NK_FOR { // For
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
-        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, out, seen) }
-        $inner := []string{}
-        for j in 0:bound.len { inner.push(bound[j]) }
-        inner.push(p.nodes[s].sval)
-        c.collect_free_idents(p, p.nodes[s].c, inner, out, seen)
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
+        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, blen, out, seen) }
+        mark := *blen
+        push_bound_ident(bound, blen, p.nodes[s].sval)
+        c.collect_free_idents(p, p.nodes[s].c, bound, blen, out, seen)
+        *blen = mark
         <<
     }
     if k == ast.NK_FOR_EACH || k == ast.NK_WHILE { // ForEach / While
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
-        $inner := []string{}
-        for j in 0:bound.len { inner.push(bound[j]) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
+        mark := *blen
         if k == ast.NK_FOR_EACH {
-            inner.push(p.nodes[s].sval)
+            push_bound_ident(bound, blen, p.nodes[s].sval)
             if p.nodes[s].sval2.len > 0 {
-                inner.push(p.nodes[s].sval2)
+                push_bound_ident(bound, blen, p.nodes[s].sval2)
             }
         }
-        c.collect_free_idents(p, p.nodes[s].c, inner, out, seen)
+        c.collect_free_idents(p, p.nodes[s].c, bound, blen, out, seen)
+        *blen = mark
         <<
     }
     if k == ast.NK_MATCH {
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
         $ar := p.nodes[s].b
         while ar >= 0 {
-            $inner := []string{}
-            for j in 0:bound.len { inner.push(bound[j]) }
+            mark := *blen
             if p.nodes[ar].kind == ast.NK_ARM_ENUM {
                 $b := p.nodes[ar].a
                 while b >= 0 {
-                    inner.push(p.nodes[b].sval)
+                    push_bound_ident(bound, blen, p.nodes[b].sval)
                     b = p.nodes[b].next
                 }
             }
-            if p.nodes[ar].b >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].b, $&inner, out, seen) }
-            c.collect_free_idents(p, p.nodes[ar].c, inner, out, seen)
+            if p.nodes[ar].b >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].b, bound, blen, out, seen) }
+            c.collect_free_idents(p, p.nodes[ar].c, bound, blen, out, seen)
+            *blen = mark
             ar = p.nodes[ar].next
         }
         <<
@@ -735,58 +742,54 @@ fn (c $&Checker) collect_free_idents_stmt(p &ast.Program, s int, bound $&[]strin
     if k == ast.NK_SELECT {
         $ar := p.nodes[s].a
         while ar >= 0 {
-            if p.nodes[ar].a >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].a, bound, out, seen) }
+            if p.nodes[ar].a >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].a, bound, blen, out, seen) }
             if p.nodes[ar].kind == ast.NK_SEL_SEND && p.nodes[ar].b >= 0 {
-                c.collect_free_idents_expr(p, p.nodes[ar].b, bound, out, seen)
+                c.collect_free_idents_expr(p, p.nodes[ar].b, bound, blen, out, seen)
             }
-            $inner := []string{}
-            for j in 0:bound.len { inner.push(bound[j]) }
+            mark := *blen
             if p.nodes[ar].kind == ast.NK_SEL_RECV {
-                inner.push(p.nodes[ar].sval)
+                push_bound_ident(bound, blen, p.nodes[ar].sval)
             }
-            c.collect_free_idents(p, p.nodes[ar].c, inner, out, seen)
+            c.collect_free_idents(p, p.nodes[ar].c, bound, blen, out, seen)
+            *blen = mark
             ar = p.nodes[ar].next
         }
         if p.nodes[s].c >= 0 {
-            $inner := []string{}
-            for j in 0:bound.len { inner.push(bound[j]) }
-            c.collect_free_idents(p, p.nodes[s].c, inner, out, seen)
+            c.collect_free_idents(p, p.nodes[s].c, bound, blen, out, seen)
         }
         <<
     }
     if k == ast.NK_XU {
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
         <<
     }
     if k == ast.NK_SEND {
-        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, out, seen) }
-        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, out, seen) }
+        if p.nodes[s].a >= 0 { c.collect_free_idents_expr(p, p.nodes[s].a, bound, blen, out, seen) }
+        if p.nodes[s].b >= 0 { c.collect_free_idents_expr(p, p.nodes[s].b, bound, blen, out, seen) }
     }
 }
 
-fn (c $&Checker) collect_free_idents_expr(p &ast.Program, e int, bound $&[]string, out $&[]string, seen $&[]string) {
+fn (c $&Checker) collect_free_idents_expr(p &ast.Program, e int, bound $&[]string, blen $&int, out $&[]string, seen $&[]string) {
     if e < 0 { << }
-    // Own the traversal bounds across recursive closure analysis.
-    $bnd := []string{}
-    for j in 0:bound.len { bnd.push(bound[j]) }
     k := p.nodes[e].kind
     // M111: recurse into nested FnLit with its params bound (transitive free vars).
     if k == ast.NT_FN_LIT {
-        $inner := []string{}
-        for j in 0:bnd.len { inner.push(bnd[j]) }
+        mark := *blen
         $prm := p.nodes[e].a
         while prm >= 0 {
-        inner.push(p.nodes[prm].sval)
-        prm = p.nodes[prm].next
+            push_bound_ident(bound, blen, p.nodes[prm].sval)
+            prm = p.nodes[prm].next
         }
-        c.collect_free_idents(p, p.nodes[e].c, inner, out, seen)
+        c.collect_free_idents(p, p.nodes[e].c, bound, blen, out, seen)
+        *blen = mark
         <<
     }
     if k == ast.NK_IDENT {
         name := p.nodes[e].sval
         $is_bound := false
-        for i in 0:bnd.len {
-            if bnd[i] == name { is_bound = true }
+        lim := *blen
+        for i in 0:lim {
+            if bound[i] == name { is_bound = true }
         }
         $is_seen := false
         for i in 0:seen.len {
@@ -800,56 +803,56 @@ fn (c $&Checker) collect_free_idents_expr(p &ast.Program, e int, bound $&[]strin
     }
     if k == ast.NK_CALL || k == ast.NK_METHOD_CALL || k == ast.NK_ARRAY_LIT {
         if k != ast.NK_CALL && p.nodes[e].a >= 0 {
-            c.collect_free_idents_expr(p, p.nodes[e].a, $&bnd, out, seen)
+            c.collect_free_idents_expr(p, p.nodes[e].a, bound, blen, out, seen)
         }
         $a := p.nodes[e].a
         if k == ast.NK_METHOD_CALL { a = p.nodes[e].b }
         while a >= 0 {
-        c.collect_free_idents_expr(p, a, $&bnd, out, seen)
-        a = p.nodes[a].next
+            c.collect_free_idents_expr(p, a, bound, blen, out, seen)
+            a = p.nodes[a].next
         }
         <<
     }
     if k == ast.NK_STRUCT_INIT {
         $sf := p.nodes[e].a
         while sf >= 0 {
-            c.collect_free_idents_expr(p, p.nodes[sf].a, $&bnd, out, seen)
+            c.collect_free_idents_expr(p, p.nodes[sf].a, bound, blen, out, seen)
             sf = p.nodes[sf].next
         }
         <<
     }
     if k == ast.NK_MAP_INIT {
-        if p.nodes[e].c >= 0 { c.collect_free_idents_expr(p, p.nodes[e].c, $&bnd, out, seen) }
+        if p.nodes[e].c >= 0 { c.collect_free_idents_expr(p, p.nodes[e].c, bound, blen, out, seen) }
         <<
     }
     if k == ast.NK_OR_CATCH {
-        c.collect_free_idents_expr(p, p.nodes[e].a, $&bnd, out, seen)
-        $inner := []string{}
-        for j in 0:bnd.len { inner.push(bnd[j]) }
-        inner.push(p.nodes[e].sval)
-        c.collect_free_idents(p, p.nodes[e].c, inner, out, seen)
+        c.collect_free_idents_expr(p, p.nodes[e].a, bound, blen, out, seen)
+        mark := *blen
+        push_bound_ident(bound, blen, p.nodes[e].sval)
+        c.collect_free_idents(p, p.nodes[e].c, bound, blen, out, seen)
+        *blen = mark
         <<
     }
     if k == ast.NK_MATCH {
-        if p.nodes[e].a >= 0 { c.collect_free_idents_expr(p, p.nodes[e].a, $&bnd, out, seen) }
+        if p.nodes[e].a >= 0 { c.collect_free_idents_expr(p, p.nodes[e].a, bound, blen, out, seen) }
         $ar := p.nodes[e].b
         while ar >= 0 {
-            $inner := []string{}
-            for j in 0:bnd.len { inner.push(bnd[j]) }
+            mark := *blen
             if p.nodes[ar].kind == ast.NK_ARM_ENUM {
                 $bn := p.nodes[ar].a
                 while bn >= 0 {
-                    inner.push(p.nodes[bn].sval)
+                    push_bound_ident(bound, blen, p.nodes[bn].sval)
                     bn = p.nodes[bn].next
                 }
             }
-            if p.nodes[ar].b >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].b, $&inner, out, seen) }
-            c.collect_free_idents(p, p.nodes[ar].c, inner, out, seen)
+            if p.nodes[ar].b >= 0 { c.collect_free_idents_expr(p, p.nodes[ar].b, bound, blen, out, seen) }
+            c.collect_free_idents(p, p.nodes[ar].c, bound, blen, out, seen)
+            *blen = mark
             ar = p.nodes[ar].next
         }
         <<
     }
-    if p.nodes[e].a >= 0 { c.collect_free_idents_expr(p, p.nodes[e].a, $&bnd, out, seen) }
-    if p.nodes[e].b >= 0 { c.collect_free_idents_expr(p, p.nodes[e].b, $&bnd, out, seen) }
-    if p.nodes[e].c >= 0 { c.collect_free_idents_expr(p, p.nodes[e].c, $&bnd, out, seen) }
+    if p.nodes[e].a >= 0 { c.collect_free_idents_expr(p, p.nodes[e].a, bound, blen, out, seen) }
+    if p.nodes[e].b >= 0 { c.collect_free_idents_expr(p, p.nodes[e].b, bound, blen, out, seen) }
+    if p.nodes[e].c >= 0 { c.collect_free_idents_expr(p, p.nodes[e].c, bound, blen, out, seen) }
 }
