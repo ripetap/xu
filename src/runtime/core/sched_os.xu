@@ -763,7 +763,9 @@ fn sched_init_mt_n(s int, target_procs int) int {
         }
     }
 
-    t_main := ld(s + S_CUR)
+    t_cur := ld(s + S_CUR)
+    $t_main := ld(s + S_MAIN_TASK)
+    if t_main == 0 { t_main = t_cur }
     if mt == 0 {
         if blk_owned { free(blk) }
         mt = alloc(MT_MCACHE_OFF + MT_MAX_M * MT_MCACHE_STRIDE)
@@ -773,6 +775,11 @@ fn sched_init_mt_n(s int, target_procs int) int {
         st(s + S_MT_STATE, mt)
     }
     st(mt + MT_MAIN_TASK, t_main)
+    if t_cur != t_main {
+        if queue_unlink(s, t_main) {
+            atomic_store(c_ptr(mt + MT_MAIN_READY), 1)
+        }
+    }
     ms0 := m_slot(mt, 0)
     if ld(ms0 + MT_M_G0) == 0 {
         g0 := alloc(T_SIZE)
@@ -784,7 +791,7 @@ fn sched_init_mt_n(s int, target_procs int) int {
         sched_stack_init_g0_teb(g0, g0_stk, G0_STACK)
         st(ms0 + MT_M_G0, g0)
     }
-    atomic_store(c_ptr(ms0 + MT_M_CUR), t_main)
+    atomic_store(c_ptr(ms0 + MT_M_CUR), t_cur)
     if ld(ms0 + MT_M_RQ_BUF) == 0 {
         atomic_store(c_ptr(ms0 + MT_M_RQ_BUF), alloc(MT_RQ_CAP * 8))
     }

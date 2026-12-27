@@ -568,33 +568,27 @@ fn win_ftruncate(fd int, size int) int {
 }
 
 fn win_pread(fd int, buf int, n int, off int) int {
+    if off < 0 || n <= 0 { << 0 }
     h := win_handle(fd)
-    $cur := 0
-    if !win_ok(win_call(W_SET_FILE_POINTER_EX, h, 0, rt_addr(&cur), 1, 0, 0)) {
-        << win_fail()
+    $ov := [4]int{0, 0, ((off >> 32) & 4294967295) << 32 | (off & 4294967295), 0}
+    $got := 0
+    if !win_ok(win_call(W_READ_FILE, h, buf, n, rt_addr($&got), rt_addr($&ov), 0)) {
+        e := win_errno()
+        if e == 38 || e == 109 { << 0 } // ERROR_HANDLE_EOF / ERROR_BROKEN_PIPE
+        << 0 - e
     }
-    $newp := 0
-    if !win_ok(win_call(W_SET_FILE_POINTER_EX, h, off, rt_addr(&newp), 0, 0, 0)) {
-        << win_fail()
-    }
-    r := win_read(fd, buf, n)
-    _ := win_call(W_SET_FILE_POINTER_EX, h, cur, rt_addr(&newp), 0, 0, 0)
-    << r
+    << rt_load(rt_addr($&got), 4)
 }
 
 fn win_pwrite(fd int, buf int, n int, off int) int {
+    if off < 0 || n <= 0 { << 0 }
     h := win_handle(fd)
-    $cur := 0
-    if !win_ok(win_call(W_SET_FILE_POINTER_EX, h, 0, rt_addr(&cur), 1, 0, 0)) {
+    $ov := [4]int{0, 0, ((off >> 32) & 4294967295) << 32 | (off & 4294967295), 0}
+    $put := 0
+    if !win_ok(win_call(W_WRITE_FILE, h, buf, n, rt_addr($&put), rt_addr($&ov), 0)) {
         << win_fail()
     }
-    $newp := 0
-    if !win_ok(win_call(W_SET_FILE_POINTER_EX, h, off, rt_addr(&newp), 0, 0, 0)) {
-        << win_fail()
-    }
-    r := win_write(fd, buf, n)
-    _ := win_call(W_SET_FILE_POINTER_EX, h, cur, rt_addr(&newp), 0, 0, 0)
-    << r
+    << rt_load(rt_addr($&put), 4)
 }
 
 fn win_hard_link(oldp int, newp int) int {

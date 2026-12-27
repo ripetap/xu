@@ -1,0 +1,158 @@
+@runtime/core
+// WASI medium-block allocator helpers and line-scanning helper split from core.xu.
+
+fn wasi_alloc_big(n int, clear bool) int {
+    if n > 9223372036854775807 - 16 - 65535 {
+        fatal_no_memory()
+    }
+    wtotal := (n + 16 + 65535) / 65536 * 65536
+    mt := rt_mt_active()
+    if mt { spin_lock(G_HEAP_LOCK) }
+    $wprev := 0
+    $wcur := gword(G_MEDIUM_FREE)
+    $wbest := 0
+    $wbest_prev := 0
+    $wbest_sz := 0
+    while wcur != 0 {
+        wnxt := rt_load(wcur, 8)
+        wbsz := 0 - rt_load(wcur - 16, 8)
+        if wbsz == wtotal {
+            wbest = wcur
+            wbest_prev = wprev
+            wbest_sz = wbsz
+            <-
+        }
+        if wbsz > wtotal && (wbest == 0 || wbsz < wbest_sz) {
+            wbest = wcur
+            wbest_prev = wprev
+            wbest_sz = wbsz
+        }
+        wprev = wcur
+        wcur = wnxt
+    }
+    if wbest != 0 {
+        wbnxt := rt_load(wbest, 8)
+        if wbest_sz > wtotal {
+            tail_m := (wbest - 16) + wtotal
+            tail_p := tail_m + 16
+            rem := wbest_sz - wtotal
+            rt_store(tail_m, 8, 0 - rem)
+            rt_store(tail_m + 8, 8, TAG_FREED)
+            rt_store(tail_p, 8, wbnxt)
+            if wbest_prev == 0 {
+                set_gword(G_MEDIUM_FREE, tail_p)
+            } else {
+                rt_store(wbest_prev, 8, tail_p)
+            }
+            set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) - wtotal)
+            rt_store(wbest - 16, 8, 0 - wtotal)
+            rt_store(wbest - 8, 8, TAG_LIVE)
+        } else {
+            if wbest_prev == 0 {
+                set_gword(G_MEDIUM_FREE, wbnxt)
+            } else {
+                rt_store(wbest_prev, 8, wbnxt)
+            }
+            set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) - 1)
+            set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) - wbest_sz)
+            rt_store(wbest - 8, 8, TAG_LIVE)
+        }
+        if mt { spin_unlock(G_HEAP_LOCK) }
+        if clear { mem_zero(wbest, n) }
+        << wbest
+    }
+    if mt { spin_unlock(G_HEAP_LOCK) }
+    wm := map_pages(wtotal)
+    rt_store(wm, 8, 0 - wtotal)
+    rt_store(wm + 8, 8, TAG_LIVE)
+    << wm + 16
+}
+
+// Caller holds G_HEAP_LOCK when mt is true.
+fn wasi_free_big_locked(p int, c int, mt bool) {
+    orig_sz := 0 - c
+    $wsz := orig_sz
+    $wprev := 0
+    $wcur := gword(G_MEDIUM_FREE)
+    while wcur != 0 && wcur < p {
+        wprev = wcur
+        wcur = rt_load(wcur, 8)
+    }
+    set_gword(G_MEDIUM_BYTES, gword(G_MEDIUM_BYTES) + orig_sz)
+    $count_delta := 1
+    if wcur != 0 && (p - 16) + wsz == wcur - 16 {
+        wcur_sz := 0 - rt_load(wcur - 16, 8)
+        wcur_nxt := rt_load(wcur, 8)
+        wsz += wcur_sz
+        rt_store(p - 16, 8, 0 - wsz)
+        rt_store(wcur - 8, 8, 0)
+        wcur = wcur_nxt
+        count_delta -= 1
+    }
+    if wprev != 0 {
+        $wprev_sz := 0 - rt_load(wprev - 16, 8)
+        if (wprev - 16) + wprev_sz == p - 16 {
+            wprev_sz += wsz
+            rt_store(wprev - 16, 8, 0 - wprev_sz)
+            rt_store(p - 8, 8, 0)
+            rt_store(wprev, 8, wcur)
+            count_delta -= 1
+            set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) + count_delta)
+            if mt { spin_unlock(G_HEAP_LOCK) }
+            <<
+        }
+    }
+    rt_store(p, 8, wcur)
+    if wprev == 0 {
+        set_gword(G_MEDIUM_FREE, p)
+    } else {
+        rt_store(wprev, 8, p)
+    }
+    set_gword(G_MEDIUM_COUNT, gword(G_MEDIUM_COUNT) + count_delta)
+    if mt { spin_unlock(G_HEAP_LOCK) }
+}
+
+// Phase 28 runtime helpers
+pub fn p28_xun_scan_lines_raw(buf &string, ls $&[]int, le $&[]int) int {
+    bd := rt_addr(buf)
+    n := desc_len(bd)
+    p := desc_ptr(bd)
+    lsd := rt_addr(ls)
+    led := rt_addr(le)
+    est := n / 24 + 8
+    if est > rt_load(lsd + 16, 8) { desc_reserve(lsd, est, 8) }
+    if est > rt_load(led + 16, 8) { desc_reserve(led, est, 8) }
+    $i := 0
+    if n >= 3 && rt_load(p, 1) == 239 && rt_load(p + 1, 1) == 187 && rt_load(p + 2, 1) == 191 { i = 3 }
+    $start := i
+    while i < n {
+        b := rt_load(p + i, 1)
+        if b >= 14 && b < 128 {
+            i += 1
+        } else if b == 10 {
+            ls.push(start)
+            le.push(i)
+            i += 1
+            start = i
+        } else if b == 13 {
+            ls.push(start)
+            le.push(i)
+            i += 1
+            if i < n && rt_load(p + i, 1) == 10 { i += 1 }
+            start = i
+        } else if b > 0 && b < 14 {
+            i += 1
+        } else if b == 0 {
+            << 1
+        } else {
+            step := p28_xun_utf8_step_ptr(p, n, i, b)
+            if step <= 0 { << 2 }
+            i += step
+        }
+    }
+    if start < n {
+        ls.push(start)
+        le.push(n)
+    }
+    << 0
+}

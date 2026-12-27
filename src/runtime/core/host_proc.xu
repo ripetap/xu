@@ -4,9 +4,10 @@
 const MACOS_MONOTONIC = -12
 
 pub fn host_string_from_byte(out int, b int) {
-    buf := alloc(2)
+    buf := alloc_unzeroed(2)
     rt_store(buf, 1, b & 255)
-    set_desc(out, buf, 1, 1)
+    rt_store(buf + 1, 1, 0)
+    set_desc(out, buf, 1, block_cap_for_need(buf, 2))
 }
 
 // Low bytes of the int array at arr[lo:hi]; hi < 0 means arr.len.
@@ -17,12 +18,17 @@ pub fn host_string_from_bytes(out int, arr int, lo int, hi int) {
     }
     slice_check(lo, end, desc_len(arr))
     n := end - lo
-    buf := alloc(n + 1)
+    if n <= 0 {
+        set_desc(out, 0, 0, 0)
+        <<
+    }
+    buf := alloc_unzeroed(n + 1)
     src := desc_ptr(arr) + lo * 8
     for i in 0:n {
         rt_store(buf + i, 1, rt_load(src + i * 8, 1))
     }
-    set_desc(out, buf, n, n)
+    rt_store(buf + n, 1, 0)
+    set_desc(out, buf, n, block_cap_for_need(buf, n + 1))
 }
 
 // ===== arguments and environment =====
@@ -41,21 +47,23 @@ pub fn host_args(out int) {
 pub fn host_env_list(out int) {
     set_desc(out, 0, 0, 0)
     win_init_args()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_IO_LOCK) }
     envp := gword(G_ENVP)
-    if envp == 0 {
-        <<
+    if envp != 0 {
+        $i := 0
+        while rt_load(envp + i * 8, 8) != 0 {
+            s := rt_load(envp + i * 8, 8)
+            host_push_string(out, s, host_strlen(s))
+            i += 1
+        }
     }
-    $i := 0
-    while rt_load(envp + i * 8, 8) != 0 {
-        s := rt_load(envp + i * 8, 8)
-        host_push_string(out, s, host_strlen(s))
-        i += 1
-    }
+    if mt { spin_unlock(G_IO_LOCK) }
 }
 
 // Address of the value of environment variable name (descriptor), or 0.
-fn host_env_find(name int) int {
-    win_init_args()
+// Caller must hold G_IO_LOCK when rt_mt_active() is true.
+fn host_env_find_unlocked(name int) int {
     envp := gword(G_ENVP)
     if envp == 0 {
         << 0
@@ -87,18 +95,33 @@ fn host_env_find(name int) int {
     << 0
 }
 
+fn host_env_find(name int) int {
+    win_init_args()
+    << host_env_find_unlocked(name)
+}
+
 pub fn host_env_is_set(name &string) bool {
     if name.len == 0 { << false }
-    << host_env_find(rt_addr(name)) != 0
+    win_init_args()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_IO_LOCK) }
+    found := host_env_find_unlocked(rt_addr(name)) != 0
+    if mt { spin_unlock(G_IO_LOCK) }
+    << found
 }
 
 pub fn host_env_get(out int, name int) {
-    v := host_env_find(name)
+    win_init_args()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_IO_LOCK) }
+    v := host_env_find_unlocked(name)
     if v == 0 {
+        if mt { spin_unlock(G_IO_LOCK) }
         set_desc(out, 0, 0, 0)
         <<
     }
     bytes_new(out, v, host_strlen(v))
+    if mt { spin_unlock(G_IO_LOCK) }
 }
 
 fn env_key_match(entry int, np int, nl int, fold_case bool) bool {
@@ -210,23 +233,30 @@ pub fn host_unsetenv(name &string) {
 }
 
 pub fn host_tmp_dir(out int) {
+    win_init_args()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_IO_LOCK) }
     if host_win() {
         $tk := "TEMP"
-        tv := host_env_find(rt_addr(&tk))
+        tv := host_env_find_unlocked(rt_addr(&tk))
         if tv != 0 && rt_load(tv, 1) != 0 {
             bytes_new(out, tv, host_strlen(tv))
+            if mt { spin_unlock(G_IO_LOCK) }
             <<
         }
+        if mt { spin_unlock(G_IO_LOCK) }
         $wdflt := "C:\\Windows\\Temp"
         bytes_new(out, desc_ptr(rt_addr(&wdflt)), wdflt.len)
         <<
     }
     $key := "TMPDIR"
-    v := host_env_find(rt_addr(&key))
+    v := host_env_find_unlocked(rt_addr(&key))
     if v != 0 && rt_load(v, 1) != 0 {
         bytes_new(out, v, host_strlen(v))
+        if mt { spin_unlock(G_IO_LOCK) }
         <<
     }
+    if mt { spin_unlock(G_IO_LOCK) }
     $dflt := "/tmp"
     bytes_new(out, desc_ptr(rt_addr(&dflt)), 4)
 }
@@ -1931,39 +1961,6 @@ pub fn host_os_kill(pid int, sig int) string {
     << ""
 }
 
-pub fn host_num_cpu() int {
-    if host_xuos() {
-        << xuos_num_cpu()
-    }
-    os := os_code()
-    if os == OS_LINUX {
-        if host_wasi() { << 1 }
-        n := mt_linux_ncpu()
-        if n > 0 { << n }
-        << 1
-    }
-    if os == OS_WINDOWS {
-        << win_num_cpu()
-    }
-    // macOS: sysctl({CTL_HW=6, HW_NCPU=3}, 2, &ncpu, &len, 0, 0)
-    mib := alloc(8)
-    out := alloc(8)
-    lenp := alloc(8)
-    rt_store(mib, 4, 6)
-    rt_store(mib + 4, 4, 3)
-    rt_store(out, 8, 0)
-    rt_store(lenp, 8, 4)
-    r := rt_syscall(202, mib, 2, out, lenp, 0, 0)
-    ncpu := rt_load(out, 4)
-    free(mib)
-    free(out)
-    free(lenp)
-    if r == 0 && ncpu > 0 {
-        << ncpu
-    }
-    << 1
-}
-
 pub fn host_gosched() {
     if task_others() {
         task_yield()
@@ -1972,27 +1969,4 @@ pub fn host_gosched() {
     if os_code() == OS_LINUX && !host_wasi() {
         _ := rt_syscall(124, 0, 0, 0, 0, 0, 0)
     }
-}
-// Phase 28 runtime helpers
-pub fn p28_cb_append_ints_raw(buf $&[]u8, src &[]int) {
-    sd := rt_addr(src)
-    n := desc_len(sd)
-    if n <= 0 { << }
-    bd := rt_addr(buf)
-    cur := desc_len(bd)
-    if cur + n > rt_load(bd + 16, 8) { desc_reserve(bd, cur + n, 1) }
-    dp := desc_ptr(bd) + cur
-    sp := desc_ptr(sd)
-    for i in 0:n { rt_store(dp + i, 1, rt_load(sp + i * 8, 8) & 255) }
-    rt_store(bd + 8, 8, cur + n)
-}
-pub fn p28_cb_pad_raw(buf $&[]u8, needed int, pad_byte int) {
-    if needed <= 0 { << }
-    bd := rt_addr(buf)
-    cur := desc_len(bd)
-    if cur + needed > rt_load(bd + 16, 8) { desc_reserve(bd, cur + needed, 1) }
-    dp := desc_ptr(bd) + cur
-    pb := pad_byte & 255
-    for i in 0:needed { rt_store(dp + i, 1, pb) }
-    rt_store(bd + 8, 8, cur + needed)
 }

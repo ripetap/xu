@@ -1518,69 +1518,6 @@ fn p26_big_sub_ptr(ap int, alen int, dp int, dlen int) int {
     << p26_big_trim_ptr(ap, alen)
 }
 
-pub fn p26_bignum_div_shift_raw(a &[]int, d &[]int, shift int, q_out $&[]int, r_out $&[]int) {
-    ad := rt_addr(a)
-    dd := rt_addr(d)
-    ap := desc_ptr(ad)
-    dp := desc_ptr(dd)
-    alen := p26_big_trim_ptr(ap, desc_len(ad))
-    dlen := p26_big_trim_ptr(dp, desc_len(dd))
-    if alen == 0 || dlen == 0 {
-        <<
-    }
-    $top := rt_load(ap + (alen - 1) * 8, 8)
-    $abits := (alen - 1) * 30
-    while top > 0 {
-        top = top >> 1
-        abits += 1
-    }
-    total := abits + shift
-    max_limbs := total / 30 + 3
-    rem_buf := alloc(max_limbs * 8)
-    q_buf := alloc(max_limbs * 8)
-    $rem_len := 0
-    $q_len := 0
-    $i := total - 1
-    while i >= 0 {
-        $bit := 0
-        if i >= shift {
-            bi := i - shift
-            w := bi / 30
-            if w < alen {
-                bit = (rt_load(ap + w * 8, 8) >> (bi % 30)) & 1
-            }
-        }
-        if rem_len > 0 || bit != 0 {
-            rem_len = p26_big_shl1_ptr(rem_buf, rem_len, bit)
-        }
-        $qb := 0
-        if rem_len >= dlen && p26_big_ge_ptr(rem_buf, rem_len, dp, dlen) {
-            rem_len = p26_big_sub_ptr(rem_buf, rem_len, dp, dlen)
-            qb = 1
-        }
-        if q_len > 0 || qb != 0 {
-            q_len = p26_big_shl1_ptr(q_buf, q_len, qb)
-        }
-        i -= 1
-    }
-    qd := rt_addr(q_out)
-    rd := rt_addr(r_out)
-    if rt_load(qd + 16, 8) > 0 { free_owned(desc_ptr(qd)) }
-    if rt_load(rd + 16, 8) > 0 { free_owned(desc_ptr(rd)) }
-    if q_len > 0 {
-        set_desc(qd, q_buf, q_len, max_limbs)
-    } else {
-        free_owned(q_buf)
-        set_desc(qd, 0, 0, 0)
-    }
-    if rem_len > 0 {
-        set_desc(rd, rem_buf, rem_len, max_limbs)
-    } else {
-        free_owned(rem_buf)
-        set_desc(rd, 0, 0, 0)
-    }
-}
-
 pub fn p26_lzw_encode_msb8_fast(src &string) string {
     sd := rt_addr(src)
     n := desc_len(sd)

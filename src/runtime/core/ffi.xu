@@ -46,7 +46,7 @@ fn ffi_fatal(msg string) {
 // the FFI import them; 0 in a static executable).
 fn ffi_loader(i int) int {
     got := rt_syscall(-9, 0, 0, 0, 0, 0, 0)
-    if got <= 4096 { << 0 }
+    if got >= -4096 && got <= 4096 { << 0 }
     << rt_load(got + i * 8, 8)
 }
 
@@ -1216,7 +1216,7 @@ pub fn p25_ring_empty_strings_raw(n int) []string {
     $out := []string{}
     if n <= 0 { << out }
     if n > (9223372036854775807 - 16399) / 24 { fatal_no_memory() }
-    buf := alloc(n * 24)
+    buf := alloc_zeroed_tagged(n * 24)
     set_desc(rt_addr($&out), buf, n, n)
     << out
 }
@@ -1606,6 +1606,7 @@ pub fn p25_slices_insert_int_raw(xs &[]int, i int, v int) []int {
     if p < 0 { p = 0 }
     if p > n { p = n }
     xp := desc_ptr(rt_addr(xs))
+    if n < 0 || n >= (9223372036854775807 - 16399) / 8 { fatal_no_memory() }
     buf := alloc_unzeroed((n + 1) << 3)
     if p > 0 { mem_copy(buf, xp, p << 3) }
     rt_store(buf + (p << 3), 8, v)
@@ -1621,6 +1622,7 @@ pub fn p25_slices_insert_f64_raw(xs &[]f64, i int, v f64) []f64 {
     if p < 0 { p = 0 }
     if p > n { p = n }
     xp := desc_ptr(rt_addr(xs))
+    if n < 0 || n >= (9223372036854775807 - 16399) / 8 { fatal_no_memory() }
     buf := alloc_unzeroed((n + 1) << 3)
     if p > 0 { mem_copy(buf, xp, p << 3) }
     rt_store(buf + (p << 3), 8, float64_bits(v))
@@ -1677,6 +1679,7 @@ pub fn p25_slices_replace_ints_raw(xs &[]int, i int, j int, add &[]int) []int {
     total := lo + alen + (n - hi)
     $out := []int{}
     if total == 0 { << out }
+    if total < 0 || total > (9223372036854775807 - 16399) / 8 { fatal_no_memory() }
     xp := desc_ptr(rt_addr(xs))
     buf := alloc_unzeroed(total << 3)
     if lo > 0 { mem_copy(buf, xp, lo << 3) }
@@ -1709,6 +1712,7 @@ pub fn p25_slices_replace_f64s_raw(xs &[]f64, i int, j int, add &[]f64) []f64 {
 pub fn p25_slices_concat_ints_raw(a &[]int, b &[]int) []int {
     al := a.len
     bl := b.len
+    if al < 0 || bl < 0 || al > (9223372036854775807 - 16399) / 8 - bl { fatal_no_memory() }
     total := al + bl
     $out := []int{}
     if total == 0 { << out }

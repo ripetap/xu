@@ -1627,18 +1627,22 @@ pub fn zip_find_eocd_raw(src &string) int {
     << -1
 }
 pub fn zip_u16_at(s &string, off int) int {
+    if off < 0 || off > s.len - 2 { rt_panic(1) }
     p := desc_ptr(rt_addr(s)) + off
     << rt_load(p, 1) | (rt_load(p + 1, 1) << 8)
 }
 pub fn zip_u32_at(s &string, off int) int {
+    if off < 0 || off > s.len - 4 { rt_panic(1) }
     p := desc_ptr(rt_addr(s)) + off
     << rt_load(p, 1) | (rt_load(p + 1, 1) << 8) | (rt_load(p + 2, 1) << 16) | (rt_load(p + 3, 1) << 24)
 }
 
 
 pub fn bmp_encode_rgb24_raw(pix &[]int, stride int, w int, h int) string {
+    if w < 0 || h < 0 || w > 65535 || h > 65535 { fatal_no_memory() }
     row_stride := ((w * 3 + 3) / 4) * 4
     pad := row_stride - w * 3
+    if h > 0 && row_stride > (9223372036854775807 - 16460) / h { fatal_no_memory() }
     pix_bytes := row_stride * h
     file_size := 54 + pix_bytes
     out := make_string_unzeroed(file_size)
@@ -1696,6 +1700,8 @@ pub fn bmp_encode_rgb24_raw(pix &[]int, stride int, w int, h int) string {
     << out
 }
 pub fn bmp_encode_rgba_raw(pix &[]int, stride int, w int, h int) string {
+    if w < 0 || h < 0 || w > 65535 || h > 65535 { fatal_no_memory() }
+    if h > 0 && w * 4 > (9223372036854775807 - 16530) / h { fatal_no_memory() }
     pix_bytes := w * 4 * h
     file_size := 122 + pix_bytes
     out := make_string_unzeroed(file_size)
@@ -1751,6 +1757,11 @@ pub fn bmp_encode_rgba_raw(pix &[]int, stride int, w int, h int) string {
     << out
 }
 pub fn bmp_decode_24_raw(src &string, pixel_off int, row_stride int, w int, ht int, top_down bool, pix $&[]int, dst_stride int) {
+    if w <= 0 || ht <= 0 || pixel_off < 0 || w > 65535 || ht > 65535 { rt_panic(1) }
+    if row_stride <= 0 || row_stride > 1073741824 || dst_stride <= 0 || dst_stride > 1073741824 { rt_panic(1) }
+    if row_stride < w * 3 || dst_stride < w * 4 { rt_panic(1) }
+    if pixel_off > src.len || (ht - 1) * row_stride > src.len - pixel_off || src.len - pixel_off - (ht - 1) * row_stride < w * 3 { rt_panic(1) }
+    if (ht - 1) * dst_stride > pix.len || pix.len - (ht - 1) * dst_stride < w * 4 { rt_panic(1) }
     sp := desc_ptr(rt_addr(src))
     dp := desc_ptr(rt_addr(pix))
     $y := 0
@@ -1773,6 +1784,11 @@ pub fn bmp_decode_24_raw(src &string, pixel_off int, row_stride int, w int, ht i
     }
 }
 pub fn bmp_decode_32_raw(src &string, pixel_off int, row_stride int, w int, ht int, top_down bool, pix $&[]int, dst_stride int) {
+    if w <= 0 || ht <= 0 || pixel_off < 0 || w > 65535 || ht > 65535 { rt_panic(1) }
+    if row_stride <= 0 || row_stride > 1073741824 || dst_stride <= 0 || dst_stride > 1073741824 { rt_panic(1) }
+    if row_stride < w * 4 || dst_stride < w * 4 { rt_panic(1) }
+    if pixel_off > src.len || (ht - 1) * row_stride > src.len - pixel_off || src.len - pixel_off - (ht - 1) * row_stride < w * 4 { rt_panic(1) }
+    if (ht - 1) * dst_stride > pix.len || pix.len - (ht - 1) * dst_stride < w * 4 { rt_panic(1) }
     sp := desc_ptr(rt_addr(src))
     dp := desc_ptr(rt_addr(pix))
     $any_alpha := false

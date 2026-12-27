@@ -115,6 +115,7 @@ const S_SHRINK_COUNT = 624
 const S_MICRO_FREE = 664
 const S_MICRO_SLAB_CUR = 672
 const S_MICRO_SLAB_END = 680
+const S_MAIN_TASK = 688
 const S_SIZE = 704
 // M:N header (MT_*). Cold/read-mostly fields occupy 0..255; each hot
 // atomic occupies its own 64-byte cache line (256..1279) to prevent false sharing.
@@ -264,7 +265,9 @@ fn sched() int {
         << s
     }
     s = alloc(S_SIZE)
-    st(s + S_CUR, alloc(T_SIZE))
+    t_main := alloc(T_SIZE)
+    st(s + S_CUR, t_main)
+    st(s + S_MAIN_TASK, t_main)
     st(s + S_NTASKS, 1)
     st(s + S_EPOCH, 1)
     set_gword(G_SCHED, s)

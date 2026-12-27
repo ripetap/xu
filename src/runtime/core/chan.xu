@@ -657,6 +657,7 @@ fn chan_try_send_impl(ch int, src int, esize int, panic_closed bool) int {
             << 0
         }
         chan_put_ring(ch, src, esize)
+        mine := ld(ch + C_SENT)
         w := chan_pop_rwait_locked(ch)
         had_sel := chan_clear_sel_locked(ch)
         chan_unlock(ch)
@@ -665,6 +666,19 @@ fn chan_try_send_impl(ch int, src int, esize int, panic_closed bool) int {
         chan_wake_one(s, mt, wid, w, true)
         if chan_need_epoch_mt(mt, had_sel) {
             chan_notify_epoch_mt(s, mt, wid)
+        }
+        if cap == 0 && panic_closed {
+            while true {
+                chan_lock(ch)
+                done := ld(ch + C_RECVD) >= mine || ld(ch + C_CLOSED) != 0
+                chan_unlock(ch)
+                if done {
+                    << 1
+                }
+                t := current_task_mt(s, mt)
+                st(t + T_WAIT_MINE, mine)
+                m_park_switch(mt, t, PARK_CHAN_UNBUF, ch)
+            }
         }
         << 1
     }
