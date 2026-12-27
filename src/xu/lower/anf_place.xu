@@ -1042,7 +1042,7 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
             slot := w.own_temp_slot(tp, vty, "map_rhs")
             w.store_map_value_slot(tp, slot, v, vty)
             v = w.map_value_at(tp, w.addr_local(slot), vty)
-        } else if is_wide(tp, vty) {
+        } else if is_wide(tp, vty) && !types.is_vec_type(vty) {
             held := w.scratch(tp, vty)
             w.copy_mem(held, v, tp.size_of(vty))
             v = held

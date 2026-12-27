@@ -1483,6 +1483,7 @@ fn type_has_unsafe_alias(tp &types.TypedProgram, ty int, depth int) bool {
 fn type_contains_raw_ptr(tp &types.TypedProgram, ty int, depth int) bool {
     if depth > 16 { << true }
     if ty == 6 || types.is_raw_ptr_type(ty) { << true }
+    if (ty >= 0 && ty <= 4) || (ty >= 7 && ty <= 14) || types.is_vec_type(ty) { << false }
     if types.is_ref_type(ty) {
         << type_contains_raw_ptr(tp, types.ref_inner_type_at(&tp.ref_targets, ty), depth + 1)
     }
@@ -1499,7 +1500,17 @@ fn type_contains_raw_ptr(tp &types.TypedProgram, ty int, depth int) bool {
         }
         << false
     }
-    << false
+    if types.is_enum_type(ty) {
+        ei := types.enum_index(ty)
+        if ei < 0 || ei >= tp.enums.len { << true }
+        for vi in 0:tp.enums[ei].variants.len {
+            for fi in 0:tp.enums[ei].variants[vi].fields.len {
+                if type_contains_raw_ptr(tp, tp.enums[ei].variants[vi].fields[fi], depth + 1) { << true }
+            }
+        }
+        << false
+    }
+    << true
 }
 
 fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {

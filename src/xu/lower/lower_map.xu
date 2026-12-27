@@ -163,6 +163,9 @@ fn (w $&Lw) prepare_map_key(p &ast.Program, tp &types.TypedProgram, key int, mt 
 }
 
 fn (w $&Lw) map_value_at(tp &types.TypedProgram, addr int, vty int) int {
+    if types.is_vec_type(vty) {
+        << w.vload128(addr, 0, 0)
+    }
     if is_wide(tp, vty) {
         << addr
     }
@@ -257,7 +260,7 @@ fn (w $&Lw) map_assign(p &ast.Program, tp &types.TypedProgram, s int) {
         slot := w.own_temp_slot(tp, vty, "map_rhs")
         w.store_map_value_slot(tp, slot, v, vty)
         v = w.map_value_at(tp, w.addr_local(slot), vty)
-    } else if is_wide(tp, vty) {
+    } else if is_wide(tp, vty) && !types.is_vec_type(vty) {
         // `m[a] = m[b]` reads a value in the slot buffer; map_put may
         // rehash and release that buffer before the value is stored.
         held := w.scratch(tp, vty)
@@ -334,7 +337,9 @@ fn (w $&Lw) map_expr(p &ast.Program, tp &types.TypedProgram, n int) int {
 }
 
 fn (w $&Lw) store_map_value_slot(tp &types.TypedProgram, slot int, value int, vty int) {
-    if is_wide(tp, vty) {
+    if types.is_vec_type(vty) {
+        w.vstore128(w.addr_local(slot), value, 0, 0)
+    } else if is_wide(tp, vty) {
         w.copy_mem(w.addr_local(slot), value, tp.size_of(vty))
     } else {
         w.store_local(slot, 0, value)
@@ -467,6 +472,9 @@ fn (w $&Lw) map_method_call(p &ast.Program, tp &types.TypedProgram, n int, code 
     }
     w.f.active_bb = done_b
     w.end_temp_scope(tm)
+    if types.is_vec_type(vty) {
+        << w.vload128(w.addr_local(res), 0, 0)
+    }
     if wide {
         << w.addr_local(res)
     }

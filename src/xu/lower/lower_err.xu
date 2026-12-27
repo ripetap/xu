@@ -633,6 +633,9 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
         if w.fresh_temp(p, tp, recv) {
             w.box_release(tp, w.load_local(bxslot, 0))
         }
+        if types.is_vec_type(rty) {
+            << w.vload128(out, 0, 0)
+        }
         if wide {
             << out
         }
@@ -701,6 +704,9 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
     }
     if w.fresh_temp(p, tp, recv) {
         w.box_release(tp, w.load_local(bxslot, 0))
+    }
+    if types.is_vec_type(rty) {
+        << w.vload128(out, 0, 0)
     }
     if wide {
         << out

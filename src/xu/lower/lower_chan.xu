@@ -509,7 +509,7 @@ fn (w $&Lw) lower_xu(p &ast.Program, tp &types.TypedProgram, s int) {
         w.fail(p, s, "too many xu arguments")
         <<
     }
-    if w.xu_scope_ch.len > 0 {
+    if w.active_xu_scope() >= 0 {
         w.lower_xu_scoped(p, tp, s, fi, &tfn, lead, lead_size, extra)
         <<
     }

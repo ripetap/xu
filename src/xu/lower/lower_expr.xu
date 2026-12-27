@@ -300,13 +300,13 @@ fn (w $&Lw) lower_block(p &ast.Program, tp &types.TypedProgram, head int) {
         }
         s = p.nodes[s].next
     }
-    w.end_temp_scope(tmark)
     if w.scope_ids.len > mark {
         if w.open() {
             w.drop_owned_from(mark)
         }
         w.scope_truncate(mark)
     }
+    w.end_temp_scope(tmark)
 }
 
 fn (w $&Lw) store_to_local(tp &types.TypedProgram, id int, v int) {

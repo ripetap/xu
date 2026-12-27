@@ -149,6 +149,18 @@ fn (w $&Lw) lower_shared_op(p &ast.Program, tp &types.TypedProgram, n int, code 
     << w.load_local(res, 0)
 }
 
+fn (w &Lw) active_xu_scope() int {
+    $i := w.scope_ids.len - 1
+    while i >= 0 {
+        id := w.scope_ids[i]
+        if id <= -1000 {
+            << -1000 - id
+        }
+        i -= 1
+    }
+    << -1
+}
+
 fn (w $&Lw) emit_xu_scope_join(si int, release_ch bool) {
     if si < 0 || si >= w.xu_scope_ch.len { << }
     ch_loc := w.xu_scope_ch[si]
@@ -213,8 +225,6 @@ fn (w $&Lw) lower_xu_scope(p &ast.Program, tp &types.TypedProgram, s int) {
         w.drop_owned_from(entry_mark)
     }
     w.scope_truncate(entry_mark)
-    w.xu_scope_ch = w.xu_scope_ch[0:w.xu_scope_ch.len - 1]
-    w.xu_scope_cnt = w.xu_scope_cnt[0:w.xu_scope_cnt.len - 1]
 }
 
 fn (w $&Lw) lower_xu_scoped(
@@ -247,7 +257,7 @@ fn (w $&Lw) lower_xu_scoped(
         arg = p.nodes[arg].next
     }
 
-    top := w.xu_scope_ch.len - 1
+    top := w.active_xu_scope()
     ch := w.load_local(w.xu_scope_ch[top], 0)
     $rargs := []int{}
     rargs.push(ch)

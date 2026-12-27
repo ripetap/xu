@@ -64,33 +64,49 @@ fn (w $&Lw) try_lower_sink_overwrite(p &ast.Program, tp &types.TypedProgram, id 
         max_cap = 1
     }
 
-    // Evaluate RHS base and bounds strictly ONCE before any reuse branch.
-    src_addr := w.base_addr(p, tp, src_expr)
+    // Evaluate slice bounds BEFORE materializing src_addr or loading sptr/slen
+    // so bounds expressions that mutate src (or its outer container) are seen.
+    lo_loc := w.new_local(1, 1, "sk_lo")
+    hi_loc := w.new_local(1, 1, "sk_hi")
+    $has_hi := false
+    $src_addr := -1
+    if rk == ast.NK_CLONE {
+        src_addr = w.base_addr(p, tp, src_expr)
+        w.store_local(lo_loc, 0, w.konst(0))
+    } else if is_anf_place_node(p, tp, src_expr) {
+        pl := w.prepare_anf_place(p, tp, src_expr)
+        $lo_v := w.konst(0)
+        if p.nodes[rhs].b >= 0 {
+            lo_v = w.lower_expr(p, tp, p.nodes[rhs].b)
+        }
+        w.store_local(lo_loc, 0, lo_v)
+        if p.nodes[rhs].c >= 0 {
+            has_hi = true
+            w.store_local(hi_loc, 0, w.lower_expr(p, tp, p.nodes[rhs].c))
+        }
+        src_addr = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+    } else {
+        base_loc := w.new_local(1, 1, "sk_base")
+        w.store_local(base_loc, 0, w.base_addr(p, tp, src_expr))
+        $lo_v := w.konst(0)
+        if p.nodes[rhs].b >= 0 {
+            lo_v = w.lower_expr(p, tp, p.nodes[rhs].b)
+        }
+        w.store_local(lo_loc, 0, lo_v)
+        if p.nodes[rhs].c >= 0 {
+            has_hi = true
+            w.store_local(hi_loc, 0, w.lower_expr(p, tp, p.nodes[rhs].c))
+        }
+        src_addr = w.load_local(base_loc, 0)
+    }
     src_loc := w.new_local(1, 1, "sk_src")
     w.store_local(src_loc, 0, src_addr)
     sptr_loc := w.new_local(1, 1, "sk_sp")
     w.store_local(sptr_loc, 0, w.load_ptr(w.load_local(src_loc, 0), 0, 8))
     slen_loc := w.new_local(1, 1, "sk_sl")
     w.store_local(slen_loc, 0, w.load_ptr(w.load_local(src_loc, 0), 8, 8))
-
-    lo_loc := w.new_local(1, 1, "sk_lo")
-    hi_loc := w.new_local(1, 1, "sk_hi")
-    if rk == ast.NK_CLONE {
-        w.store_local(lo_loc, 0, w.konst(0))
+    if !has_hi {
         w.store_local(hi_loc, 0, w.load_local(slen_loc, 0))
-    } else {
-        $lo_v := w.konst(0)
-        if p.nodes[rhs].b >= 0 {
-            lo_v = w.lower_expr(p, tp, p.nodes[rhs].b)
-        }
-        w.store_local(lo_loc, 0, lo_v)
-        $hi_v := -1
-        if p.nodes[rhs].c >= 0 {
-            hi_v = w.lower_expr(p, tp, p.nodes[rhs].c)
-        } else {
-            hi_v = w.load_local(slen_loc, 0)
-        }
-        w.store_local(hi_loc, 0, hi_v)
     }
 
     slow_b := w.new_block()

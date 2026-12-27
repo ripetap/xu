@@ -91,17 +91,7 @@ fn (w $&Lw) float_cast(p &ast.Program, tp &types.TypedProgram, n int, v int) int
         << f
     }
     i := w.float_un(mir.UN_F2I, f)
-    if to == 10 {
-        << w.bin(mir.BIN_AND, i, w.konst(255))
-    }
-    if to == 9 {
-        << w.bin(mir.BIN_AND, i, w.konst(4294967295))
-    }
-    if to == 8 {
-        sh := w.bin(mir.BIN_SHL, i, w.konst(32))
-        << w.bin(mir.BIN_SHR, sh, w.konst(32))
-    }
-    << i
+    << w.wrap_int(i, to)
 }
 
 // println / eprintln of an f64 value.
