@@ -140,7 +140,9 @@ jobs:
       - name: all CLI subcommands E2E gate
         run: python3 scripts/test_all_subcommands.py --compiler bin/xu
       - name: package protocol & supply-chain gate
-        run: python3 scripts/test_package_protocol.py --compiler bin/xu
+        run: |
+          python3 -m pip install 'cryptography>=41'
+          python3 scripts/test_package_protocol.py --compiler bin/xu
       - name: binary format standardization and hardening gate
         run: |
           python3 scripts/test_macos_compact_executable.py bin/xu
