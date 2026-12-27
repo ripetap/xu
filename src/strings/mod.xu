@@ -182,20 +182,7 @@ pub fn split(s &string, sep string) []string {
 }
 
 pub fn has_prefix(s &string, pre string) bool {
-    plen := pre.len
-    slen := s.len
-    if plen == 1 {
-        if slen == 0 { << false }
-        << (s[0] & 255) == (pre[0] & 255)
-    }
-    if plen == 0 { << true }
-    if plen > slen { << false }
-    for i in 0:plen {
-        if (s[i] & 255) != (pre[i] & 255) {
-            << false
-        }
-    }
-    << true
+    << has_prefix_borrowed(s, &pre)
 }
 
 pub fn has_prefix_borrowed(s &string, pre &string) bool {
@@ -205,14 +192,7 @@ pub fn has_prefix_borrowed(s &string, pre &string) bool {
         if slen == 0 { << false }
         << (s[0] & 255) == ((*pre)[0] & 255)
     }
-    if plen == 0 { << true }
-    if plen > slen { << false }
-    for i in 0:plen {
-        if (s[i] & 255) != ((*pre)[i] & 255) {
-            << false
-        }
-    }
-    << true
+    << core.str_range_eq(s, 0, plen, pre)
 }
 
 pub fn has_suffix(s &string, suf string) bool {
@@ -222,15 +202,7 @@ pub fn has_suffix(s &string, suf string) bool {
         if slen == 0 { << false }
         << (s[slen - 1] & 255) == (suf[0] & 255)
     }
-    if flen == 0 { << true }
-    if flen > slen { << false }
-    $off := slen - flen
-    for i in 0:flen {
-        if (s[off + i] & 255) != (suf[i] & 255) {
-            << false
-        }
-    }
-    << true
+    << core.str_range_eq(s, slen - flen, slen, &suf)
 }
 
 // ends_with is a compatibility alias for callers using the descriptive
@@ -239,51 +211,18 @@ pub fn ends_with(s &string, suf string) bool {
     << has_suffix(s, suf)
 }
 
-fn replace_one_byte(src &string, oldb int, newb int, n int) string {
-    ob := oldb & 255
-    nb := newb & 255
-    if n < 0 {
-        << core.string_replace_byte(src, ob, nb)
-    }
-    $i := 0
-    $found := 0
-    while i < src.len {
-        if (src[i] & 255) == ob {
-            found = 1
-            <-
-        }
-        i += 1
-    }
-    if found == 0 {
-        << src + ""
-    }
-    $b := make_string(src.len)
-    i = 0
-    $replaced := 0
-    while i < src.len {
-        c := src[i] & 255
-        if c == ob && replaced < n {
-            b[i] = nb
-            replaced += 1
-        } else {
-            b[i] = c
-        }
-        i += 1
-    }
-    << b
-}
-
 pub fn replace_byte_into(s &string, oldb int, newb int, dst $&string) {
     core.string_replace_byte_into(dst, s, oldb & 255, newb & 255)
 }
 
 pub fn replace(s &string, old string, new string, n int) string {
     // Empty old inserts at UTF-8 boundaries, including before/after text.
-    if n == 0 {
-        << s + ""
+    if n == 0 || old == new {
+        << core.str_clone_ref(s)
     }
     if old.len == 0 {
         $out := ""
+        core.string_reserve($&out, s.len)
         $i := 0
         $replaced := 0
         while i <= s.len {
@@ -291,81 +230,65 @@ pub fn replace(s &string, old string, new string, n int) string {
                 out.push_str(new)
                 replaced += 1
             } else {
-                out.push_str(s[i:s.len])
+                core.string_append_range($&out, s, i, s.len - i)
                 << out
             }
             if i == s.len {
                 <-
             }
             end := i + text_width(s, i)
-            out.push_str(s[i:end])
+            core.string_append_range($&out, s, i, end - i)
             i = end
         }
         << out
     }
-    if old == new {
-        << s + ""
-    }
     if old.len == 1 && new.len == 1 {
         // Borrow the source, like Rust `str::replace`. The result is a new string.
-        << replace_one_byte(s, old[0], new[0], n)
-    }
-    if old.len == 1 {
-        c := old[0] & 255
-        p0 := find_byte(s, c, 0)
-        if p0 < 0 {
-            << s + ""
-        }
-        $out := ""
-        $start := 0
-        $replaced := 0
-        $p := p0
-        while p >= 0 {
-            if n >= 0 && replaced >= n {
-                <-
-            }
-            if p > start {
-                out.push_str(s[start:p])
-            }
-            out.push_str(new)
-            start = p + 1
-            replaced += 1
-            if start >= s.len {
-                <-
-            }
-            p = find_byte(s, c, start)
-        }
-        if start < s.len {
-            out.push_str(s[start:s.len])
-        }
-        << out
+        << core.string_replace_byte_n(s, old[0], new[0], n)
     }
     $sr := prepare_searcher(&old)
     p0 := index_from_prepared(s, &old, 0, $&sr)
     if p0 < 0 {
-        << s + ""
+        << core.str_clone_ref(s)
     }
     $out := ""
+    if old.len == 1 {
+        // Byte counting is linear and does not require building another
+        // searcher. Reserve the exact result, including for deletions.
+        $hits := 1
+        if n != 1 {
+            hits = count_byte(s, old[0] & 255)
+            if n > 0 && hits > n { hits = n }
+        }
+        keep := s.len - hits
+        if new.len == 0 && keep == 0 { << "" }
+        if hits > 0 && new.len <= (core.MAX_STRING_PAYLOAD - keep) / hits {
+            core.string_reserve($&out, keep + new.len * hits)
+        }
+    } else if new.len >= old.len {
+        core.string_reserve($&out, s.len)
+    }
     $start := 0
     $replaced := 0
     $p := p0
     while p >= 0 {
-        if n >= 0 && replaced >= n {
-            <-
-        }
         if p > start {
-            out.push_str(s[start:p])
+            core.string_append_range($&out, s, start, p - start)
         }
-        out.push_str(new)
+        if new.len > 0 { out.push_str(new) }
         start = p + old.len
         replaced += 1
-        if start >= s.len {
+        if start >= s.len || (n >= 0 && replaced >= n) {
             <-
         }
-        p = index_from_prepared(s, &old, start, $&sr)
+        if old.len == 1 && s[start] == old[0] {
+            p = start
+        } else {
+            p = index_from_prepared(s, &old, start, $&sr)
+        }
     }
     if start < s.len {
-        out.push_str(s[start:s.len])
+        core.string_append_range($&out, s, start, s.len - start)
     }
     << out
 }

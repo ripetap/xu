@@ -98,18 +98,18 @@ pub fn host_xacp_output_read(out int, fd int, since int, limit int) {
     $max_count := cap0
     if limit < max_count { max_count = limit }
     // Allocate snapshot outside G_IO_LOCK to avoid OOM self-deadlock.
-    snapshot := alloc(16 + max_count)
+    snapshot := alloc_unzeroed(16 + max_count + 1)
     if mt { spin_lock(G_IO_LOCK) }
     state := gword(G_XACP_OUTPUT)
     if state == 0 {
         if mt { spin_unlock(G_IO_LOCK) }
-        free(snapshot)
+        free_owned(snapshot)
         <<
     }
     capacity := rt_load(state + XACP_CAPACITY, 8)
     if capacity <= 0 {
         if mt { spin_unlock(G_IO_LOCK) }
-        free(snapshot)
+        free_owned(snapshot)
         <<
     }
     total := rt_load(state + XACP_TOTALS + (fd - 1) * 8, 8)
@@ -130,7 +130,8 @@ pub fn host_xacp_output_read(out int, fd int, since int, limit int) {
     mem_copy(snapshot + 16, ring + offset, first)
     mem_copy(snapshot + 16 + first, ring, count - first)
     if mt { spin_unlock(G_IO_LOCK) }
-    set_desc(out, snapshot, size, 16 + max_count)
+    rt_store(snapshot + size, 1, 0)
+    set_desc(out, snapshot, size, 16 + max_count + 1)
 }
 
 

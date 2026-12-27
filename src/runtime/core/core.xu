@@ -1138,7 +1138,7 @@ fn try_mremap_big(old int, new_bytes int) int {
     if rt_load(rt_globals() + G_DEBUG_FREE * 8, 8) != DEBUG_FREE_DISABLED {
         << 0
     }
-    if rt_load(old - 8, 8) != TAG_LIVE {
+    if !is_tagged_live(old) {
         << 0
     }
     old_c := rt_load(old - 16, 8)
@@ -1191,6 +1191,11 @@ pub fn desc_reserve(d int, need int, esize int) {
     old := desc_ptr(d)
     n := desc_len(d)
     if cap > 0 {
+        avail := block_payload_size(old)
+        if avail >= need * esize {
+            rt_store(d + 16, 8, min_int(ncap, avail / esize))
+            <<
+        }
         rm := try_mremap_big(old, ncap * esize)
         if rm != 0 {
             set_desc(d, rm, n, ncap)
@@ -1522,6 +1527,11 @@ fn str_grow_for_append(d int, ptr int, len int, cap int, size int) int {
     if ncap < 16 { ncap = 16 }
     if ncap > MAX_STRING_PAYLOAD + 1 { ncap = MAX_STRING_PAYLOAD + 1 }
     if cap > 0 {
+        avail := block_payload_size(ptr)
+        if avail >= size {
+            rt_store(d + 16, 8, min_int(ncap, avail))
+            << ptr
+        }
         rm := try_mremap_big(ptr, ncap)
         if rm != 0 {
             set_desc(d, rm, len, ncap)

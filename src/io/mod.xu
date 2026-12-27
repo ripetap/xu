@@ -70,20 +70,20 @@ pub fn (c &Cursor) size() int {
     << c.data.len
 }
 
-fn (b $&Buffer) compact_for_write() {
+fn (b $&Buffer) compact_for_write(extra int) {
     if b.off >= b.data.len {
         b.data = ""
         b.off = 0
         <<
     }
     if b.off > b.data.len / 2 {
-        b.data = b.data[b.off:b.data.len]
+        core.string_compact_for_write($&b.data, b.off, extra)
         b.off = 0
     }
 }
 
 pub fn (b $&Buffer) write(data &string) int {
-    b.compact_for_write()
+    b.compact_for_write(data.len)
     core.str_push_slice($&b.data, data, 0, data.len)
     << data.len
 }
@@ -91,7 +91,7 @@ pub fn (b $&Buffer) write(data &string) int {
 // write_str appends an owned string without requiring a borrow of a local.
 pub fn (b $&Buffer) write_str(s string) int {
     slen := s.len
-    b.compact_for_write()
+    b.compact_for_write(s.len)
     if b.data.len == 0 {
         b.data = s
         b.off = 0
@@ -103,7 +103,7 @@ pub fn (b $&Buffer) write_str(s string) int {
 }
 
 pub fn (b $&Buffer) write_byte(c int) int {
-    b.compact_for_write()
+    b.compact_for_write(1)
     r := $&b.data
     r.push_byte(c & 255)
     << 1
@@ -171,7 +171,7 @@ fn copy_drain(dst Buffer, src Cursor) Buffer {
     if remaining > COPY_CHUNK * COPY_MAX_CHUNKS {
         >> errors.new("copy: too many chunks")
     }
-    d.compact_for_write()
+    d.compact_for_write(remaining)
     if d.data.len == 0 {
         if s.off == 0 {
             d.data = core.string_take($&s.data)

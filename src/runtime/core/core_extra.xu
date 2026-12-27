@@ -1406,6 +1406,27 @@ pub fn str_slice_ref(s &string, start int, end int) string {
     << out
 }
 
+// Discard a consumed prefix before a buffered write. Reuse the allocation
+// when it fits. Avoid retaining a large buffer for a small unread tail.
+pub fn string_compact_for_write(s $&string, pos int, extra int) {
+    d := rt_addr(s)
+    len := desc_len(d)
+    if pos <= 0 || pos > len { << }
+    n := len - pos
+    if extra > MAX_STRING_PAYLOAD - n { fatal_no_memory() }
+    $need := n + 1
+    if extra > 0 { need += extra }
+    cap := rt_load(d + 16, 8)
+    ptr := desc_ptr(d)
+    if cap >= need && (cap <= MAX_SMALL_SIZE || need >= cap / 4) && is_tagged_live(ptr) {
+        mem_copy(ptr, ptr + pos, n)
+        rt_store(ptr + n, 1, 0)
+        rt_store(d + 8, 8, n)
+        <<
+    }
+    *s = str_slice_ref(s, pos, len)
+}
+
 fn dur_prepend_uint(base int, pos int, val int) int {
     $p := pos
     $v := val

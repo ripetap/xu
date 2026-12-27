@@ -10,6 +10,14 @@ const SLAB_COOKIE = 0x736c616267756172
 const SLAB_ARENA_CHUNK = 262144
 const SLAB_WIN_INIT_CHUNK = 65536
 
+fn is_tagged_live(p int) bool {
+    if p == 0 { << false }
+    g := rt_globals()
+    lo := rt_load(g + G_SLAB_LO * 8, 8)
+    if lo != 0 && p >= lo && p < rt_load(g + G_SLAB_HI * 8, 8) { << false }
+    << rt_load(p - 8, 8) == TAG_LIVE
+}
+
 // Without mremap (macOS/Windows), a big buffer replaced by growth is unmapped
 // immediately instead of entering the medium cache, so it stops counting
 // toward resident memory. Linux/XuOS grow in place via mremap.
@@ -17,7 +25,7 @@ fn release_grown_big(old int) bool {
     os := xu_target_os()
     if os != OS_MACOS && os != OS_WINDOWS { << false }
     if debug_free_mode() != DEBUG_FREE_DISABLED { << false }
-    if rt_load(old - 8, 8) != TAG_LIVE { << false }
+    if !is_tagged_live(old) { << false }
     c := rt_load(old - 16, 8)
     if c >= -16 { << false }
     rt_store(old - 8, 8, TAG_FREED)
@@ -31,6 +39,61 @@ fn class_size(c int) int {
     if c == 12 { << 320 }
     if c == 13 { << 384 }
     << (2 + (c & 1)) << ((c >> 1) + 1)
+}
+
+// Tagged descriptor buffers can have unused space after the logical
+// capacity. Only expose that space when a grow request fits in full.
+fn block_payload_size(p int) int {
+    if !is_tagged_live(p) { << 0 }
+    c := rt_load(p - 16, 8)
+    if c >= 0 && c < NCLASS { << class_size(c) }
+    if c < -16 { << 0 - c - 16 }
+    << 0
+}
+
+// Replace at most limit matching bytes, leaving the suffix unchanged.
+pub fn string_replace_byte_n(src &string, old_byte int, new_byte int, limit int) string {
+    n := src.len
+    old := old_byte & 255
+    new := new_byte & 255
+    if limit < 0 || limit >= n { << string_replace_byte(src, old, new) }
+    if limit == 0 || old == new { << str_clone_ref(src) }
+    p := str_ptr(src)
+    $i := find_byte_from(p, n, old, 0)
+    if i < 0 { << str_clone_ref(src) }
+    buf := alloc_unzeroed(n + 1)
+    mem_copy(buf, p, i)
+    $left := limit
+    // A word can consume at most eight replacements. Reduce the match
+    // lanes to an exact count before handling a partial word below.
+    if xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64 {
+        from := old * BYTE_LANES
+        to := new * BYTE_LANES
+        while left >= 8 && i <= n - 8 {
+            word := rt_load(p + i, 8)
+            lanes := byte_match_lanes(word, from)
+            rt_store(buf + i, 8, word ^ ((word ^ to) & (lanes * 255)))
+            left -= ((lanes * BYTE_LANES) >> 56) & 255
+            i += 8
+        }
+    }
+    while left > 0 && i < n {
+        if rt_load(p + i, 1) == old {
+            rt_store(buf + i, 1, new)
+            left -= 1
+            i += 1
+        } else {
+            next := find_byte_from(p, n, old, i + 1)
+            if next < 0 { <- }
+            mem_copy(buf + i, p + i, next - i)
+            i = next
+        }
+    }
+    mem_copy(buf + i, p + i, n - i)
+    rt_store(buf + n, 1, 0)
+    $out := ""
+    set_desc(rt_addr($&out), buf, n, n)
+    << out
 }
 
 fn size_class_of_large(n int) int {
