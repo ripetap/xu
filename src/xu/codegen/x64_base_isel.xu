@@ -1743,7 +1743,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                             x64_call_reg(cb, X_RAX)
                         } else if !opt || !inline_bits || !x64_bits_call_v3(cb, mir.mfn_sval_ref(f, ins.sym), has_popcnt, use_bmi2) {
                             if saw_nr && is_noreturn_call(mir.mfn_sval_ref(f, ins.sym)) {
-                                x64_nr_restore_state(cb, free_rbp, free_r15, &gpr_saves, local_alloc)
+                                x64_nr_restore_state(cb, use_compact_prolog, free_rbp, free_r15, &gpr_saves, &ra.used_callee, save_off, local_alloc, win_abi)
                             }
                             if xuos_direct_syscall_call(f, &ins, tgt_os) {
                                 x64_call(cb, relocs, "__xu_xuos_syscall_direct")

@@ -486,7 +486,8 @@ def binary_floats(xu: str, project: Path, env):
             return '(1 << 63)'
         return str(word if word < 1 << 63 else word - (1 << 64))
 
-    (project / 'runtime_probe.xu').write_text('''@runtime/core
+    (project / 'probe').mkdir()
+    (project / 'probe' / 'runtime_probe.xu').write_text('''@runtime/core
 pub fn failure_flag_for_acceptance() int { << gword(G_TEST_SOFT) }
 ''', encoding="utf-8")
     source = '''@main
@@ -586,7 +587,7 @@ fn main() int { << check() >>> (err) { eprintln(err.msg())
     isolated = env | {'XU_NATIVE_CC': str(project / 'missing C compiler'),
                       'XU_WINDOW_BACKEND': 'nonexistent'}
     for flags in ((), ('--no-opt',)):
-        run([xu, 'build', 'main.xu', 'runtime_probe.xu', *flags, '-o', str(program)], cwd=project, env=isolated)
+        run([xu, 'build', 'main.xu', 'probe/runtime_probe.xu', *flags, '-o', str(program)], cwd=project, env=isolated)
         assert run([str(program)], cwd=project, env=isolated).strip() == 'Binary floats: IEEE reference, tight bytes, endian, COW and failure atomicity'
     print(f'installed-sdk: binary-floats PASS ({len(patterns)} references; default and --no-opt; no native tools)')
 

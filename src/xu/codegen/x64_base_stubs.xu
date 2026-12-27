@@ -1863,12 +1863,23 @@ fn x64_fn_calls_ones_count(f &mir.MFn) bool {
     << false
 }
 
-fn x64_nr_restore_state(cb $&mc.CodeBuffer, free_rbp bool, free_r15 bool, gpr_saves &[]int, local_alloc int) {
+fn x64_nr_restore_state(cb $&mc.CodeBuffer, use_compact bool, free_rbp bool, free_r15 bool, gpr_saves &[]int, used_callee &[]int, save_off int, local_alloc int, win_abi bool) {
     if free_r15 {
-        for ci in 0:gpr_saves.len {
-            if gpr_saves[ci] == X_R15 {
-                x64_ldr(cb, X_R15, X_RSP, local_alloc + (gpr_saves.len - 1 - ci) * 8)
-                <-
+        if use_compact {
+            for ci in 0:gpr_saves.len {
+                if gpr_saves[ci] == X_R15 {
+                    x64_ldr(cb, X_R15, X_RSP, local_alloc + (gpr_saves.len - 1 - ci) * 8)
+                    <-
+                }
+            }
+        } else {
+            $fp_slot := 8
+            if win_abi { fp_slot = 16 }
+            for ci in 0:used_callee.len {
+                if used_callee[ci] == X_R15 {
+                    x64_ldr(cb, X_R15, X_RSP, save_off + ci * fp_slot)
+                    <-
+                }
             }
         }
     }

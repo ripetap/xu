@@ -424,6 +424,22 @@ fn macho_emit_adhoc_sig(buf $&mc.CodeBuffer, cs_off int, text_file_size int, uui
             if ui == 8 { b = (b & 0x3f) | 0x80 } // RFC 4122 variant
             buf.bytes[uuid_off + ui] = u8(b)
         }
+        p_first := uuid_off / 4096
+        p_last := (uuid_off + 15) / 4096
+        for up in p_first:(p_last + 1) {
+            if up >= 0 && up < n_slots {
+                ustart := up * 4096
+                $uend := ustart + 4096
+                if uend > cs_off {
+                    uend = cs_off
+                }
+                $uhash := []int{}
+                macho_cd_hash_page(&buf.bytes, ustart, uend, $&uhash)
+                for hi in 0:32 {
+                    hashes[up * 32 + hi] = uhash[hi]
+                }
+            }
+        }
     }
 
     // SuperBlob header + 1 CodeDirectory BlobIndex
