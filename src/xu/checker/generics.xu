@@ -386,6 +386,136 @@ fn (c $&Checker) decl_span(p &ast.Program, d int) []int {
     << out
 }
 
+fn sort_ints_asc(arr $&[]int) {
+    n := arr.len
+    if n <= 1 { << }
+    if n <= 64 {
+        for i in 1:n {
+            key := arr[i]
+            $j := i - 1
+            while j >= 0 && arr[j] > key {
+                arr[j + 1] = arr[j]
+                j -= 1
+            }
+            arr[j + 1] = key
+        }
+        <<
+    }
+    $tmp := []int{}
+    tmp.resize_zero(n)
+    $width := 1
+    while width < n {
+        $lo := 0
+        while lo < n {
+            $mid := lo + width
+            if mid > n { mid = n }
+            $hi := lo + width * 2
+            if hi > n { hi = n }
+            $a := lo
+            $b := mid
+            $k := lo
+            while a < mid && b < hi {
+                if arr[a] <= arr[b] {
+                    tmp[k] = arr[a]
+                    a += 1
+                } else {
+                    tmp[k] = arr[b]
+                    b += 1
+                }
+                k += 1
+            }
+            while a < mid { tmp[k] = arr[a]  a += 1  k += 1 }
+            while b < hi { tmp[k] = arr[b]  b += 1  k += 1 }
+            lo = hi
+        }
+        for i in 0:n { arr[i] = tmp[i] }
+        width = width * 2
+    }
+}
+
+fn (c $&Checker) decl_visited_nodes(p &ast.Program, d int) []int {
+    n := p.nodes.len
+    max_tbl := c.env.ntype.len
+    while c.env.span_mark.len < n {
+        c.env.span_mark.push(0)
+    }
+    c.env.span_stamp += 1
+    st := c.env.span_stamp
+    $lo := d
+    $hi := d
+    $stack := []int{}
+    $vis := []int{}
+    $sp := 0
+    $x := d
+    $first := true
+    if d >= 0 && d < n {
+        c.set_span_mark(d, st)
+        if d < max_tbl { vis.push(d) }
+    }
+    while true {
+        nk := p.nodes[x].kind
+        ka := p.nodes[x].a
+        kb := p.nodes[x].b
+        kc := p.nodes[x].c
+        kd := p.nodes[x].d
+        ke := p.nodes[x].e
+        kn := p.nodes[x].next
+        prev_sp := sp
+        c.span_push(n, st, ka, $&lo, $&hi, $&stack, $&sp)
+        c.span_push(n, st, kb, $&lo, $&hi, $&stack, $&sp)
+        if nk != ast.NK_FFI {
+            c.span_push(n, st, kc, $&lo, $&hi, $&stack, $&sp)
+        }
+        if nk != ast.NK_ARM_RANGE {
+            c.span_push(n, st, kd, $&lo, $&hi, $&stack, $&sp)
+            c.span_push(n, st, ke, $&lo, $&hi, $&stack, $&sp)
+        }
+        if !first {
+            c.span_push(n, st, kn, $&lo, $&hi, $&stack, $&sp)
+        }
+        for si in prev_sp:sp {
+            ny := stack[si]
+            if ny >= 0 && ny < max_tbl {
+                vis.push(ny)
+            }
+        }
+        first = false
+        if sp == 0 {
+            <-
+        }
+        sp -= 1
+        x = stack[sp]
+    }
+    sort_ints_asc($&vis)
+    << vis
+}
+
+fn (c &Checker) inst_snap_row(fi int, n int) int {
+    if fi < 0 || fi >= c.inst_snap_len0.len || fi >= c.inst_snap_type.len { << -1 }
+    len0 := c.inst_snap_len0[fi]
+    total := c.inst_snap_type[fi].len
+    if len0 >= 0 {
+        k0 := n - c.inst_snap_lo[fi]
+        if k0 >= 0 && k0 < len0 { << k0 }
+        if len0 < total && fi < c.inst_snap_lo1.len {
+            k1 := n - c.inst_snap_lo1[fi]
+            if k1 >= 0 && len0 + k1 < total { << len0 + k1 }
+        }
+        << -1
+    }
+    if fi >= c.inst_snap_nodes.len { << -1 }
+    nodes := &c.inst_snap_nodes[fi]
+    $lo := 0
+    $hi := nodes.len - 1
+    while lo <= hi {
+        mid := (lo + hi) >> 1
+        mv := nodes[mid]
+        if mv == n { << mid }
+        if mv < n { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    << -1
+}
+
 fn (c $&Checker) snap_instance(p &ast.Program, fi int) {
     while c.inst_snap_type.len <= fi {
         c.inst_snap_type.push([]int{})
@@ -397,13 +527,11 @@ fn (c $&Checker) snap_instance(p &ast.Program, fi int) {
         c.inst_snap_shared.push([]int{})
         c.inst_snap_box.push([]int{})
         c.inst_snap_lo.push(0)
+        c.inst_snap_len0.push(0)
+        c.inst_snap_lo1.push(0)
+        c.inst_snap_nodes.push([]int{})
     }
-    span := c.decl_span(p, c.env.fndecl[fi])
-    lo := span[0]
-    $hi := span[1] + 1
-    if hi > c.env.ntype.len {
-        hi = c.env.ntype.len
-    }
+    vis := c.decl_visited_nodes(p, c.env.fndecl[fi])
     $trow := []int{}
     $lrow := []int{}
     $crow := []int{}
@@ -412,25 +540,105 @@ fn (c $&Checker) snap_instance(p &ast.Program, fi int) {
     $clrow := []int{}
     $shrow := []int{}
     $brow := []int{}
-    for i in lo:hi {
-        trow.push(c.env.ntype[i])
-        lrow.push(c.env.nlocal[i])
-        crow.push(c.env.ncall[i])
-        srow.push(c.env.nstr[i])
-        krow.push(c.env.nconst[i])
-        clrow.push(c.env.nclone[i])
-        shrow.push(c.env.nshared[i])
-        brow.push(c.env.nbox[i])
+    $lo0 := 0
+    $len0 := 0
+    $lo1 := 0
+    $nodes_out := []int{}
+    if vis.len > 0 {
+        lo := vis[0]
+        hi := vis[vis.len - 1] + 1
+        if (hi - lo) <= vis.len * 2 + 64 {
+            cap_n := hi - lo
+            trow.reserve(cap_n)  lrow.reserve(cap_n)  crow.reserve(cap_n)  srow.reserve(cap_n)
+            krow.reserve(cap_n)  clrow.reserve(cap_n) shrow.reserve(cap_n) brow.reserve(cap_n)
+            for i in lo:hi {
+                trow.push(c.env.ntype[i])
+                lrow.push(c.env.nlocal[i])
+                crow.push(c.env.ncall[i])
+                srow.push(c.env.nstr[i])
+                krow.push(c.env.nconst[i])
+                clrow.push(c.env.nclone[i])
+                shrow.push(c.env.nshared[i])
+                brow.push(c.env.nbox[i])
+            }
+            lo0 = lo
+            len0 = cap_n
+        } else {
+            $best_g := 1
+            $best_gap := -1
+            for g in 1:vis.len {
+                gap := vis[g] - vis[g - 1]
+                if gap > best_gap {
+                    best_gap = gap
+                    best_g = g
+                }
+            }
+            w0_lo := vis[0]
+            w0_hi := vis[best_g - 1] + 1
+            w0_len := w0_hi - w0_lo
+            w1_lo := vis[best_g]
+            w1_hi := vis[vis.len - 1] + 1
+            w1_len := w1_hi - w1_lo
+            if w0_len + w1_len <= vis.len * 4 + 128 {
+                cap_n := w0_len + w1_len
+                trow.reserve(cap_n)  lrow.reserve(cap_n)  crow.reserve(cap_n)  srow.reserve(cap_n)
+                krow.reserve(cap_n)  clrow.reserve(cap_n) shrow.reserve(cap_n) brow.reserve(cap_n)
+                for i in w0_lo:w0_hi {
+                    trow.push(c.env.ntype[i])
+                    lrow.push(c.env.nlocal[i])
+                    crow.push(c.env.ncall[i])
+                    srow.push(c.env.nstr[i])
+                    krow.push(c.env.nconst[i])
+                    clrow.push(c.env.nclone[i])
+                    shrow.push(c.env.nshared[i])
+                    brow.push(c.env.nbox[i])
+                }
+                for i in w1_lo:w1_hi {
+                    trow.push(c.env.ntype[i])
+                    lrow.push(c.env.nlocal[i])
+                    crow.push(c.env.ncall[i])
+                    srow.push(c.env.nstr[i])
+                    krow.push(c.env.nconst[i])
+                    clrow.push(c.env.nclone[i])
+                    shrow.push(c.env.nshared[i])
+                    brow.push(c.env.nbox[i])
+                }
+                lo0 = w0_lo
+                len0 = w0_len
+                lo1 = w1_lo
+            } else {
+                cap_n := vis.len
+                trow.reserve(cap_n)  lrow.reserve(cap_n)  crow.reserve(cap_n)  srow.reserve(cap_n)
+                krow.reserve(cap_n)  clrow.reserve(cap_n) shrow.reserve(cap_n) brow.reserve(cap_n)
+                for k in 0:cap_n {
+                    i := vis[k]
+                    trow.push(c.env.ntype[i])
+                    lrow.push(c.env.nlocal[i])
+                    crow.push(c.env.ncall[i])
+                    srow.push(c.env.nstr[i])
+                    krow.push(c.env.nconst[i])
+                    clrow.push(c.env.nclone[i])
+                    shrow.push(c.env.nshared[i])
+                    brow.push(c.env.nbox[i])
+                }
+                lo0 = vis[0]
+                len0 = -1
+                nodes_out = ~vis
+            }
+        }
     }
-    c.inst_snap_type[fi] = trow
-    c.inst_snap_local[fi] = lrow
-    c.inst_snap_call[fi] = crow
-    c.inst_snap_str[fi] = srow
-    c.inst_snap_const[fi] = krow
-    c.inst_snap_clone[fi] = clrow
-    c.inst_snap_shared[fi] = shrow
-    c.inst_snap_box[fi] = brow
-    typeenv.checker_set_i($&c.inst_snap_lo, fi, lo)
+    c.inst_snap_type[fi] = ~trow
+    c.inst_snap_local[fi] = ~lrow
+    c.inst_snap_call[fi] = ~crow
+    c.inst_snap_str[fi] = ~srow
+    c.inst_snap_const[fi] = ~krow
+    c.inst_snap_clone[fi] = ~clrow
+    c.inst_snap_shared[fi] = ~shrow
+    c.inst_snap_box[fi] = ~brow
+    typeenv.checker_set_i($&c.inst_snap_lo, fi, lo0)
+    typeenv.checker_set_i($&c.inst_snap_len0, fi, len0)
+    typeenv.checker_set_i($&c.inst_snap_lo1, fi, lo1)
+    c.inst_snap_nodes[fi] = ~nodes_out
     while c.inst_snap_ready.len <= fi {
         c.inst_snap_ready.push(0)
     }

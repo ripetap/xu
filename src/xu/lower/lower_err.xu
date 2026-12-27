@@ -236,8 +236,32 @@ fn err_collect_boxes(p &ast.Program, tp $&types.TypedProgram) {
     for fi in 0:tp.fns.len {
         if tp.fns[fi].is_inst && fi < tp.inst_box.len && tp.inst_box[fi].len > 0 {
             tp.use_fn(fi)
-            lo := tp.inst_lo[fi]
-            scan_boxes(tp, lo, lo + tp.inst_box[fi].len, &refs, &throws)
+            inst_n := tp.inst_box[fi].len
+            for k in 0:inst_n {
+                bt := tp.inst_box[fi][k]
+                t := tp.inst_type[fi][k]
+                if bt != 0 && types.is_interface_type(bt) {
+                    sty := types.strip_direct_ref(&refs, t)
+                    if types.is_struct_type(sty) {
+                        add_boxed(tp, bt, sty)
+                    }
+                } else if tp.inst_call[fi][k] == -93 && types.is_interface_type(t) && tp.inst_local[fi][k] >= 0 {
+                    add_boxed(tp, t, types.struct_type(tp.inst_local[fi][k]))
+                }
+            }
+            $ti := 0
+            while ti + 1 < throws.len {
+                t := throws[ti]
+                a := throws[ti + 1]
+                if t < tp.base_type.len && a < tp.base_type.len && types.is_throw_type(tp.type_of(t)) {
+                    ri := types.throw_index(tp.type_of(t))
+                    sty := types.strip_direct_ref(&refs, tp.type_of(a))
+                    if ri >= 0 && ri < tp.throws.len && types.is_struct_type(sty) {
+                        add_boxed(tp, tp.throws[ri].err_ty, sty)
+                    }
+                }
+                ti += 2
+            }
         }
     }
     for ui in 0:tp.unrolls.len {

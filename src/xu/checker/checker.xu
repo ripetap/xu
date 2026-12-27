@@ -115,6 +115,9 @@ pub struct Checker {
     inst_snap_shared [][]int
     inst_snap_box [][]int
     inst_snap_lo []int
+    inst_snap_len0 []int
+    inst_snap_lo1 []int
+    inst_snap_nodes [][]int
     // Source fn count after pass 1 (instances append after this).
     n_src_fns int
     irq_handlers []int
@@ -449,6 +452,9 @@ pub fn (c $&Checker) release_after_check() {
     c.inst_snap_shared = [][]int{}
     c.inst_snap_box = [][]int{}
     c.inst_snap_lo = []int{}
+    c.inst_snap_len0 = []int{}
+    c.inst_snap_lo1 = []int{}
+    c.inst_snap_nodes = [][]int{}
     c.inst_t0 = []int{}
     c.inst_targs = [][]int{}
     c.lconst = []int{}

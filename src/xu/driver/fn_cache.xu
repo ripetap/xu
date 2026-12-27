@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 11
+const XUFC_FORMAT_VERSION = 12
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -33,6 +33,7 @@ struct CachedFn {
     relocs []mc.Reloc
     wins []codegen.WinUnwindEntry
     ipa opt.CalleeFacts
+    gvn_s0 opt.GvnFnSummary
     gvn_s1 opt.GvnFnSummary
     gvn_s2 opt.GvnFnSummary
 }
@@ -98,6 +99,7 @@ fn empty_cached_fn() CachedFn {
         relocs: []mc.Reloc{},
         wins: []codegen.WinUnwindEntry{},
         ipa: opt.empty_callee_facts(),
+        gvn_s0: opt.gvn_empty_fn_summary(),
         gvn_s1: opt.gvn_empty_fn_summary(),
         gvn_s2: opt.gvn_empty_fn_summary()
     }
@@ -972,6 +974,7 @@ fn fc_read_cached_fn(raw &string, pos $&int, ok $&bool) CachedFn {
         relocs.push(mc.reloc_new(roff, rsym, rk, radd))
     }
     ipa := fc_read_callee_facts(raw, pos, ok)
+    s0 := fc_read_gvn_summary(raw, pos, ok)
     s1 := fc_read_gvn_summary(raw, pos, ok)
     s2 := fc_read_gvn_summary(raw, pos, ok)
     wins := fc_read_win_unwinds(raw, pos, ok)
@@ -988,6 +991,7 @@ fn fc_read_cached_fn(raw &string, pos $&int, ok $&bool) CachedFn {
         relocs: ~relocs,
         wins: ~wins,
         ipa: ipa,
+        gvn_s0: ~s0,
         gvn_s1: ~s1,
         gvn_s2: ~s2
     }
@@ -1265,6 +1269,7 @@ fn fn_cache_flush_dirty(st $&FnCacheState) {
                 fc_emit_str16($&buf, &r.symbol_name)
             }
             fc_emit_callee_facts($&buf, &e.ipa)
+            fc_emit_gvn_summary($&buf, &e.gvn_s0)
             fc_emit_gvn_summary($&buf, &e.gvn_s1)
             fc_emit_gvn_summary($&buf, &e.gvn_s2)
             fc_emit_win_unwinds($&buf, &e.wins)
@@ -1289,6 +1294,7 @@ fn fn_cache_extract(
     fn_relocs &[]mc.Reloc,
     fn_wins &[]codegen.WinUnwindEntry,
     ipa opt.CalleeFacts,
+    gvn_s0 &opt.GvnFnSummary,
     gvn_s1 &opt.GvnFnSummary,
     gvn_s2 &opt.GvnFnSummary
 ) CachedFn {
@@ -1318,6 +1324,7 @@ fn fn_cache_extract(
         relocs: ext_relocs,
         wins: fc_clone_win_unwinds(fn_wins),
         ipa: ipa,
+        gvn_s0: opt.gvn_clone_fn_summary(gvn_s0),
         gvn_s1: opt.gvn_clone_fn_summary(gvn_s1),
         gvn_s2: opt.gvn_clone_fn_summary(gvn_s2)
     }

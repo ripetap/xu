@@ -8,11 +8,13 @@ pub const XUPB_MAGIC_1 = 85
 pub const XUPB_MAGIC_2 = 80
 pub const XUPB_MAGIC_3 = 66
 pub const XUPB_FORMAT_VERSION = 4
+const XUPB_MAX_BUFFERED_BYTES = 8388608
 
 pub struct LazyBodyChunk {
     pub path string
     pub fd int
     pub tag int
+    pub data string
     // The cache writer checks every body before it is deferred.
     // Without its summary, keep the implicit runtime dependency.
     pub no_runtime_algo bool
@@ -25,10 +27,10 @@ pub struct LazyBodyEntry {
     pub throw_kind int
 }
 
-fn lb_read_u32_le(raw &string, pos $&int) int {
+fn lb_read_u32_le_lim(raw &string, pos $&int, limit int) int {
     p := *pos
-    if p < 0 || p + 4 > raw.len {
-        *pos = raw.len + 1
+    if p < 0 || p + 4 > limit {
+        *pos = limit + 1
         << -1
     }
     b0 := (*raw)[p] & 255
@@ -39,10 +41,10 @@ fn lb_read_u32_le(raw &string, pos $&int) int {
     << b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
-fn lb_read_i64_le(raw &string, pos $&int) int {
+fn lb_read_i64_le_lim(raw &string, pos $&int, limit int) int {
     p := *pos
-    if p < 0 || p + 8 > raw.len {
-        *pos = raw.len + 1
+    if p < 0 || p + 8 > limit {
+        *pos = limit + 1
         << 0
     }
     $v := 0
@@ -53,9 +55,9 @@ fn lb_read_i64_le(raw &string, pos $&int) int {
     << v
 }
 
-fn lb_read_str32(raw &string, pos $&int, ok $&bool) string {
-    n := lb_read_u32_le(raw, pos)
-    if n < 0 || *pos + n > raw.len {
+fn lb_read_str32_lim(raw &string, pos $&int, limit int, ok $&bool) string {
+    n := lb_read_u32_le_lim(raw, pos, limit)
+    if n < 0 || *pos + n > limit {
         *ok = false
         << ""
     }
@@ -65,6 +67,18 @@ fn lb_read_str32(raw &string, pos $&int, ok $&bool) string {
     s := (*raw)[*pos:*pos + n] + ""
     *pos = *pos + n
     << s
+}
+
+fn lb_read_u32_le(raw &string, pos $&int) int {
+    << lb_read_u32_le_lim(raw, pos, raw.len)
+}
+
+fn lb_read_i64_le(raw &string, pos $&int) int {
+    << lb_read_i64_le_lim(raw, pos, raw.len)
+}
+
+fn lb_read_str32(raw &string, pos $&int, ok $&bool) string {
+    << lb_read_str32_lim(raw, pos, raw.len, ok)
 }
 
 fn lb_close_fd_quiet(fd int) {
@@ -77,13 +91,13 @@ fn lb_close_fd_quiet(fd int) {
 
 pub fn (p $&Program) register_lazy_chunk(path string, tag int) int {
     idx := p.lazy_chunks.len
-    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: -1, tag: tag, no_runtime_algo: false})
+    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: -1, tag: tag, data: "", no_runtime_algo: false})
     << idx
 }
 
 pub fn (p $&Program) register_lazy_chunk_fd(path string, tag int, fd int) int {
     idx := p.lazy_chunks.len
-    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: fd, tag: tag, no_runtime_algo: false})
+    p.lazy_chunks.push(LazyBodyChunk{path: path, fd: fd, tag: tag, data: "", no_runtime_algo: false})
     << idx
 }
 
@@ -112,79 +126,14 @@ pub fn (p &Program) lazy_decl_throw_kind(dcl int) int {
     << p.lazy_entries[slot].throw_kind
 }
 
-pub fn (p $&Program) ensure_fn_body(dcl int) bool {
-    if dcl < 0 || dcl >= p.lazy_decl_slot.len {
-        << false
-    }
-    slot := p.lazy_decl_slot[dcl]
-    if slot < 0 || slot >= p.lazy_entries.len {
-        << false
-    }
-    p.lazy_decl_slot[dcl] = -1
-    chunk_idx := p.lazy_entries[slot].chunk_idx
-    body_off := p.lazy_entries[slot].body_off
-    body_len := p.lazy_entries[slot].body_len
-    if chunk_idx < 0 || chunk_idx >= p.lazy_chunks.len || body_len <= 0 {
-        << false
-    }
-    if p.lazy_chunks[chunk_idx].fd < 0 {
-        opened := os_open(p.lazy_chunks[chunk_idx].path + "", 0) >>> (err) {
-            eprintln("ast_cache: open body failed: " + err.msg())
-            <<< 1
-        }
-        $xhdr := ""
-        while xhdr.len < 16 {
-            chunk := os_fd_read(opened, 16 - xhdr.len) >>> (err) {
-                lb_close_fd_quiet(opened)
-                eprintln("ast_cache: read body header failed: " + err.msg())
-                <<< 1
-            }
-            if chunk.len == 0 {
-                <-
-            }
-            xhdr = xhdr + chunk
-        }
-        if xhdr.len != 16 ||
-           (xhdr[0] & 255) != XUPB_MAGIC_0 || (xhdr[1] & 255) != XUPB_MAGIC_1 ||
-           (xhdr[2] & 255) != XUPB_MAGIC_2 || (xhdr[3] & 255) != XUPB_MAGIC_3 {
-            lb_close_fd_quiet(opened)
-            eprintln("ast_cache: invalid lazy body header")
-            <<< 1
-        }
-        $xp := 4
-        xver := lb_read_u32_le(&xhdr, $&xp)
-        got_tag := lb_read_i64_le(&xhdr, $&xp)
-        if xver != XUPB_FORMAT_VERSION || got_tag != p.lazy_chunks[chunk_idx].tag {
-            lb_close_fd_quiet(opened)
-            eprintln("ast_cache: mismatched body tag")
-            <<< 1
-        }
-        p.lazy_chunks[chunk_idx].fd = opened
-    }
-    fd := p.lazy_chunks[chunk_idx].fd
-    _ := os_fd_seek(fd, body_off, 0) >>> (err) {
-        eprintln("ast_cache: seek body failed: " + err.msg())
+fn lb_decode_body_slice(p $&Program, dcl int, raw &string, start int, limit int) bool {
+    if start < 0 || limit < start || limit > raw.len {
+        eprintln("ast_cache: invalid body slice")
         <<< 1
     }
-    $raw := ""
-    while raw.len < body_len {
-        rem := body_len - raw.len
-        chunk := os_fd_read(fd, rem) >>> (err) {
-            eprintln("ast_cache: read body failed: " + err.msg())
-            <<< 1
-        }
-        if chunk.len == 0 {
-            <-
-        }
-        raw = raw + chunk
-    }
-    if raw.len != body_len {
-        eprintln("ast_cache: truncated body blob")
-        <<< 1
-    }
-    $pos := 0
+    $pos := start
     $ok := true
-    n_lstrs := lb_read_u32_le(&raw, $&pos)
+    n_lstrs := lb_read_u32_le_lim(raw, $&pos, limit)
     if n_lstrs <= 0 {
         eprintln("ast_cache: corrupt body string table")
         <<< 1
@@ -192,31 +141,30 @@ pub fn (p $&Program) ensure_fn_body(dcl int) bool {
     $lstrs := []string{}
     lstrs.reserve(n_lstrs)
     for _ in 0:n_lstrs {
-        s := lb_read_str32(&raw, $&pos, $&ok)
+        s := lb_read_str32_lim(raw, $&pos, limit, $&ok)
         if !ok {
             eprintln("ast_cache: corrupt body string")
             <<< 1
         }
         lstrs.push(~s)
     }
-    n_nodes := lb_read_u32_le(&raw, $&pos)
-    root_rel := lb_read_u32_le(&raw, $&pos)
+    n_nodes := lb_read_u32_le_lim(raw, $&pos, limit)
+    root_rel := lb_read_u32_le_lim(raw, $&pos, limit)
     if n_nodes <= 0 || root_rel < 0 || root_rel >= n_nodes {
         eprintln("ast_cache: corrupt body node header")
         <<< 1
     }
     off := p.nodes.len
     p.nodes.reserve(off + n_nodes)
-    rlen := raw.len
     for _ in 0:n_nodes {
-        if pos + 11 > rlen {
+        if pos + 11 > limit {
             eprintln("ast_cache: truncated body node")
             <<< 1
         }
-        nk := raw[pos] & 255
-        flags := (raw[pos + 1] & 255) | ((raw[pos + 2] & 255) << 8)
-        ln := (raw[pos + 3] & 255) | ((raw[pos + 4] & 255) << 8) | ((raw[pos + 5] & 255) << 16) | ((raw[pos + 6] & 255) << 24)
-        cl := (raw[pos + 7] & 255) | ((raw[pos + 8] & 255) << 8) | ((raw[pos + 9] & 255) << 16) | ((raw[pos + 10] & 255) << 24)
+        nk := (*raw)[pos] & 255
+        flags := ((*raw)[pos + 1] & 255) | (((*raw)[pos + 2] & 255) << 8)
+        ln := ((*raw)[pos + 3] & 255) | (((*raw)[pos + 4] & 255) << 8) | (((*raw)[pos + 5] & 255) << 16) | (((*raw)[pos + 6] & 255) << 24)
+        cl := ((*raw)[pos + 7] & 255) | (((*raw)[pos + 8] & 255) << 8) | (((*raw)[pos + 9] & 255) << 16) | (((*raw)[pos + 10] & 255) << 24)
         pos += 11
         $iv := 0
         $sv1 := ""
@@ -228,54 +176,54 @@ pub fn (p $&Program) ensure_fn_body(dcl int) bool {
         $ne := -1
         $nn := -1
         if (flags & 1) != 0 {
-            iv = lb_read_i64_le(&raw, $&pos)
+            iv = lb_read_i64_le_lim(raw, $&pos, limit)
         }
         if (flags & 2) != 0 {
-            sid := lb_read_u32_le(&raw, $&pos)
+            sid := lb_read_u32_le_lim(raw, $&pos, limit)
             if sid >= 0 && sid < n_lstrs {
                 sv1 = core.str_clone_ref(&lstrs[sid])
             }
         }
         if (flags & 4) != 0 {
-            sid := lb_read_u32_le(&raw, $&pos)
+            sid := lb_read_u32_le_lim(raw, $&pos, limit)
             if sid >= 0 && sid < n_lstrs {
                 sv2 = core.str_clone_ref(&lstrs[sid])
             }
         }
         if (flags & 8) != 0 {
-            v := lb_read_u32_le(&raw, $&pos)
+            v := lb_read_u32_le_lim(raw, $&pos, limit)
             if v >= 0 { na = v + off }
         }
         if (flags & 16) != 0 {
-            v := lb_read_u32_le(&raw, $&pos)
+            v := lb_read_u32_le_lim(raw, $&pos, limit)
             if v >= 0 { nb = v + off }
         }
         if (flags & 32) != 0 {
             if nk == NK_FFI {
-                nc = lb_read_i64_le(&raw, $&pos)
+                nc = lb_read_i64_le_lim(raw, $&pos, limit)
             } else {
-                v := lb_read_u32_le(&raw, $&pos)
+                v := lb_read_u32_le_lim(raw, $&pos, limit)
                 if v >= 0 { nc = v + off }
             }
         }
         if (flags & 64) != 0 {
             if nk == NK_ARM_RANGE {
-                nd = lb_read_i64_le(&raw, $&pos)
+                nd = lb_read_i64_le_lim(raw, $&pos, limit)
             } else {
-                v := lb_read_u32_le(&raw, $&pos)
+                v := lb_read_u32_le_lim(raw, $&pos, limit)
                 if v >= 0 { nd = v + off }
             }
         }
         if (flags & 128) != 0 {
             if nk == NK_ARM_RANGE {
-                ne = lb_read_i64_le(&raw, $&pos)
+                ne = lb_read_i64_le_lim(raw, $&pos, limit)
             } else {
-                v := lb_read_u32_le(&raw, $&pos)
+                v := lb_read_u32_le_lim(raw, $&pos, limit)
                 if v >= 0 { ne = v + off }
             }
         }
         if (flags & 256) != 0 {
-            v := lb_read_u32_le(&raw, $&pos)
+            v := lb_read_u32_le_lim(raw, $&pos, limit)
             if v >= 0 { nn = v + off }
         }
         p.nodes.push(Node{
@@ -298,6 +246,132 @@ pub fn (p $&Program) ensure_fn_body(dcl int) bool {
     p.file_node_start.push(off)
     p.file_node_fid.push(fid)
     << true
+}
+
+fn lb_fd_size(fd int) int {
+    sz := os_fd_seek(fd, 0, 2) >>> (err) {
+        _ := err
+        << -1
+    }
+    << sz
+}
+
+fn lb_read_fd_all(fd int, total int, out $&string) bool {
+    _ := os_fd_seek(fd, 0, 0) >>> (err) {
+        _ := err
+        << false
+    }
+    $buf := ""
+    while buf.len < total {
+        $rem := total - buf.len
+        if rem > 1048576 { rem = 1048576 }
+        chunk := os_fd_read(fd, rem) >>> (err) {
+            _ := err
+            << false
+        }
+        if chunk.len == 0 {
+            <-
+        }
+        buf = buf + chunk
+    }
+    if buf.len != total {
+        << false
+    }
+    *out = ~buf
+    << true
+}
+
+pub fn (p $&Program) ensure_fn_body(dcl int) bool {
+    if dcl < 0 || dcl >= p.lazy_decl_slot.len {
+        << false
+    }
+    slot := p.lazy_decl_slot[dcl]
+    if slot < 0 || slot >= p.lazy_entries.len {
+        << false
+    }
+    p.lazy_decl_slot[dcl] = -1
+    chunk_idx := p.lazy_entries[slot].chunk_idx
+    body_off := p.lazy_entries[slot].body_off
+    body_len := p.lazy_entries[slot].body_len
+    if chunk_idx < 0 || chunk_idx >= p.lazy_chunks.len || body_len <= 0 {
+        << false
+    }
+    if p.lazy_chunks[chunk_idx].data.len == 0 {
+        if p.lazy_chunks[chunk_idx].fd < 0 {
+            opened := os_open(p.lazy_chunks[chunk_idx].path + "", 0) >>> (err) {
+                eprintln("ast_cache: open body failed: " + err.msg())
+                <<< 1
+            }
+            $xhdr := ""
+            while xhdr.len < 16 {
+                chunk := os_fd_read(opened, 16 - xhdr.len) >>> (err) {
+                    lb_close_fd_quiet(opened)
+                    eprintln("ast_cache: read body header failed: " + err.msg())
+                    <<< 1
+                }
+                if chunk.len == 0 {
+                    <-
+                }
+                xhdr = xhdr + chunk
+            }
+            if xhdr.len != 16 ||
+               (xhdr[0] & 255) != XUPB_MAGIC_0 || (xhdr[1] & 255) != XUPB_MAGIC_1 ||
+               (xhdr[2] & 255) != XUPB_MAGIC_2 || (xhdr[3] & 255) != XUPB_MAGIC_3 {
+                lb_close_fd_quiet(opened)
+                eprintln("ast_cache: invalid lazy body header")
+                <<< 1
+            }
+            $xp := 4
+            xver := lb_read_u32_le(&xhdr, $&xp)
+            got_tag := lb_read_i64_le(&xhdr, $&xp)
+            if xver != XUPB_FORMAT_VERSION || got_tag != p.lazy_chunks[chunk_idx].tag {
+                lb_close_fd_quiet(opened)
+                eprintln("ast_cache: mismatched body tag")
+                <<< 1
+            }
+            p.lazy_chunks[chunk_idx].fd = opened
+        }
+        fd := p.lazy_chunks[chunk_idx].fd
+        end_pos := lb_fd_size(fd)
+        if end_pos >= 16 && end_pos <= XUPB_MAX_BUFFERED_BYTES {
+            $all := ""
+            if lb_read_fd_all(fd, end_pos, $&all) {
+                p.lazy_chunks[chunk_idx].data = ~all
+                lb_close_fd_quiet(fd)
+                p.lazy_chunks[chunk_idx].fd = -1
+            }
+        }
+    }
+    if p.lazy_chunks[chunk_idx].data.len > 0 {
+        dlen := p.lazy_chunks[chunk_idx].data.len
+        if body_off < 16 || body_off + body_len > dlen {
+            eprintln("ast_cache: truncated body blob")
+            <<< 1
+        }
+        << lb_decode_body_slice(p, dcl, &p.lazy_chunks[chunk_idx].data, body_off, body_off + body_len)
+    }
+    fd := p.lazy_chunks[chunk_idx].fd
+    _ := os_fd_seek(fd, body_off, 0) >>> (err) {
+        eprintln("ast_cache: seek body failed: " + err.msg())
+        <<< 1
+    }
+    $raw := ""
+    while raw.len < body_len {
+        rem := body_len - raw.len
+        chunk := os_fd_read(fd, rem) >>> (err) {
+            eprintln("ast_cache: read body failed: " + err.msg())
+            <<< 1
+        }
+        if chunk.len == 0 {
+            <-
+        }
+        raw = raw + chunk
+    }
+    if raw.len != body_len {
+        eprintln("ast_cache: truncated body blob")
+        <<< 1
+    }
+    << lb_decode_body_slice(p, dcl, &raw, 0, raw.len)
 }
 
 pub fn (p $&Program) materialize_all_lazy_bodies() {

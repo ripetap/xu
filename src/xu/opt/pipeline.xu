@@ -467,20 +467,23 @@ pub fn pm_run_pre_inline(
     fn_in_cache_closure &[]bool,
     fn_hit &[]bool,
     fn_cache_hits int,
+    fn_gvn_s0 $&[]GvnFnSummary,
     fn_gvn_s1 $&[]GvnFnSummary,
     fn_gvn_s2 $&[]GvnFnSummary
 ) bool {
     $pt := pm_pt_pre(pm.cfg.timings_detail)
     $pt0 := pm_pt_t0(&pt)
     if pm.cfg.do_gvn {
-        // All original bodies are available here. Recompute the initial
-        // effects together, before a cache hit can change the call graph.
-        initial := []GvnFnSummary{}
-        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, &initial)
+        // All original bodies are available here. Reuse cached pre-inline
+        // summaries on hits so warm builds skip re-summarizing hit callees.
+        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s0)
         pm_invalidate_par_gvn_pool(pm)
         for sfi in 0:mir_unit.fns.len {
             if sfi < fn_cacheable.len && fn_cacheable[sfi] && !(sfi < fn_hit.len && fn_hit[sfi]) && sfi < fn_gvn_s1.len {
                 s0 := gvn_extract_fn_summary(&pm.gvn_w, &mir_unit.fns[sfi].label)
+                if sfi < fn_gvn_s0.len {
+                    fn_gvn_s0[sfi] = gvn_clone_fn_summary(&s0)
+                }
                 fn_gvn_s1[sfi] = gvn_clone_fn_summary(&s0)
                 fn_gvn_s2[sfi] = ~s0
             }

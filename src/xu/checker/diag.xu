@@ -1791,7 +1791,7 @@ fn (c &Checker) fn_body_is_locally_pure(p &ast.Program, fi int) bool {
             if t < 0 || t >= p.nodes.len || p.nodes[t].kind != ast.NK_IDENT { << false }
             $tl := -1
             if is_inst {
-                ti := t - c.inst_snap_lo[fi]
+                ti := c.inst_snap_row(fi, t)
                 if ti >= 0 && ti < c.inst_snap_local[fi].len { tl = c.inst_snap_local[fi][ti] }
             } else if t < c.env.nlocal.len {
                 tl = c.env.nlocal[t]
@@ -1801,7 +1801,7 @@ fn (c &Checker) fn_body_is_locally_pure(p &ast.Program, fi int) bool {
         if k == ast.NK_CALL || k == ast.NK_METHOD_CALL {
             $uc := -1
             if is_inst {
-                ui := u - c.inst_snap_lo[fi]
+                ui := c.inst_snap_row(fi, u)
                 if ui >= 0 && ui < c.inst_snap_call[fi].len { uc = c.inst_snap_call[fi][ui] }
             } else if u < c.env.ncall.len {
                 uc = c.env.ncall[u]

@@ -166,8 +166,11 @@ pub:
     inst_clone  [][]int
     inst_shared [][]int
     inst_box    [][]int
-    // First node id covered by each instance's rows.
+    // First node id covered by each instance's rows (or 2-window / sparse fallback).
     inst_lo     []int
+    inst_len0   []int
+    inst_lo1    []int
+    inst_nodes  [][]int
     unrolls     []UnrollSnap
     cur_fn int
     // Instance whose rows overlay the base tables (-1 = none).
@@ -225,6 +228,9 @@ pub fn typed_program_new() TypedProgram {
         inst_shared: [][]int{},
         inst_box: [][]int{},
         inst_lo: []int{},
+        inst_len0: []int{},
+        inst_lo1: []int{},
+        inst_nodes: [][]int{},
         unrolls: []UnrollSnap{},
         cur_fn: -1,
         cur_inst: -1,
@@ -272,6 +278,9 @@ pub fn (tp $&TypedProgram) reset() {
     tp.inst_shared = [][]int{}
     tp.inst_box = [][]int{}
     tp.inst_lo = []int{}
+    tp.inst_len0 = []int{}
+    tp.inst_lo1 = []int{}
+    tp.inst_nodes = [][]int{}
     tp.unrolls = []UnrollSnap{}
     tp.cur_fn = -1
     tp.cur_inst = -1
@@ -313,6 +322,9 @@ pub fn (tp $&TypedProgram) release_after_lower() {
     tp.inst_shared = [][]int{}
     tp.inst_box = [][]int{}
     tp.inst_lo = []int{}
+    tp.inst_len0 = []int{}
+    tp.inst_lo1 = []int{}
+    tp.inst_nodes = [][]int{}
     tp.unrolls = []UnrollSnap{}
     tp.strings = []string{}
     tp.const_tys = []int{}
@@ -344,9 +356,27 @@ pub fn (tp $&TypedProgram) release_after_lower() {
 fn (tp &TypedProgram) inst_row(n int) int {
     fi := tp.cur_inst
     if fi < 0 { << -1 }
-    k := n - tp.inst_lo[fi]
-    if k < 0 || k >= tp.inst_type[fi].len { << -1 }
-    << k
+    len0 := tp.inst_len0[fi]
+    total := tp.inst_type[fi].len
+    if len0 >= 0 {
+        k0 := n - tp.inst_lo[fi]
+        if k0 >= 0 && k0 < len0 { << k0 }
+        if len0 < total {
+            k1 := n - tp.inst_lo1[fi]
+            if k1 >= 0 && len0 + k1 < total { << len0 + k1 }
+        }
+        << -1
+    }
+    nodes := &tp.inst_nodes[fi]
+    $lo := 0
+    $hi := nodes.len - 1
+    while lo <= hi {
+        mid := (lo + hi) >> 1
+        mv := nodes[mid]
+        if mv == n { << mid }
+        if mv < n { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    << -1
 }
 
 // Node-table reads tolerate ids past the table (nodes created after checking).

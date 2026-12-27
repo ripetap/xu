@@ -1505,6 +1505,7 @@ struct DfeArrays {
     fn_hash_lo []int
     fn_cached []FnCacheRef
     fn_ipa []opt.CalleeFacts
+    fn_gvn_s0 []opt.GvnFnSummary
     fn_gvn_s1 []opt.GvnFnSummary
     fn_gvn_s2 []opt.GvnFnSummary
 }
@@ -1676,6 +1677,9 @@ fn run_dfe_pass(mir_unit $&mir.Mir, tp &types.TypedProgram, wasm_exports &[]stri
                 if keep_fns[i] { kept_ipa.push(arrs.fn_ipa[i]) }
             }
             arrs.fn_ipa = kept_ipa
+        }
+        if arrs.fn_gvn_s0.len == keep_fns.len {
+            arrs.fn_gvn_s0 = dfe_compact_gvn_summaries(&arrs.fn_gvn_s0, &keep_fns)
         }
         if arrs.fn_gvn_s1.len == keep_fns.len {
             arrs.fn_gvn_s1 = dfe_compact_gvn_summaries(&arrs.fn_gvn_s1, &keep_fns)

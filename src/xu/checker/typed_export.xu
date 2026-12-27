@@ -282,6 +282,9 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
     out.inst_shared.reserve(nfns)
     out.inst_box.reserve(nfns)
     out.inst_lo.reserve(nfns)
+    out.inst_len0.reserve(nfns)
+    out.inst_lo1.reserve(nfns)
+    out.inst_nodes.reserve(nfns)
     out.fns.reserve(nfns)
     for fi in 0:nfns {
         cf := &c.env.fns[fi]
@@ -289,7 +292,7 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
         if fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 {
             is_inst = true
         }
-        if is_inst && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len {
+        if is_inst && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len && fi < c.inst_snap_len0.len && fi < c.inst_snap_lo1.len && fi < c.inst_snap_nodes.len {
             out.inst_type.push(core.slice_take($&c.inst_snap_type[fi]))
             out.inst_local.push(core.slice_take($&c.inst_snap_local[fi]))
             out.inst_call.push(core.slice_take($&c.inst_snap_call[fi]))
@@ -299,6 +302,9 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             out.inst_shared.push(core.slice_take($&c.inst_snap_shared[fi]))
             out.inst_box.push(core.slice_take($&c.inst_snap_box[fi]))
             out.inst_lo.push(c.inst_snap_lo[fi])
+            out.inst_len0.push(c.inst_snap_len0[fi])
+            out.inst_lo1.push(c.inst_snap_lo1[fi])
+            out.inst_nodes.push(core.slice_take($&c.inst_snap_nodes[fi]))
         } else {
             is_inst = false
             out.inst_type.push([]int{})
@@ -310,6 +316,9 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             out.inst_shared.push([]int{})
             out.inst_box.push([]int{})
             out.inst_lo.push(0)
+            out.inst_len0.push(0)
+            out.inst_lo1.push(0)
+            out.inst_nodes.push([]int{})
         }
         $bchecked := !c.lazy.active || fi >= c.n_src_fns || cf.is_extern || cf.is_template || (fi < c.lazy.fn_checked.len && c.lazy.fn_checked[fi])
         $is_deferred_rt := false

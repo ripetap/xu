@@ -92,6 +92,9 @@ fn (c $&Checker) seed_slices() {
     c.inst_snap_shared = [][]int{}
     c.inst_snap_box = [][]int{}
     c.inst_snap_lo = []int{}
+    c.inst_snap_len0 = []int{}
+    c.inst_snap_lo1 = []int{}
+    c.inst_snap_nodes = [][]int{}
     c.inst_t0 = []int{}
     c.inst_targs = [][]int{}
     c.targs = []int{}

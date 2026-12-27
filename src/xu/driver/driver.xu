@@ -551,6 +551,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     $fn_hash_lo := []int{}
     $fn_cached := []FnCacheRef{}
     $fn_ipa := []opt.CalleeFacts{}
+    $fn_gvn_s0 := []opt.GvnFnSummary{}
     $fn_gvn_s1 := []opt.GvnFnSummary{}
     $fn_gvn_s2 := []opt.GvnFnSummary{}
     $coro_hits := 0
@@ -656,6 +657,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             fn_hash_lo: ~fn_hash_lo,
             fn_cached: ~fn_cached,
             fn_ipa: ~fn_ipa,
+            fn_gvn_s0: ~fn_gvn_s0,
             fn_gvn_s1: ~fn_gvn_s1,
             fn_gvn_s2: ~fn_gvn_s2
         }
@@ -690,10 +692,12 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                         if gfi < dfe.fn_hit.len && dfe.fn_hit[gfi] && gfi < dfe.fn_cached.len {
                             cached := fn_cache_entry(&fn_cache, dfe.fn_cached[gfi])
                             dfe.fn_ipa.push(cached.ipa)
+                            dfe.fn_gvn_s0.push(opt.gvn_clone_fn_summary(&cached.gvn_s0))
                             dfe.fn_gvn_s1.push(opt.gvn_clone_fn_summary(&cached.gvn_s1))
                             dfe.fn_gvn_s2.push(opt.gvn_clone_fn_summary(&cached.gvn_s2))
                         } else {
                             dfe.fn_ipa.push(opt.empty_callee_facts())
+                            dfe.fn_gvn_s0.push(opt.gvn_empty_fn_summary())
                             dfe.fn_gvn_s1.push(opt.gvn_empty_fn_summary())
                             dfe.fn_gvn_s2.push(opt.gvn_empty_fn_summary())
                         }
@@ -716,7 +720,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             }
             if want_detail { t_d_mid = now_ns() - t_sub0 }
         } else {
-            did_inline := opt.pm_run_pre_inline($&pm, $&mir_unit, &dfe.inl_skip_entries, &dfe.fn_cacheable, &dfe.fn_in_cache_closure, &dfe.fn_hit, fn_cache.hits, $&dfe.fn_gvn_s1, $&dfe.fn_gvn_s2)
+            did_inline := opt.pm_run_pre_inline($&pm, $&mir_unit, &dfe.inl_skip_entries, &dfe.fn_cacheable, &dfe.fn_in_cache_closure, &dfe.fn_hit, fn_cache.hits, $&dfe.fn_gvn_s0, $&dfe.fn_gvn_s1, $&dfe.fn_gvn_s2)
             if do_dfe_pass && did_inline {
                 run_dfe_pass($&mir_unit, &tp, wasm_exports, &wasm_roots, tgt_os, tgt_arch, $&dfe, &fn_cache, false, false, emit_object, true, &empty_cache_roots, strip_bt)
             }
@@ -762,6 +766,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         fn_hash_lo = core.slice_take($&dfe.fn_hash_lo)
         fn_cached = core.slice_take($&dfe.fn_cached)
         fn_ipa = core.slice_take($&dfe.fn_ipa)
+        fn_gvn_s0 = core.slice_take($&dfe.fn_gvn_s0)
         fn_gvn_s1 = core.slice_take($&dfe.fn_gvn_s1)
         fn_gvn_s2 = core.slice_take($&dfe.fn_gvn_s2)
     }
@@ -959,7 +964,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 pbi := par_sb_x64[idx]
                 pdi := par_si_x64[idx]
                 if par_batches_x64[pbi].items[pdi].cacheable {
-                    cf := par_codegen_to_cached_fn(&par_batches_x64[pbi].items[pdi], mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
+                    cf := par_codegen_to_cached_fn(&par_batches_x64[pbi].items[pdi], mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], fn_ipa[opt_i], &fn_gvn_s0[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
                     fn_cache_splice(&cf, tgt_arch, $&cb, $&syms, $&relocs, $&win_unwinds)
                     fn_cache_put($&fn_cache, &fn_pkg[opt_i], cf)
                 } else {
@@ -974,7 +979,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 $fn_win := []codegen.WinUnwindEntry{}
                 codegen.isel_fn_x64(&mir_unit.fns[opt_i], $&fn_cb, $&fn_syms, $&fn_relocs, $&fn_lines, $&fn_win, &emit_cfg)
                 x64_al := codegen.x64_fn_align(&mir_unit.fns[opt_i], emit_cfg.opt, emit_cfg.opt_size)
-                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], x64_al, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
+                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], x64_al, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s0[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
                 fn_cache_splice(&cf, tgt_arch, $&cb, $&syms, $&relocs, $&win_unwinds)
                 fn_cache_put($&fn_cache, &fn_pkg[opt_i], cf)
             } else {
@@ -1167,7 +1172,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 pbi := par_sb_arm64[idx]
                 pdi := par_si_arm64[idx]
                 if par_batches_arm64[pbi].items[pdi].cacheable {
-                    cf := par_codegen_to_cached_fn(&par_batches_arm64[pbi].items[pdi], mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
+                    cf := par_codegen_to_cached_fn(&par_batches_arm64[pbi].items[pdi], mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], fn_ipa[opt_i], &fn_gvn_s0[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
                     fn_cache_splice(&cf, tgt_arch, $&cb, $&syms, $&relocs, $&win_unwinds)
                     fn_cache_put($&fn_cache, &fn_pkg[opt_i], cf)
                 } else {
@@ -1182,7 +1187,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 $fn_win := []codegen.WinUnwindEntry{}
                 codegen.isel_fn_arm64(&mir_unit.fns[opt_i], $&fn_cb, $&fn_syms, $&fn_relocs, $&fn_lines, $&fn_win, &emit_cfg)
                 arm64_al := fn_arm64_cache_align(&mir_unit.fns[opt_i])
-                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], arm64_al, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
+                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], arm64_al, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s0[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
                 fn_cache_splice(&cf, tgt_arch, $&cb, $&syms, $&relocs, $&win_unwinds)
                 fn_cache_put($&fn_cache, &fn_pkg[opt_i], cf)
             } else {
