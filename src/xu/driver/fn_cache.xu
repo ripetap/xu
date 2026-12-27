@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 10
+const XUFC_FORMAT_VERSION = 11
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -692,7 +692,15 @@ fn fn_self_mir_hash(mf &mir.MFn, out_hi $&int, out_lo $&int) {
     flags = flags | (fc_bool_int(mf.is_kernel) << 9)
     flags = flags | (fc_bool_int(mf.is_pure) << 10)
     flags = flags | (fc_bool_int(mf.is_single_thread) << 11)
+    flags = flags | (fc_bool_int(mf.is_naked) << 12)
+    flags = flags | (fc_bool_int(mf.is_interrupt) << 13)
+    flags = flags | (fc_bool_int(mf.is_interrupt_machine) << 14)
     fc_mix_int($&h0, $&h1, $&h2, $&h3, flags)
+    if mf.section_name.len > 0 {
+        fc_mix_str($&h0, $&h1, $&h2, $&h3, &mf.section_name)
+    }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.ami_param_tys.len)
+    for i in 0:mf.ami_param_tys.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.ami_param_tys[i]) }
     if mf.kernel_threads != 0 {
         fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.kernel_threads)
     }
@@ -760,6 +768,14 @@ fn fn_self_mir_hash(mf &mir.MFn, out_hi $&int, out_lo $&int) {
         fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.margs[ai].v)
         fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.margs[ai].next)
     }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_min.len)
+    for i in 0:mf.switch_min.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_min[i]) }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_off.len)
+    for i in 0:mf.switch_off.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_off[i]) }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_len.len)
+    for i in 0:mf.switch_len.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_len[i]) }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_tgts.len)
+    for i in 0:mf.switch_tgts.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.switch_tgts[i]) }
     *out_hi = (h0 << 32) | (h1 & 0xffffffff)
     *out_lo = (h2 << 32) | (h3 & 0xffffffff)
 }
@@ -1109,8 +1125,34 @@ fn fn_cache_lookup(st $&FnCacheState, pkg &string, label &string, h_hi int, h_lo
     << FnCacheRef{bucket: -1, slot: -1}
 }
 
+fn fn_arm64_cache_align(mf &mir.MFn) int {
+    $al := mf.align_bytes
+    if al >= 8 { << al }
+    for ii in 0:mf.instrs.len {
+        k := mf.instrs[ii].kind
+        if k == mir.MI_LOAD_FN_ADDR || (k == mir.MI_STR_CONST && mf.instrs[ii].d == 8) {
+            << 8
+        }
+    }
+    << al
+}
+
+fn fc_entry_fits_format(e &CachedFn) bool {
+    if e.label.len == 0 || e.label.len > 65535 { << false }
+    if e.relocs.len > 65536 || e.wins.len > 4096 { << false }
+    for ri in 0:e.relocs.len {
+        if e.relocs[ri].symbol_name.len > 65535 { << false }
+    }
+    for wi in 0:e.wins.len {
+        if e.wins[wi].callee_regs.len > 64 || e.wins[wi].save_end_offs.len > 64 {
+            << false
+        }
+    }
+    << true
+}
+
 fn fn_cache_put(st $&FnCacheState, pkg &string, entry CachedFn) {
-    if !st.enabled || pkg.len == 0 { << }
+    if !st.enabled || pkg.len == 0 || !fc_entry_fits_format(&entry) { << }
     bi := fn_cache_get_bucket(st, pkg)
     b := $&st.buckets[bi]
     $ei := b.entry_idx.lookup(&entry.label)
@@ -1150,11 +1192,13 @@ fn fc_write_atomic(final_path string, tmp_path string, data string) bool {
 fn fc_emit_gvn_summary(buf $&mc.CodeBuffer, s &opt.GvnFnSummary) {
     $flags := 0
     if s.valid { flags = flags | 1 }
-    if s.is_bad { flags = flags | 2 }
+    $wlen := s.writes.len
+    if s.is_bad || wlen > 256 {
+        flags = flags | 2
+        wlen = 0
+    }
     buf.emit_u8(flags)
     buf.emit_u64_le(s.noesc_raw)
-    $wlen := s.writes.len
-    if wlen > 256 { wlen = 256 }
     buf.emit_u16_le(wlen)
     for wi in 0:wlen {
         w := &s.writes[wi]

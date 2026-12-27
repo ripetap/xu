@@ -547,14 +547,131 @@ fn ast_cache_try_load_from_dir(
         }
     }
 
-    // All headers and bounds validated; stream nodes straight into `program`.
+    // Validate all header indices and the entire node stream before mutating `program`.
+    rlen := raw.len
+    for i in 0:n_matched {
+        if m_starts[i] < 0 || m_starts[i] > n_nodes {
+            ac_close_fd_quiet(xub_fd)
+            << false
+        }
+    }
+    for i in 0:n_decls {
+        if m_decls[i] < 0 || m_decls[i] >= n_nodes {
+            ac_close_fd_quiet(xub_fd)
+            << false
+        }
+    }
+    for i in 0:n_ffis {
+        if m_ffis[i] < 0 || m_ffis[i] >= n_nodes {
+            ac_close_fd_quiet(xub_fd)
+            << false
+        }
+    }
+    $vp := pos
+    for _ in 0:n_nodes {
+        if vp + 11 > rlen {
+            ac_close_fd_quiet(xub_fd)
+            << false
+        }
+        vnk := raw[vp] & 255
+        vflags := (raw[vp + 1] & 255) | ((raw[vp + 2] & 255) << 8)
+        vp += 11
+        if (vflags & 1) != 0 {
+            if vp + 8 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 8
+        }
+        if (vflags & 2) != 0 {
+            if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            sid := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+            if sid < 0 || sid >= n_strs { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 4
+        }
+        if (vflags & 4) != 0 {
+            if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            sid := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+            if sid < 0 || sid >= n_strs { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 4
+        }
+        if (vflags & 8) != 0 {
+            if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+            if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 4
+        }
+        if (vflags & 16) != 0 {
+            if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+            if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 4
+        }
+        if (vflags & 32) != 0 {
+            if vnk == ast.NK_FFI {
+                if vp + 8 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 8
+            } else {
+                if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+                if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 4
+            }
+        }
+        if (vflags & 64) != 0 {
+            if vnk == ast.NK_ARM_RANGE {
+                if vp + 8 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 8
+            } else {
+                if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+                if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 4
+            }
+        }
+        if (vflags & 128) != 0 {
+            if vnk == ast.NK_ARM_RANGE {
+                if vp + 8 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 8
+            } else {
+                if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                    << false }
+                v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+                if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                    << false }
+                vp += 4
+            }
+        }
+        if (vflags & 256) != 0 {
+            if vp + 4 > rlen { ac_close_fd_quiet(xub_fd)
+                << false }
+            v := (raw[vp] & 255) | ((raw[vp + 1] & 255) << 8) | ((raw[vp + 2] & 255) << 16) | ((raw[vp + 3] & 255) << 24)
+            if v < 0 || v >= n_nodes { ac_close_fd_quiet(xub_fd)
+                << false }
+            vp += 4
+        }
+    }
+
+    // All headers, indices, and node bounds validated; stream straight into `program`.
     off := program.nodes.len
     base_fid := program.next_file
     program.nodes.reserve(off + n_nodes)
     program.decls.reserve(program.decls.len + n_decls)
     program.decl_file.reserve(program.decl_file.len + n_decls)
     $p := pos
-    rlen := raw.len
     for _ in 0:n_nodes {
         if p + 11 > rlen {
             ac_close_fd_quiet(xub_fd)

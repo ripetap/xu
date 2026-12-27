@@ -714,6 +714,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             if do_dfe_pass {
                 run_dfe_pass($&mir_unit, &tp, wasm_exports, &wasm_roots, tgt_os, tgt_arch, $&dfe, &fn_cache, false, false, emit_object, true, &empty_cache_roots, strip_bt)
             }
+            opt.pass_manager_release($&pm)
             if want_detail { t_d_mid = now_ns() - t_sub0 }
         } else {
             did_inline := opt.pm_run_pre_inline($&pm, $&mir_unit, &dfe.inl_skip_entries, &dfe.fn_cacheable, &dfe.fn_in_cache_closure, &dfe.fn_hit, fn_cache.hits, $&dfe.fn_gvn_s1, $&dfe.fn_gvn_s2)
@@ -1177,7 +1178,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 $fn_lines := []int{}
                 $fn_win := []codegen.WinUnwindEntry{}
                 codegen.isel_fn_arm64(&mir_unit.fns[opt_i], $&fn_cb, $&fn_syms, $&fn_relocs, $&fn_lines, $&fn_win, &emit_cfg)
-                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], mir_unit.fns[opt_i].align_bytes, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
+                arm64_al := fn_arm64_cache_align(&mir_unit.fns[opt_i])
+                cf := fn_cache_extract(mir_unit.fns[opt_i].label + "", fn_hash_hi[opt_i], fn_hash_lo[opt_i], arm64_al, $&fn_cb, &fn_syms, &fn_relocs, &fn_win, fn_ipa[opt_i], &fn_gvn_s1[opt_i], &fn_gvn_s2[opt_i])
                 fn_cache_splice(&cf, tgt_arch, $&cb, $&syms, $&relocs, $&win_unwinds)
                 fn_cache_put($&fn_cache, &fn_pkg[opt_i], cf)
             } else {

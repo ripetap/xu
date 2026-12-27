@@ -1330,6 +1330,7 @@ fn run_introspect_cli(args &[]string) int {
             }
             if loaded {
                 cur_chk.release_after_check()
+                cur_p.release_after_check()
             }
             cur_p = ast.new_program()
             cur_chk = checker.Checker{}

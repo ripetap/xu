@@ -71,6 +71,8 @@ fn par_codegen_worker(batch_in ParJobBatch, out_ch chan ParOutBatch) {
         $align_b := job.mf.align_bytes
         if job.is_x64 {
             align_b = codegen.x64_fn_align(&job.mf, job.cfg.opt, job.cfg.opt_size)
+        } else if cacheable {
+            align_b = fn_arm64_cache_align(&job.mf)
         }
         lbl := job.mf.label + ""
         if job.is_x64 {
