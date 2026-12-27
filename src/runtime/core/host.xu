@@ -56,6 +56,14 @@ fn host_strlen(p int) int {
     << n
 }
 
+fn host_strnlen(p int, max_n int) int {
+    $n := 0
+    while n < max_n && rt_load(p + n, 1) != 0 {
+        n += 1
+    }
+    << n
+}
+
 fn host_string_at(d int) string {
     $s := ""
     bytes_new(rt_addr(&s), desc_ptr(d), desc_len(d))
@@ -319,6 +327,11 @@ fn host_o_flags_x64_style() bool {
 fn host_o_directory() int {
     if host_linux() && host_o_flags_x64_style() { << 65536 }
     << host_nr(1048576, 16384)
+}
+
+fn host_o_cloexec() int {
+    if host_win() { << 0 }
+    << host_nr(16777216, 524288)
 }
 
 fn host_o_nofollow_linux() int {

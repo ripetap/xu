@@ -164,35 +164,37 @@ fn if_darwin(out int, name int) int {
     while off + 4 <= total {
         m := buf + off
         mlen := rt_load(m, 2)
-        if mlen == 0 {
+        if mlen < 4 || mlen > total - off {
             <-
         }
         typ := rt_load(m + 3, 1)
         addrs := rt_load(m + 4, 4)
-        if typ == 14 {
+        if typ == 14 && mlen >= 112 {
             sdl := if_sa(m + 112, m + mlen, addrs, 16)
-            if sdl != 0 {
+            if sdl != 0 && sdl + 8 <= m + mlen {
                 sn := rt_load(sdl + 5, 1)
-                if names {
-                    if nlen + sn + 1 <= IF_NAMES {
-                        mem_copy(nbuf + nlen, sdl + 8, sn)
-                        nlen += sn + 1
-                    }
-                } else if cur == 0 && if_name_eq(sdl + 8, sn, name) {
-                    cur = rt_load(m + 12, 2)
-                    rt_store(rec + 1, 4, cur)
-                    rt_store(rec + 5, 4, rt_load(m + 24, 4))
-                    rt_store(rec + 9, 4, if_flags(rt_load(m + 8, 4)))
-                    alen := rt_load(sdl + 6, 1)
-                    if alen > 0 && alen <= 20 {
-                        rt_store(rec + 13, 1, alen)
-                        mem_copy(rec + 14, sdl + 8 + sn, alen)
+                if sdl + 8 + sn <= m + mlen {
+                    if names {
+                        if nlen + sn + 1 <= IF_NAMES {
+                            mem_copy(nbuf + nlen, sdl + 8, sn)
+                            nlen += sn + 1
+                        }
+                    } else if cur == 0 && if_name_eq(sdl + 8, sn, name) {
+                        cur = rt_load(m + 12, 2)
+                        rt_store(rec + 1, 4, cur)
+                        rt_store(rec + 5, 4, rt_load(m + 24, 4))
+                        rt_store(rec + 9, 4, if_flags(rt_load(m + 8, 4)))
+                        alen := rt_load(sdl + 6, 1)
+                        if alen > 0 && alen <= 20 && sdl + 8 + sn + alen <= m + mlen {
+                            rt_store(rec + 13, 1, alen)
+                            mem_copy(rec + 14, sdl + 8 + sn, alen)
+                        }
                     }
                 }
             }
-        } else if typ == 12 && cur != 0 && rt_load(m + 12, 2) == cur {
+        } else if typ == 12 && cur != 0 && mlen >= 20 && rt_load(m + 12, 2) == cur {
             ifa := if_sa(m + 20, m + mlen, addrs, 32)
-            if ifa != 0 {
+            if ifa != 0 && ifa + 2 <= m + mlen {
                 fam := rt_load(ifa + 1, 1)
                 $n := 0
                 $at := 0
@@ -203,10 +205,10 @@ fn if_darwin(out int, name int) int {
                     n = 16
                     at = 8
                 }
-                if n > 0 {
+                if n > 0 && ifa + at + n <= m + mlen {
                     $prefix := n * 8
                     mask := if_sa(m + 20, m + mlen, addrs, 4)
-                    if mask != 0 {
+                    if mask != 0 && mask + 1 <= m + mlen {
                         $avail := rt_load(mask, 1) - at
                         if avail < 0 {
                             avail = 0
@@ -214,7 +216,9 @@ fn if_darwin(out int, name int) int {
                         if avail > n {
                             avail = n
                         }
-                        prefix = if_prefix(mask + at, avail)
+                        if mask + at + avail <= m + mlen {
+                            prefix = if_prefix(mask + at, avail)
+                        }
                     }
                     a := alloc(16)
                     mem_copy(a, ifa + at, n)
@@ -256,7 +260,7 @@ fn if_linux_names(out int) int {
     $nlen := 0
     $sys_net := "/sys/class/net"
     zc := host_cstr(rt_addr(&sys_net))
-    dfd := host_open(zc, host_o_directory(), 0)
+    dfd := host_open(zc, host_o_directory() | host_o_cloexec(), 0)
     free(zc)
     if dfd >= 0 {
         dbuf := alloc(4096)
@@ -266,9 +270,9 @@ fn if_linux_names(out int) int {
             $pos := 0
             while pos + 19 <= nr {
                 reclen := rt_load(dbuf + pos + 16, 2)
-                if reclen <= 0 || pos + reclen > nr { <- }
+                if reclen < 19 || reclen > nr - pos { <- }
                 np := dbuf + pos + 19
-                sn := host_strlen(np)
+                sn := host_strnlen(np, reclen - 19)
                 $skip := sn == 0 || sn > 15
                 if sn == 1 && rt_load(np, 1) == 46 { skip = true }
                 if sn == 2 && rt_load(np, 1) == 46 && rt_load(np + 1, 1) == 46 { skip = true }
@@ -283,7 +287,7 @@ fn if_linux_names(out int) int {
         host_close(dfd)
     }
     if nlen == 0 {
-        fd := rt_syscall(198, 2, 2, 0, 0, 0, 0)
+        fd := rt_syscall(198, 2, 2 | 524288, 0, 0, 0, 0)
         if fd < 0 {
             free(nbuf)
             << if_fail()
@@ -293,7 +297,7 @@ fn if_linux_names(out int) int {
             mem_zero(ifr, 40)
             rt_store(ifr + 16, 4, idx)
             if if_ioctl(fd, 35088, ifr) >= 0 { // SIOCGIFNAME
-                sn := host_strlen(ifr)
+                sn := host_strnlen(ifr, 16)
                 if sn > 0 && sn <= 15 && nlen + sn + 1 <= IF_NAMES {
                     mem_copy(nbuf + nlen, ifr, sn)
                     nlen += sn + 1
@@ -467,7 +471,7 @@ fn if_linux(out int, name int) int {
     if n > 15 {
         << if_fail()
     }
-    fd := rt_syscall(198, 2, 2, 0, 0, 0, 0)
+    fd := rt_syscall(198, 2, 2 | 524288, 0, 0, 0, 0)
     if fd < 0 {
         << if_fail()
     }

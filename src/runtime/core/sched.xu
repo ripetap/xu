@@ -542,27 +542,28 @@ fn blk_push_locked(mt int, t int) {
 
 fn mt_maybe_spawn_worker(s int, mt int, wid int) {
     if wid < 0 { << }
-    spawned := atomic_load(c_ptr(mt + MT_SPAWNED_M))
-    if spawned >= atomic_load(c_ptr(mt + MT_NPROCS)) { << }
-    if spawned >= atomic_load(c_ptr(s + S_NTASKS)) { << }
-    if atomic_load(c_ptr(mt + MT_STOP)) != 0 { << }
-    runnable := atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE))
-    active := atomic_load(c_ptr(mt + MT_ACTIVE_M))
-    if runnable <= spawned - active { << }
-    $spawn_wid := -1
-    spin_lock(G_SCHED_LOCK)
-    sp := atomic_load(c_ptr(mt + MT_SPAWNED_M))
-    if sp < atomic_load(c_ptr(mt + MT_NPROCS)) && sp < atomic_load(c_ptr(s + S_NTASKS)) && atomic_load(c_ptr(mt + MT_STOP)) == 0 {
-        idle_m := sp - atomic_load(c_ptr(mt + MT_ACTIVE_M))
-        if atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE)) > idle_m {
-            spawn_wid = sp
-            atomic_store(c_ptr(mt + MT_SPAWNED_M), sp + 1)
-            _ := atomic_add(c_ptr(mt + MT_SPAWNING), 1)
+    while true {
+        spawned := atomic_load(c_ptr(mt + MT_SPAWNED_M))
+        if spawned >= atomic_load(c_ptr(mt + MT_NPROCS)) { << }
+        if spawned >= atomic_load(c_ptr(s + S_NTASKS)) { << }
+        if atomic_load(c_ptr(mt + MT_STOP)) != 0 { << }
+        runnable := atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE))
+        active := atomic_load(c_ptr(mt + MT_ACTIVE_M))
+        if runnable <= spawned - active { << }
+        $spawn_wid := -1
+        spin_lock(G_SCHED_LOCK)
+        sp := atomic_load(c_ptr(mt + MT_SPAWNED_M))
+        if atomic_load(c_ptr(mt + MT_SPAWNING)) == 0 && sp < atomic_load(c_ptr(mt + MT_NPROCS)) && sp < atomic_load(c_ptr(s + S_NTASKS)) && atomic_load(c_ptr(mt + MT_STOP)) == 0 {
+            idle_m := sp - atomic_load(c_ptr(mt + MT_ACTIVE_M))
+            if atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE)) > idle_m {
+                spawn_wid = sp
+                atomic_store(c_ptr(mt + MT_SPAWNED_M), sp + 1)
+                _ := atomic_add(c_ptr(mt + MT_SPAWNING), 1)
+            }
         }
-    }
-    spin_unlock(G_SCHED_LOCK)
-    if spawn_wid > 0 {
-        mt_spawn_worker(mt, wid, spawn_wid)
+        spin_unlock(G_SCHED_LOCK)
+        if spawn_wid <= 0 { << }
+        if !mt_spawn_worker(mt, wid, spawn_wid) { << }
     }
 }
 

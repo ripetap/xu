@@ -821,11 +821,20 @@ fn win_has_console() bool {
     // GetConsoleCP is non-zero whenever attached to any console (including
     // headless CI, SSH, or CREATE_NO_WINDOW consoles where GetConsoleWindow
     // is 0), and 0 only for consoleless GUI / detached processes.
-    f := win_resolve_proc("kernel32.dll", "GetConsoleCP")
-    if f == 0 {
-        << true
+    slot := rt_globals() + (G_WIN_FN + WF_HAS_CONSOLE) * 8
+    cached := atomic_load(c_ptr(slot))
+    if cached != 0 {
+        << cached == 2
     }
-    << (win_callp(f, 0, 0, 0, 0, 0, 0) & 4294967295) != 0
+    f := win_resolve_proc("kernel32.dll", "GetConsoleCP")
+    $has := true
+    if f != 0 {
+        has = (win_callp(f, 0, 0, 0, 0, 0, 0) & 4294967295) != 0
+    }
+    $v := 1
+    if has { v = 2 }
+    atomic_store(c_ptr(slot), v)
+    << has
 }
 
 fn win_store_std_handles(si int, hin int, hout int, herr int) {

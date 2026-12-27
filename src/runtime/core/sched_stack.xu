@@ -250,6 +250,11 @@ fn sched_stack_map_med() int {
 // serves 60 stacks instead of 60 syscalls).
 fn sched_stack_map_micro() int {
     os := xu_target_os()
+    if (os == OS_MACOS || os == OS_LINUX) && debug_free() {
+        p := map_pages(TASK_STACK_GUARD + TASK_MICRO_STACK)
+        sched_stack_mprotect_guard(p)
+        << p + TASK_STACK_GUARD
+    }
     if os == OS_MACOS || os == OS_LINUX || os == OS_WINDOWS || os == OS_XUOS {
         guarded_unix := os == OS_MACOS || os == OS_LINUX
         s := sched()

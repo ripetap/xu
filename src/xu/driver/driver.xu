@@ -714,7 +714,6 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             if do_dfe_pass {
                 run_dfe_pass($&mir_unit, &tp, wasm_exports, &wasm_roots, tgt_os, tgt_arch, $&dfe, &fn_cache, false, false, emit_object, true, &empty_cache_roots, strip_bt)
             }
-            opt.pass_manager_release($&pm)
             if want_detail { t_d_mid = now_ns() - t_sub0 }
         } else {
             did_inline := opt.pm_run_pre_inline($&pm, $&mir_unit, &dfe.inl_skip_entries, &dfe.fn_cacheable, &dfe.fn_in_cache_closure, &dfe.fn_hit, fn_cache.hits, $&dfe.fn_gvn_s1, $&dfe.fn_gvn_s2)
@@ -741,11 +740,15 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             if do_dfe_pass && !emit_object && !link_object && !pm.cfg.emit_pgo_map {
                 run_dfe_pass($&mir_unit, &tp, wasm_exports, &wasm_roots, tgt_os, tgt_arch, $&dfe, &fn_cache, true, false, false, false, &empty_cache_roots, strip_bt)
             }
-            opt.pass_manager_release($&pm)
             if want_detail {
                 t_d_post_dfe = now_ns() - t_sub0
             }
         }
+        if coro_ran {
+            coro_down := opt.opt_coro_stack_recheck_post_opt($&mir_unit, tgt_os == target.OS_WINDOWS)
+            opt.pm_record_driver_stat($&pm, opt.PS_CORO_STACK, 0, coro_down)
+        }
+        opt.pass_manager_release($&pm)
         native_entries = core.slice_take($&dfe.native_entries)
         inl_skip_entries = core.slice_take($&dfe.inl_skip_entries)
         cg_inlined_entries = core.slice_take($&dfe.cg_inlined_entries)

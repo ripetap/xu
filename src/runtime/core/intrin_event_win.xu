@@ -26,7 +26,7 @@ fn es_win_find(st int, raw_sock int) int {
     << -1
 }
 
-fn es_win_map_put(mp int, mcap int, key int, idx int) {
+fn es_win_map_put(mp int, mcap int, key int, idx int, st int) {
     mask := mcap - 1
     $pos := es_win_hash(key, mask)
     $tomb := -1
@@ -38,7 +38,13 @@ fn es_win_map_put(mp int, mcap int, key int, idx int) {
         }
         if k == 0 {
             $dst := pos
-            if tomb >= 0 { dst = tomb }
+            if tomb >= 0 {
+                dst = tomb
+                if st != 0 {
+                    tombs := rt_load(st + 104, 8)
+                    if tombs > 0 { rt_store(st + 104, 8, tombs - 1) }
+                }
+            }
             rt_store(mp + dst * 16, 8, key)
             rt_store(mp + dst * 16 + 8, 8, idx)
             <<
@@ -49,6 +55,10 @@ fn es_win_map_put(mp int, mcap int, key int, idx int) {
         pos = (pos + 1) & mask
     }
     if tomb >= 0 {
+        if st != 0 {
+            tombs := rt_load(st + 104, 8)
+            if tombs > 0 { rt_store(st + 104, 8, tombs - 1) }
+        }
         rt_store(mp + tomb * 16, 8, key)
         rt_store(mp + tomb * 16 + 8, 8, idx)
     }
@@ -67,6 +77,7 @@ fn es_win_map_del(st int, raw_sock int) {
         if k == key {
             rt_store(mp + pos * 16, 8, -1)
             rt_store(mp + pos * 16 + 8, 8, 0)
+            rt_store(st + 104, 8, rt_load(st + 104, 8) + 1)
             <<
         }
         pos = (pos + 1) & mask
@@ -95,8 +106,9 @@ fn es_win_ensure_cap(st int, need int) {
         free(otok)
     }
     mcap := rt_load(st + 56, 8)
-    if need * 2 >= mcap {
-        $nmcap := mcap * 2
+    tombs := rt_load(st + 104, 8)
+    if (need + tombs) * 2 >= mcap {
+        $nmcap := mcap
         if nmcap < 128 { nmcap = 128 }
         while need * 2 >= nmcap { nmcap = nmcap * 2 }
         nmp := alloc(nmcap * 16)
@@ -104,10 +116,11 @@ fn es_win_ensure_cap(st int, need int) {
         pfd := rt_load(st + 40, 8)
         for i in 1:len {
             rs := rt_load(pfd + i * WIN_POLLFD_SIZE, 8)
-            es_win_map_put(nmp, nmcap, rs + 1, i)
+            es_win_map_put(nmp, nmcap, rs + 1, i, 0)
         }
         rt_store(st + 56, 8, nmcap)
         rt_store(st + 64, 8, nmp)
+        rt_store(st + 104, 8, 0)
         free(omp)
     }
 }
@@ -137,7 +150,7 @@ fn es_win(out int, op int, handle int, fd int, interest int, token int, timeout 
             _ := win_closesocket(wfd)
             << es_fail(0 - gr)
         }
-        st := alloc(104)
+        st := alloc(112)
         pfd := alloc(64 * WIN_POLLFD_SIZE)
         tok := alloc(64 * 8)
         mp := alloc(128 * 16)
@@ -157,6 +170,7 @@ fn es_win(out int, op int, handle int, fd int, interest int, token int, timeout 
         rt_store(st + 72, 8, 1)
         mem_copy(st + 80, sa, 16)
         rt_store(st + 96, 8, tbuf)
+        rt_store(st + 104, 8, 0)
         es_word_string(out, st)
         << 0
     }
@@ -188,7 +202,7 @@ fn es_win(out int, op int, handle int, fd int, interest int, token int, timeout 
         rt_store(at + 8, 2, pev)
         rt_store(at + 10, 2, 0)
         rt_store(tok + len * 8, 8, token)
-        es_win_map_put(rt_load(st + 64, 8), rt_load(st + 56, 8), raw_sock + 1, len)
+        es_win_map_put(rt_load(st + 64, 8), rt_load(st + 56, 8), raw_sock + 1, len, st)
         rt_store(st + 24, 8, len + 1)
         << 0
     }
@@ -206,7 +220,7 @@ fn es_win(out int, op int, handle int, fd int, interest int, token int, timeout 
             moved_sock := rt_load(pfd + last * WIN_POLLFD_SIZE, 8)
             mem_copy(pfd + idx * WIN_POLLFD_SIZE, pfd + last * WIN_POLLFD_SIZE, WIN_POLLFD_SIZE)
             rt_store(tok + idx * 8, 8, rt_load(tok + last * 8, 8))
-            es_win_map_put(rt_load(st + 64, 8), rt_load(st + 56, 8), moved_sock + 1, idx)
+            es_win_map_put(rt_load(st + 64, 8), rt_load(st + 56, 8), moved_sock + 1, idx, st)
         }
         rt_store(st + 24, 8, last)
         << 0

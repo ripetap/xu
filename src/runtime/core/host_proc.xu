@@ -1072,20 +1072,14 @@ pub fn rt_signal_ignore(sig int) {
 }
 
 pub fn rt_signal_ignored(sig int) bool {
-    if sig <= 0 || sig > 31 || sig == 9 {
-        << false
-    }
+    if sig <= 0 || sig > 31 || sig == 9 { << false }
     st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
-    if st == 0 {
-        << false
-    }
+    if st == 0 { << false }
     << (rt_load(st + 16, 8) & (1 << sig)) != 0
 }
 
 pub fn rt_signal_reset(sig int) {
-    if sig < 0 || sig > 31 || sig == 9 {
-        <<
-    }
+    if sig < 0 || sig > 31 || sig == 9 { << }
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     st := atomic_load(c_ptr(rt_globals() + G_SIGNAL_STATE * 8))
@@ -1095,13 +1089,11 @@ pub fn rt_signal_reset(sig int) {
         <<
     }
     ignored := rt_load(st + 16, 8)
-    if sig == 0 {
-        rt_store(st + 16, 8, 0)
-    } else {
-        rt_store(st + 16, 8, ignored & ((1 << sig) ^ -1))
-    }
+    if sig == 0 { rt_store(st + 16, 8, 0) } else { rt_store(st + 16, 8, ignored & ((1 << sig) ^ -1)) }
     $drop_chs := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     $ndrop := 0
+    $extra_buf := 0
+    $extra_n := 0
     count := rt_load(st + 8, 8)
     for i in 0:count {
         entry := st + 24 + i * 24
@@ -1115,6 +1107,10 @@ pub fn rt_signal_reset(sig int) {
                     if ndrop < 16 {
                         drop_chs[ndrop] = ch
                         ndrop += 1
+                    } else {
+                        if extra_buf == 0 { extra_buf = alloc_unzeroed(count * 8) }
+                        rt_store(extra_buf + extra_n * 8, 8, ch)
+                        extra_n += 1
                     }
                 }
             }
@@ -1123,16 +1119,16 @@ pub fn rt_signal_reset(sig int) {
     xuos_sig_bump_ops()
     signal_update_os_hook()
     if mt { spin_unlock(G_IO_LOCK) }
-    for k in 0:ndrop {
-        chan_free(drop_chs[k])
+    for k in 0:ndrop { chan_free(drop_chs[k]) }
+    if extra_buf != 0 {
+        for k in 0:extra_n { chan_free(rt_load(extra_buf + k * 8, 8)) }
+        free(extra_buf)
     }
     signal_sync_mt_after_hook()
 }
 
 fn signal_try_send_nonclosed(ch int, src int) bool {
-    if ch == 0 {
-        << false
-    }
+    if ch == 0 { << false }
     << chan_try_send_impl(ch, src, 8, false) >= 0
 }
 

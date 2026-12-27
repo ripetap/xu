@@ -1939,11 +1939,15 @@ pub fn rfc4514_parse_std_raw(s &string, start int, out_val $&string, out_next $&
 pub fn p28_cb_emit_word_raw(buf $&[]u8, v int, mode int) {
     bd := rt_addr(buf)
     cur := desc_len(bd)
-    $nb := mode
-    if nb < 0 { nb = 0 - nb }
+    $nb := 8
+    if mode == 1 { nb = 1 }
+    else if mode == 2 { nb = 2 }
+    else if mode == 4 || mode == -4 { nb = 4 }
     if cur + nb > rt_load(bd + 16, 8) { desc_reserve(bd, cur + nb, 1) }
     p := desc_ptr(bd) + cur
-    if mode == 2 {
+    if mode == 1 {
+        rt_store(p, 1, v & 255)
+    } else if mode == 2 {
         rt_store(p, 1, v & 255)
         rt_store(p + 1, 1, (v >> 8) & 255)
     } else if mode == 4 {

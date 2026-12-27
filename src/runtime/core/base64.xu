@@ -317,6 +317,7 @@ fn lzw_raw_grow_pad(dp int, cap_cur int, used int, need int, limit int, out_cap 
 }
 
 fn lzw_encode_lsb8_stack(sp int, n int, tp int, hshift int, hmask int, fast_le bool) string {
+    if n <= 0 { << "" }
     cap_out := n * 2 + 32
     dp := alloc_unzeroed(cap_out + 9)
     rt_store(dp, 1, 0)
@@ -417,6 +418,7 @@ fn lzw_encode_lsb8_stack(sp int, n int, tp int, hshift int, hmask int, fast_le b
 
 pub fn lzw_encode_lsb8_fast(src &string) string {
     n := src.len
+    if n <= 0 { << "" }
     sp := str_ptr(src)
     fast_le := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
     if n <= 220 {

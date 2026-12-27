@@ -1841,7 +1841,7 @@ fn mp_boundary_line_valid(sp int, n int, after int) bool {
 pub fn multipart_find_boundary_raw(src &string, bound &string, from int, need_nl bool, out_delim $&int) int {
     n := src.len
     m := bound.len
-    if m == 0 || from + m > n {
+    if m <= 0 || from < 0 || from > n || m > n - from {
         *out_delim = 0
         << -1
     }

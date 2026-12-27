@@ -1929,6 +1929,7 @@ pub fn bzip2_ints_to_str_push(out $&string, blk &[]int) {
     if n <= 0 { << }
     d := rt_addr(out)
     la := desc_len(d)
+    if n > MAX_STRING_PAYLOAD - la { fatal_no_memory() }
     total := la + n
     $ptr := desc_ptr(d)
     cap := rt_load(d + 16, 8)

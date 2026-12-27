@@ -37,13 +37,13 @@ fn current_ms_strict(mt int) int {
     base := mt + MT_TID_OFF
     $idx := mt_tid_hash(tid)
     slot0 := base + idx * 16
-    k0 := ld(slot0)
+    k0 := atomic_load(c_ptr(slot0))
     if k0 == tid { << ld(slot0 + 8) }
     if k0 == 0 { << 0 }
     for _ in 0:MT_TID_SLOTS {
         idx = (idx + 1) & MT_TID_MASK
         slot := base + idx * 16
-        k := ld(slot)
+        k := atomic_load(c_ptr(slot))
         if k == tid { << ld(slot + 8) }
         if k == 0 { << 0 }
     }
@@ -487,7 +487,7 @@ fn mt_wake_all(mt int, wid int) {
     mt_broadcast_if_sleeping(mt, wid)
 }
 
-fn mt_spawn_worker(mt int, caller_wid int, spawn_wid int) {
+fn mt_spawn_worker(mt int, caller_wid int, spawn_wid int) bool {
     ms := m_slot(mt, spawn_wid)
     st(ms + MT_M_GLOBALS, rt_globals())
     st(ms + MT_M_WID, spawn_wid)
@@ -501,6 +501,7 @@ fn mt_spawn_worker(mt int, caller_wid int, spawn_wid int) {
         atomic_store(c_ptr(ms + MT_M_SIG_MASK), 0)
     }
     backend := ld(mt + MT_BACKEND)
+    $ok := true
     if xu_target_os() == OS_LINUX && backend == MT_BACKEND_LINUX_CLONE {
         stk := map_pages(G0_STACK)
         st(ms + MT_M_OS_STACK, stk)
@@ -514,20 +515,31 @@ fn mt_spawn_worker(mt int, caller_wid int, spawn_wid int) {
             unmap_pages(stk, G0_STACK)
             st(ms + MT_M_OS_STACK, 0)
             st(ms + MT_M_CTID, 0)
+            ok = false
         }
     } else if xu_target_os() == OS_WINDOWS && backend == MT_BACKEND_WIN {
         // Pass G0_STACK as initial commit size (dwCreationFlags=0 keeps PE 16 MiB reserve)
         // so Windows worker threads do not eagerly commit beyond G0_STACK (PE SizeOfStackCommit is 64 KiB).
         h := win_callp(ld(mt + MT_FP_CREATE), 0, G0_STACK, ld(mt + MT_THREAD_ENTRY), ms, 0, 0)
         st(ms + MT_M_PTHREAD, h)
+        if h == 0 {
+            ok = false
+        }
     } else {
         blk := m_slot(mt, caller_wid) + MT_M_FFI_BLK
         r := mt_ccall4(blk, ld(mt + MT_FP_CREATE), ms + MT_M_PTHREAD, 0, ld(mt + MT_THREAD_ENTRY), ms)
-        if (r & 4294967295) != 0 {
+        if (r & 4294967295) != 0 || ld(ms + MT_M_PTHREAD) == 0 {
             st(ms + MT_M_PTHREAD, 0)
+            ok = false
         }
     }
+    spin_lock(G_SCHED_LOCK)
+    if !ok && atomic_load(c_ptr(mt + MT_SPAWNED_M)) == spawn_wid + 1 {
+        atomic_store(c_ptr(mt + MT_SPAWNED_M), spawn_wid)
+    }
     _ := atomic_add(c_ptr(mt + MT_SPAWNING), -1)
+    spin_unlock(G_SCHED_LOCK)
+    << ok
 }
 
 pub fn sched_m0_entry() {

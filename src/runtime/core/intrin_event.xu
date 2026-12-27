@@ -59,7 +59,7 @@ pub fn intrin_event_set(out int, op int, handle int, fd int, interest int, token
 fn es_wait_task(out int, handle int, timeout int) int {
     $deadline := 0
     if timeout > 0 {
-        deadline = host_now_ns() + timeout
+        deadline = host_deadline_after(timeout)
     }
     task_es_enter()
     $skip_probe := false

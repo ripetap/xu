@@ -28,7 +28,7 @@ pub fn host_read_file(out int, path int) int {
         zc1 = host_cstr(path)
         zc1_alloc = true
     }
-    fd := host_open(zc1, 0, 0)
+    fd := host_open(zc1, host_o_cloexec(), 0)
     if zc1_alloc {
         free(zc1)
     }
@@ -129,7 +129,7 @@ pub fn host_write_file(okp int, path int, data int) int {
         zc2 = host_cstr(path)
         zc2_alloc = true
     }
-    fd := host_open(zc2, host_o_trunc_write(), 420)
+    fd := host_open(zc2, host_o_trunc_write() | host_o_cloexec(), 420)
     if zc2_alloc {
         free(zc2)
     }
@@ -152,7 +152,7 @@ fn host_read_dir_sep(out int, path int, sep int, op_out $&int, err_out $&int) bo
         << win_read_dir_sep(out, path, sep, err_out)
     }
     zc3 := host_cstr(path)
-    fd := host_open(zc3, host_o_directory(), 0)
+    fd := host_open(zc3, host_o_directory() | host_o_cloexec(), 0)
     free(zc3)
     if fd < 0 {
         *op_out = 0
@@ -186,19 +186,24 @@ fn host_read_dir_sep(out int, path int, sep int, op_out $&int, err_out $&int) bo
             <-
         }
         $off := 0
-        while off < r {
+        $min_hdr := 21
+        if host_linux() { min_hdr = 19 }
+        while off + min_hdr <= r {
             ent := buf + off
             reclen := rt_load(ent + 16, 1) | (rt_load(ent + 17, 1) << 8)
-            if reclen == 0 {
+            if reclen < min_hdr || reclen > r - off {
                 <-
             }
             $name := ent + 19
             $nlen := 0
             if host_linux() {
-                nlen = host_strlen(name)
+                nlen = host_strnlen(name, reclen - 19)
             } else {
                 name = ent + 21
                 nlen = rt_load(ent + 18, 1) | (rt_load(ent + 19, 1) << 8)
+                if nlen > reclen - 21 {
+                    <-
+                }
             }
             $skip := nlen == 0
             if nlen == 1 && rt_load(name, 1) == 46 {
@@ -1416,7 +1421,8 @@ pub fn host_writev(fd int, parts &[]string, explicit_off int) HostIntRes {
             << HostIntRes{val: done, err: host_err_string("writev", 0, 0 - r)}
         }
         if r == 0 {
-            <-
+            if iov_alloc { free(iov) }
+            << HostIntRes{val: done, err: host_err_string("writev", 0, 5)}
         }
         done += r
         $rem_adv := r
@@ -1504,26 +1510,42 @@ pub fn host_readv(fd int, sizes &[]int, explicit_off int, out_err $&string) []st
         rt_store(iov + i * 16 + 8, 8, sz)
         soff += sz
     }
-    $r := 0
-    while true {
-        if explicit_off >= 0 {
-            r = rt_syscall(69, fd, iov, cnt, explicit_off, 0, 0)
-        } else if host_linux() {
-            r = rt_syscall(65, fd, iov, cnt, 0, 0, 0)
-        } else {
-            r = rt_syscall(120, fd, iov, cnt, 0, 0, 0)
+    $got_total := 0
+    $cur_idx := 0
+    $cur_off := explicit_off
+    while cur_idx < cnt {
+        $batch := cnt - cur_idx
+        if batch > 1024 { batch = 1024 }
+        $want_batch := 0
+        for bi in 0:batch {
+            want_batch += sizes[cur_idx + bi]
         }
-        if r != 0 - EINTR {
-            <-
+        $r := 0
+        while true {
+            if explicit_off >= 0 {
+                r = rt_syscall(69, fd, iov + cur_idx * 16, batch, cur_off, 0, 0)
+            } else if host_linux() {
+                r = rt_syscall(65, fd, iov + cur_idx * 16, batch, 0, 0, 0)
+            } else {
+                r = rt_syscall(120, fd, iov + cur_idx * 16, batch, 0, 0, 0)
+            }
+            if r != 0 - EINTR {
+                <-
+            }
         }
+        if r < 0 {
+            if iov_alloc { free(iov) }
+            free_owned(slab)
+            *out_err = host_err_string("readv", 0, 0 - r)
+            << out
+        }
+        got_total += r
+        if explicit_off >= 0 { cur_off += r }
+        if r < want_batch { <- }
+        cur_idx += batch
     }
     if iov_alloc { free(iov) }
-    if r < 0 {
-        free_owned(slab)
-        *out_err = host_err_string("readv", 0, 0 - r)
-        << out
-    }
-    $rem := r
+    $rem := got_total
     $pos := 0
     for i in 0:cnt {
         sz := sizes[i]
