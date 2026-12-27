@@ -201,10 +201,10 @@ fn resource_drop_types(tp &types.TypedProgram) []int {
         for li in 0:tp.fns[fi].locals.len {
             add_iface_drop($&out, tp.fns[fi].locals[li])
         }
-        if fi < tp.inst_type.len {
-            for ni in 0:tp.inst_type[fi].len {
-                add_iface_drop($&out, tp.inst_type[fi][ni])
-            }
+    }
+    for ii in 0:tp.inst_type.len {
+        for ni in 0:tp.inst_type[ii].len {
+            add_iface_drop($&out, tp.inst_type[ii][ni])
         }
     }
     $i := 0

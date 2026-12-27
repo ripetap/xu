@@ -1,5 +1,6 @@
 @xu/lower
 
+core #runtime/core
 #xu/mir
 #xu/ast
 #xu/types
@@ -9,36 +10,9 @@
 // - Comptime field reflection ops (-195 field_get, -196 field_get_mut, -197 field_set)
 
 struct MatResult {
-    prog         ast.Program
-    body         int
-    old_base_len int
-}
-
-fn clone_program_for_unroll(p &ast.Program) ast.Program {
-    $mp := ast.new_program()
-    for i in 0:p.nodes.len {
-        mp.nodes.push(p.nodes[i])
-    }
-    for i in 0:p.file_node_start.len {
-        mp.file_node_start.push(p.file_node_start[i])
-    }
-    for i in 0:p.file_node_fid.len {
-        mp.file_node_fid.push(p.file_node_fid[i])
-    }
-    for i in 0:p.file_names.len {
-        mp.file_names.push(p.file_names[i] + "")
-    }
-    for i in 0:p.ffi_nodes.len {
-        mp.ffi_nodes.push(p.ffi_nodes[i])
-    }
-    mp.ffi_index_len = p.ffi_index_len
-    for i in 0:p.ffi_slots.len {
-        mp.ffi_slots.push(p.ffi_slots[i])
-    }
-    for i in 0:p.ffi_next.len {
-        mp.ffi_next.push(p.ffi_next[i])
-    }
-    << mp
+    body          int
+    old_nodes_len int
+    old_base_len  int
 }
 
 fn mat_find_unroll(tp &types.TypedProgram, fi int, parent_snap int, for_node int, iter_idx int) int {
@@ -78,14 +52,22 @@ fn mat_pad_tp_base(tp $&types.TypedProgram, need int) {
 }
 
 fn restore_tp_base(tp $&types.TypedProgram, old_len int) {
-    if tp.base_type.len > old_len { tp.base_type = tp.base_type[0:old_len] }
-    if tp.base_local.len > old_len { tp.base_local = tp.base_local[0:old_len] }
-    if tp.base_call.len > old_len { tp.base_call = tp.base_call[0:old_len] }
-    if tp.base_str.len > old_len { tp.base_str = tp.base_str[0:old_len] }
-    if tp.base_const.len > old_len { tp.base_const = tp.base_const[0:old_len] }
-    if tp.base_clone.len > old_len { tp.base_clone = tp.base_clone[0:old_len] }
-    if tp.base_shared.len > old_len { tp.base_shared = tp.base_shared[0:old_len] }
-    if tp.base_box.len > old_len { tp.base_box = tp.base_box[0:old_len] }
+    core.slice_truncate($&tp.base_type, old_len)
+    core.slice_truncate($&tp.base_local, old_len)
+    core.slice_truncate($&tp.base_call, old_len)
+    core.slice_truncate($&tp.base_str, old_len)
+    core.slice_truncate($&tp.base_const, old_len)
+    core.slice_truncate($&tp.base_clone, old_len)
+    core.slice_truncate($&tp.base_shared, old_len)
+    core.slice_truncate($&tp.base_box, old_len)
+}
+
+fn restore_comptime_fn(p $&ast.Program, tp $&types.TypedProgram, old_nodes_len int, old_base_len int) {
+    for i in old_nodes_len:p.nodes.len {
+        p.nodes[i] = ast.mknode(0, 0, 0)
+    }
+    core.slice_truncate($&p.nodes, old_nodes_len)
+    restore_tp_base(tp, old_base_len)
 }
 
 fn mat_copy_row_from_snap(tp $&types.TypedProgram, new_id int, orig int, snap_id int) {
@@ -128,28 +110,28 @@ fn mat_copy_row_from_snap(tp $&types.TypedProgram, new_id int, orig int, snap_id
     tp.base_box[new_id] = tp.box_of(orig)
 }
 
-fn mat_alloc_clone(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, orig int, snap_id int) int {
-    id := mp.nodes.len
-    $nd := orig_p.nodes[orig]
+fn mat_alloc_clone(p $&ast.Program, tp $&types.TypedProgram, orig int, snap_id int) int {
+    id := p.nodes.len
+    $nd := p.get_node(orig)
     nd.next = -1
-    mp.nodes.push(nd)
+    p.nodes.push(nd)
     mat_copy_row_from_snap(tp, id, orig, snap_id)
     << id
 }
 
-fn mat_alloc_synth_if_const(mp $&ast.Program, tp $&types.TypedProgram, line int, col int, body int) int {
+fn mat_alloc_synth_if_const(p $&ast.Program, tp $&types.TypedProgram, line int, col int, body int) int {
     if body < 0 { << -1 }
-    br_id := mp.nodes.len
+    br_id := p.nodes.len
     $br := ast.mknode(ast.NK_BRANCH, line, col)
     br.b = body
-    mp.nodes.push(br)
+    p.nodes.push(br)
     mat_pad_tp_base(tp, br_id + 1)
 
-    if_id := mp.nodes.len
+    if_id := p.nodes.len
     $iff := ast.mknode(ast.NK_IF, line, col)
     iff.sval = "if_const"
     iff.a = br_id
-    mp.nodes.push(iff)
+    p.nodes.push(iff)
     mat_pad_tp_base(tp, if_id + 1)
     tp.base_const[if_id] = 0
     << if_id
@@ -162,105 +144,105 @@ fn mat_is_comptime_for(p &ast.Program, s int) bool {
     << false
 }
 
-fn mat_subnode(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, fi int, n int, snap_id int) int {
+fn mat_subnode(p $&ast.Program, tp $&types.TypedProgram, fi int, n int, snap_id int) int {
     if n < 0 { << -1 }
-    k := orig_p.nodes[n].kind
+    k := p.nodes[n].kind
     if k == ast.NT_FN_LIT {
-        << mat_alloc_clone(orig_p, mp, tp, n, snap_id)
+        << mat_alloc_clone(p, tp, n, snap_id)
     }
     if k == ast.NK_OR_CATCH {
-        id := mat_alloc_clone(orig_p, mp, tp, n, snap_id)
-        a := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].a, snap_id)
-        b := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].b, snap_id)
-        c := mat_block(orig_p, mp, tp, fi, orig_p.nodes[n].c, snap_id)
-        d := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].d, snap_id)
-        e := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].e, snap_id)
-        mp.nodes[id].a = a
-        mp.nodes[id].b = b
-        mp.nodes[id].c = c
-        mp.nodes[id].d = d
-        mp.nodes[id].e = e
+        id := mat_alloc_clone(p, tp, n, snap_id)
+        a := mat_subnode_list(p, tp, fi, p.nodes[n].a, snap_id)
+        b := mat_subnode_list(p, tp, fi, p.nodes[n].b, snap_id)
+        c := mat_block(p, tp, fi, p.nodes[n].c, snap_id)
+        d := mat_subnode_list(p, tp, fi, p.nodes[n].d, snap_id)
+        e := mat_subnode_list(p, tp, fi, p.nodes[n].e, snap_id)
+        p.nodes[id].a = a
+        p.nodes[id].b = b
+        p.nodes[id].c = c
+        p.nodes[id].d = d
+        p.nodes[id].e = e
         << id
     }
     if k == ast.NK_MATCH {
-        id := mat_alloc_clone(orig_p, mp, tp, n, snap_id)
-        scr := mat_subnode(orig_p, mp, tp, fi, orig_p.nodes[n].a, snap_id)
+        id := mat_alloc_clone(p, tp, n, snap_id)
+        scr := mat_subnode(p, tp, fi, p.nodes[n].a, snap_id)
         $ar_first := -1
         $ar_prev := -1
-        $ar := orig_p.nodes[n].b
+        $ar := p.nodes[n].b
         while ar >= 0 {
-            car := mat_alloc_clone(orig_p, mp, tp, ar, snap_id)
-            aa := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].a, snap_id)
-            ab := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].b, snap_id)
-            ac := mat_block(orig_p, mp, tp, fi, orig_p.nodes[ar].c, snap_id)
-            mp.nodes[car].a = aa
-            mp.nodes[car].b = ab
-            mp.nodes[car].c = ac
-            if orig_p.nodes[ar].kind != ast.NK_ARM_RANGE {
-                ad := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].d, snap_id)
-                mp.nodes[car].d = ad
+            car := mat_alloc_clone(p, tp, ar, snap_id)
+            aa := mat_subnode_list(p, tp, fi, p.nodes[ar].a, snap_id)
+            ab := mat_subnode_list(p, tp, fi, p.nodes[ar].b, snap_id)
+            ac := mat_block(p, tp, fi, p.nodes[ar].c, snap_id)
+            p.nodes[car].a = aa
+            p.nodes[car].b = ab
+            p.nodes[car].c = ac
+            if p.nodes[ar].kind != ast.NK_ARM_RANGE {
+                ad := mat_subnode_list(p, tp, fi, p.nodes[ar].d, snap_id)
+                p.nodes[car].d = ad
             }
             if ar_first < 0 { ar_first = car }
-            if ar_prev >= 0 { mp.nodes[ar_prev].next = car }
+            if ar_prev >= 0 { p.nodes[ar_prev].next = car }
             ar_prev = car
-            ar = orig_p.nodes[ar].next
+            ar = p.nodes[ar].next
         }
-        mp.nodes[id].a = scr
-        mp.nodes[id].b = ar_first
+        p.nodes[id].a = scr
+        p.nodes[id].b = ar_first
         << id
     }
-    id := mat_alloc_clone(orig_p, mp, tp, n, snap_id)
-    a := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].a, snap_id)
-    b := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].b, snap_id)
-    c := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].c, snap_id)
-    $d := orig_p.nodes[n].d
+    id := mat_alloc_clone(p, tp, n, snap_id)
+    a := mat_subnode_list(p, tp, fi, p.nodes[n].a, snap_id)
+    b := mat_subnode_list(p, tp, fi, p.nodes[n].b, snap_id)
+    c := mat_subnode_list(p, tp, fi, p.nodes[n].c, snap_id)
+    $d := p.nodes[n].d
     if k != ast.NK_ARM_RANGE {
-        d = mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].d, snap_id)
+        d = mat_subnode_list(p, tp, fi, p.nodes[n].d, snap_id)
     }
-    e := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[n].e, snap_id)
-    mp.nodes[id].a = a
-    mp.nodes[id].b = b
-    mp.nodes[id].c = c
-    mp.nodes[id].d = d
-    mp.nodes[id].e = e
+    e := mat_subnode_list(p, tp, fi, p.nodes[n].e, snap_id)
+    p.nodes[id].a = a
+    p.nodes[id].b = b
+    p.nodes[id].c = c
+    p.nodes[id].d = d
+    p.nodes[id].e = e
     << id
 }
 
-fn mat_subnode_list(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, fi int, head int, snap_id int) int {
+fn mat_subnode_list(p $&ast.Program, tp $&types.TypedProgram, fi int, head int, snap_id int) int {
     if head < 0 { << -1 }
     $first := -1
     $prev := -1
     $cur := head
     while cur >= 0 {
-        cloned := mat_subnode(orig_p, mp, tp, fi, cur, snap_id)
+        cloned := mat_subnode(p, tp, fi, cur, snap_id)
         if first < 0 { first = cloned }
-        if prev >= 0 { mp.nodes[prev].next = cloned }
+        if prev >= 0 { p.nodes[prev].next = cloned }
         prev = cloned
-        cur = orig_p.nodes[cur].next
+        cur = p.nodes[cur].next
     }
     << first
 }
 
 // Materializes statement `s`, returning a [head, tail] pair (or [-1, -1] if elided).
-fn mat_stmt(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, fi int, s int, snap_id int) []int {
-    k := orig_p.nodes[s].kind
-    if k == ast.NK_IF && orig_p.nodes[s].sval == "if_const" {
+fn mat_stmt(p $&ast.Program, tp $&types.TypedProgram, fi int, s int, snap_id int) []int {
+    k := p.nodes[s].kind
+    if k == ast.NK_IF && p.nodes[s].sval == "if_const" {
         taken := mat_snap_const(&*tp, s, snap_id)
         if taken < 0 { << [-1, -1] }
-        $br := orig_p.nodes[s].a
+        $br := p.nodes[s].a
         $bi := 0
         while br >= 0 {
             if bi == taken {
-                body := mat_block(orig_p, mp, tp, fi, orig_p.nodes[br].b, snap_id)
-                node := mat_alloc_synth_if_const(mp, tp, orig_p.nodes[s].line, orig_p.nodes[s].col, body)
+                body := mat_block(p, tp, fi, p.nodes[br].b, snap_id)
+                node := mat_alloc_synth_if_const(p, tp, p.nodes[s].line, p.nodes[s].col, body)
                 << [node, node]
             }
-            br = orig_p.nodes[br].next
+            br = p.nodes[br].next
             bi += 1
         }
         << [-1, -1]
     }
-    if mat_is_comptime_for(orig_p, s) {
+    if mat_is_comptime_for(&*p, s) {
         count := mat_snap_const(&*tp, s, snap_id)
         if count <= 0 { << [-1, -1] }
         $first := -1
@@ -268,139 +250,139 @@ fn mat_stmt(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, fi i
         for iter_idx in 0:count {
             uid := mat_find_unroll(&*tp, fi, snap_id, s, iter_idx)
             if uid < 0 { -> }
-            body := mat_block(orig_p, mp, tp, fi, orig_p.nodes[s].c, uid)
-            node := mat_alloc_synth_if_const(mp, tp, orig_p.nodes[s].line, orig_p.nodes[s].col, body)
+            body := mat_block(p, tp, fi, p.nodes[s].c, uid)
+            node := mat_alloc_synth_if_const(p, tp, p.nodes[s].line, p.nodes[s].col, body)
             if node >= 0 {
                 if first < 0 { first = node }
-                if prev >= 0 { mp.nodes[prev].next = node }
+                if prev >= 0 { p.nodes[prev].next = node }
                 prev = node
             }
         }
         << [first, prev]
     }
     if k == ast.NK_IF {
-        id := mat_alloc_clone(orig_p, mp, tp, s, snap_id)
+        id := mat_alloc_clone(p, tp, s, snap_id)
         $br_first := -1
         $br_prev := -1
-        $br := orig_p.nodes[s].a
+        $br := p.nodes[s].a
         while br >= 0 {
-            cbr := mat_alloc_clone(orig_p, mp, tp, br, snap_id)
-            cond := mat_subnode(orig_p, mp, tp, fi, orig_p.nodes[br].a, snap_id)
-            body := mat_block(orig_p, mp, tp, fi, orig_p.nodes[br].b, snap_id)
-            mp.nodes[cbr].a = cond
-            mp.nodes[cbr].b = body
+            cbr := mat_alloc_clone(p, tp, br, snap_id)
+            cond := mat_subnode(p, tp, fi, p.nodes[br].a, snap_id)
+            body := mat_block(p, tp, fi, p.nodes[br].b, snap_id)
+            p.nodes[cbr].a = cond
+            p.nodes[cbr].b = body
             if br_first < 0 { br_first = cbr }
-            if br_prev >= 0 { mp.nodes[br_prev].next = cbr }
+            if br_prev >= 0 { p.nodes[br_prev].next = cbr }
             br_prev = cbr
-            br = orig_p.nodes[br].next
+            br = p.nodes[br].next
         }
-        mp.nodes[id].a = br_first
+        p.nodes[id].a = br_first
         << [id, id]
     }
     if k == ast.NK_FOR || k == ast.NK_FOR_EACH || k == ast.NK_WHILE {
-        id := mat_alloc_clone(orig_p, mp, tp, s, snap_id)
-        a := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].a, snap_id)
-        b := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].b, snap_id)
-        c := mat_block(orig_p, mp, tp, fi, orig_p.nodes[s].c, snap_id)
-        d := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].d, snap_id)
-        e := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].e, snap_id)
-        mp.nodes[id].a = a
-        mp.nodes[id].b = b
-        mp.nodes[id].c = c
-        mp.nodes[id].d = d
-        mp.nodes[id].e = e
+        id := mat_alloc_clone(p, tp, s, snap_id)
+        a := mat_subnode_list(p, tp, fi, p.nodes[s].a, snap_id)
+        b := mat_subnode_list(p, tp, fi, p.nodes[s].b, snap_id)
+        c := mat_block(p, tp, fi, p.nodes[s].c, snap_id)
+        d := mat_subnode_list(p, tp, fi, p.nodes[s].d, snap_id)
+        e := mat_subnode_list(p, tp, fi, p.nodes[s].e, snap_id)
+        p.nodes[id].a = a
+        p.nodes[id].b = b
+        p.nodes[id].c = c
+        p.nodes[id].d = d
+        p.nodes[id].e = e
         << [id, id]
     }
     if k == ast.NK_MATCH {
-        id := mat_alloc_clone(orig_p, mp, tp, s, snap_id)
-        scr := mat_subnode(orig_p, mp, tp, fi, orig_p.nodes[s].a, snap_id)
+        id := mat_alloc_clone(p, tp, s, snap_id)
+        scr := mat_subnode(p, tp, fi, p.nodes[s].a, snap_id)
         $ar_first := -1
         $ar_prev := -1
-        $ar := orig_p.nodes[s].b
+        $ar := p.nodes[s].b
         while ar >= 0 {
-            car := mat_alloc_clone(orig_p, mp, tp, ar, snap_id)
-            aa := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].a, snap_id)
-            ab := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].b, snap_id)
-            ac := mat_block(orig_p, mp, tp, fi, orig_p.nodes[ar].c, snap_id)
-            mp.nodes[car].a = aa
-            mp.nodes[car].b = ab
-            mp.nodes[car].c = ac
-            if orig_p.nodes[ar].kind != ast.NK_ARM_RANGE {
-                ad := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].d, snap_id)
-                mp.nodes[car].d = ad
+            car := mat_alloc_clone(p, tp, ar, snap_id)
+            aa := mat_subnode_list(p, tp, fi, p.nodes[ar].a, snap_id)
+            ab := mat_subnode_list(p, tp, fi, p.nodes[ar].b, snap_id)
+            ac := mat_block(p, tp, fi, p.nodes[ar].c, snap_id)
+            p.nodes[car].a = aa
+            p.nodes[car].b = ab
+            p.nodes[car].c = ac
+            if p.nodes[ar].kind != ast.NK_ARM_RANGE {
+                ad := mat_subnode_list(p, tp, fi, p.nodes[ar].d, snap_id)
+                p.nodes[car].d = ad
             }
             if ar_first < 0 { ar_first = car }
-            if ar_prev >= 0 { mp.nodes[ar_prev].next = car }
+            if ar_prev >= 0 { p.nodes[ar_prev].next = car }
             ar_prev = car
-            ar = orig_p.nodes[ar].next
+            ar = p.nodes[ar].next
         }
-        mp.nodes[id].a = scr
-        mp.nodes[id].b = ar_first
+        p.nodes[id].a = scr
+        p.nodes[id].b = ar_first
         << [id, id]
     }
     if k == ast.NK_SELECT {
-        id := mat_alloc_clone(orig_p, mp, tp, s, snap_id)
+        id := mat_alloc_clone(p, tp, s, snap_id)
         $ar_first := -1
         $ar_prev := -1
-        $ar := orig_p.nodes[s].a
+        $ar := p.nodes[s].a
         while ar >= 0 {
-            car := mat_alloc_clone(orig_p, mp, tp, ar, snap_id)
-            aa := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].a, snap_id)
-            ab := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[ar].b, snap_id)
-            ac := mat_block(orig_p, mp, tp, fi, orig_p.nodes[ar].c, snap_id)
-            mp.nodes[car].a = aa
-            mp.nodes[car].b = ab
-            mp.nodes[car].c = ac
+            car := mat_alloc_clone(p, tp, ar, snap_id)
+            aa := mat_subnode_list(p, tp, fi, p.nodes[ar].a, snap_id)
+            ab := mat_subnode_list(p, tp, fi, p.nodes[ar].b, snap_id)
+            ac := mat_block(p, tp, fi, p.nodes[ar].c, snap_id)
+            p.nodes[car].a = aa
+            p.nodes[car].b = ab
+            p.nodes[car].c = ac
             if ar_first < 0 { ar_first = car }
-            if ar_prev >= 0 { mp.nodes[ar_prev].next = car }
+            if ar_prev >= 0 { p.nodes[ar_prev].next = car }
             ar_prev = car
-            ar = orig_p.nodes[ar].next
+            ar = p.nodes[ar].next
         }
-        def_body := mat_block(orig_p, mp, tp, fi, orig_p.nodes[s].c, snap_id)
-        mp.nodes[id].a = ar_first
-        mp.nodes[id].c = def_body
+        def_body := mat_block(p, tp, fi, p.nodes[s].c, snap_id)
+        p.nodes[id].a = ar_first
+        p.nodes[id].c = def_body
         << [id, id]
     }
-    id := mat_alloc_clone(orig_p, mp, tp, s, snap_id)
-    a := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].a, snap_id)
-    b := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].b, snap_id)
-    c := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].c, snap_id)
-    d := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].d, snap_id)
-    e := mat_subnode_list(orig_p, mp, tp, fi, orig_p.nodes[s].e, snap_id)
-    mp.nodes[id].a = a
-    mp.nodes[id].b = b
-    mp.nodes[id].c = c
-    mp.nodes[id].d = d
-    mp.nodes[id].e = e
+    id := mat_alloc_clone(p, tp, s, snap_id)
+    a := mat_subnode_list(p, tp, fi, p.nodes[s].a, snap_id)
+    b := mat_subnode_list(p, tp, fi, p.nodes[s].b, snap_id)
+    c := mat_subnode_list(p, tp, fi, p.nodes[s].c, snap_id)
+    d := mat_subnode_list(p, tp, fi, p.nodes[s].d, snap_id)
+    e := mat_subnode_list(p, tp, fi, p.nodes[s].e, snap_id)
+    p.nodes[id].a = a
+    p.nodes[id].b = b
+    p.nodes[id].c = c
+    p.nodes[id].d = d
+    p.nodes[id].e = e
     << [id, id]
 }
 
-fn mat_block(orig_p &ast.Program, mp $&ast.Program, tp $&types.TypedProgram, fi int, head int, snap_id int) int {
+fn mat_block(p $&ast.Program, tp $&types.TypedProgram, fi int, head int, snap_id int) int {
     $first := -1
     $prev_tail := -1
     $s := head
     while s >= 0 {
-        pair := mat_stmt(orig_p, mp, tp, fi, s, snap_id)
+        pair := mat_stmt(p, tp, fi, s, snap_id)
         h := pair[0]
         t := pair[1]
         if h >= 0 {
             if first < 0 { first = h }
-            if prev_tail >= 0 { mp.nodes[prev_tail].next = h }
+            if prev_tail >= 0 { p.nodes[prev_tail].next = h }
             prev_tail = t
         }
-        s = orig_p.nodes[s].next
+        s = p.nodes[s].next
     }
     << first
 }
 
-fn materialize_comptime_fn(p &ast.Program, tp $&types.TypedProgram, fi int, body_head int) MatResult {
+fn materialize_comptime_fn(p $&ast.Program, tp $&types.TypedProgram, fi int, body_head int) MatResult {
+    old_nodes_len := p.nodes.len
     old_base_len := tp.base_type.len
-    mat_pad_tp_base(tp, p.nodes.len)
-    $mp := clone_program_for_unroll(p)
-    body := mat_block(p, $&mp, tp, fi, body_head, -1)
+    mat_pad_tp_base(tp, old_nodes_len)
+    body := mat_block(p, tp, fi, body_head, -1)
     << MatResult{
-        prog: mp,
         body: body,
+        old_nodes_len: old_nodes_len,
         old_base_len: old_base_len
     }
 }

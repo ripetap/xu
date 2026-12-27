@@ -3,9 +3,9 @@
 #xu/obj
 #xu/target
 
-fn native_debug_number(bytes &[]int, offset int, size int) int {
+fn native_debug_number(bytes &[]u8, offset int, size int) int {
     $value := 0
-    for i in 0:size { value = value | ((bytes[offset + i] & 255) << (i * 8)) }
+    for i in 0:size { value = value | ((int(bytes[offset + i]) & 255) << (i * 8)) }
     << value
 }
 
@@ -52,7 +52,7 @@ fn native_debug_asm(debug &obj.DebugSections, entry_offset int, os int) string {
                 out.push_str(".long Lxu_debug_" + target_section + " + " + str(value) + "\n")
                 pos += 4
             } else {
-                out.push_str(".byte " + str(bytes[pos]) + "\n")
+                out.push_str(".byte " + str(int(bytes[pos]) & 255) + "\n")
                 pos += 1
             }
         }

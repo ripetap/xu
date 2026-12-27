@@ -113,6 +113,7 @@ pub:
     is_extern   bool
     is_template bool
     is_inst     bool
+    inst_idx    int
     // The last param is `name <-> T`: trailing call arguments pack into []T.
     variadic    bool
     may_throw    bool
@@ -296,8 +297,30 @@ pub fn (tp $&TypedProgram) reset() {
 pub fn (tp $&TypedProgram) use_fn(fi int) {
     tp.cur_fn = fi
     tp.cur_inst = -1
-    if fi >= 0 && fi < tp.fns.len && tp.fns[fi].is_inst && fi < tp.inst_lo.len {
-        tp.cur_inst = fi
+    if fi >= 0 && fi < tp.fns.len && tp.fns[fi].is_inst {
+        ii := tp.fns[fi].inst_idx
+        if ii >= 0 && ii < tp.inst_lo.len {
+            tp.cur_inst = ii
+        }
+    }
+}
+
+// Release per-function lowering tables immediately after lowering fi.
+// Keeps params/locals intact because stack-bound analysis reads them across callees.
+pub fn (tp $&TypedProgram) release_fn_after_lower(fi int) {
+    if fi < 0 || fi >= tp.fns.len { << }
+    tp.fns[fi].local_names = []string{}
+    ii := tp.fns[fi].inst_idx
+    if ii >= 0 && ii < tp.inst_type.len {
+        tp.inst_type[ii] = []int{}
+        tp.inst_local[ii] = []int{}
+        tp.inst_call[ii] = []int{}
+        tp.inst_str[ii] = []int{}
+        tp.inst_const[ii] = []int{}
+        tp.inst_clone[ii] = []int{}
+        tp.inst_shared[ii] = []int{}
+        tp.inst_box[ii] = []int{}
+        tp.inst_nodes[ii] = []int{}
     }
 }
 

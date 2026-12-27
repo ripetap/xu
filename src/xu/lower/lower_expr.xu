@@ -926,7 +926,7 @@ fn (w $&Lw) lower_for_each(p &ast.Program, tp &types.TypedProgram, s int) {
 
 // Lower function fi in a single pass; drop_elab.xu computes exact initialization
 // states, on-demand drop flags, and shared cascading cleanup ladders.
-fn lower_fn(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
+fn lower_fn(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
     $perrs := []int{}
     f := lower_fn_pass(p, tp, fi, tgt_os, tgt_arch, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, no_slice_reuse, no_sink_reuse, no_tiny_stack, no_tap, core_lut, $&perrs)
     $nerr := 0
@@ -1117,9 +1117,9 @@ fn lower_finish_bare_tasks(out $&mir.Mir, by_label &mir.LabelIndex, queued $&[]b
     << 0
 }
 
-pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, defer_rt_hooks bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, out $&mir.Mir) int {
+pub fn lower_typed_ex(p $&ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, defer_rt_hooks bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, out $&mir.Mir) int {
     $core_lut := core_lut_new(tp)
-    err_collect_boxes(p, tp)
+    err_collect_boxes(&*p, tp)
     // Lower on demand from main: a function is lowered once some lowered
     // body calls its label, so unused library code is never required to
     // be lowerable.
@@ -1176,7 +1176,7 @@ pub fn lower_typed_ex(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_a
             }
         }
     }
-    lower_seed_ami_roots(p, tp, $&queue, $&queued)
+    lower_seed_ami_roots(&*p, tp, $&queue, $&queued)
     // On WASI the backend's system call stub hands Linux system calls to
     // the runtime's emulation, which no Xu code calls by name.
     if tgt_os == 4 {

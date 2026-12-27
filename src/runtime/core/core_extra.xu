@@ -454,6 +454,16 @@ pub fn slice_take#T(s $&[]T) []T {
     << out
 }
 
+// Shrink slice `s` length in place to `new_len` without copying or reallocating.
+// Caller must ensure any truncated elements with owned resources are cleared first.
+pub fn slice_truncate#T(s $&[]T, new_len int) {
+    d := rt_addr(s)
+    cur_len := desc_len(d)
+    if new_len >= 0 && new_len < cur_len {
+        rt_store(d + 8, 8, new_len)
+    }
+}
+
 // Truncate an owned string buffer in place to `new_len` bytes without reallocating.
 pub fn string_truncate(s $&string, new_len int) {
     if new_len <= 0 {

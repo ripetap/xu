@@ -99,70 +99,74 @@ pub:
 
 pub struct DebugSections {
 pub:
-    line []int
-    info []int
-    abbrev []int
-    str []int
+    line []u8
+    info []u8
+    abbrev []u8
+    str []u8
     line_addresses []int
     info_addresses []int
     info_strings []int
 }
 
 pub fn debug_sections_empty() DebugSections {
-    << DebugSections{line: []int{}, info: []int{}, abbrev: []int{}, str: []int{}, line_addresses: []int{}, info_addresses: []int{}, info_strings: []int{}}
+    << DebugSections{line: []u8{}, info: []u8{}, abbrev: []u8{}, str: []u8{}, line_addresses: []int{}, info_addresses: []int{}, info_strings: []int{}}
 }
 
 pub fn (d &DebugSections) present() bool {
     << d.line.len > 0
 }
 
-fn d_w16(buf $&[]int, v int) {
-    buf.push(v & 255)
-    buf.push((v >> 8) & 255)
+fn d_w8(buf $&[]u8, v int) {
+    buf.push(u8(v & 255))
 }
 
-fn d_w32(buf $&[]int, v int) {
-    buf.push(v & 255)
-    buf.push((v >> 8) & 255)
-    buf.push((v >> 16) & 255)
-    buf.push((v >> 24) & 255)
+fn d_w16(buf $&[]u8, v int) {
+    d_w8(buf, v)
+    d_w8(buf, v >> 8)
 }
 
-fn d_w64(buf $&[]int, v int) {
-    buf.push(v & 255)
-    buf.push((v >> 8) & 255)
-    buf.push((v >> 16) & 255)
-    buf.push((v >> 24) & 255)
-    buf.push((v >> 32) & 255)
-    buf.push((v >> 40) & 255)
-    buf.push((v >> 48) & 255)
-    buf.push((v >> 56) & 255)
+fn d_w32(buf $&[]u8, v int) {
+    d_w8(buf, v)
+    d_w8(buf, v >> 8)
+    d_w8(buf, v >> 16)
+    d_w8(buf, v >> 24)
 }
 
-fn d_uleb(buf $&[]int, value int) {
+fn d_w64(buf $&[]u8, v int) {
+    d_w8(buf, v)
+    d_w8(buf, v >> 8)
+    d_w8(buf, v >> 16)
+    d_w8(buf, v >> 24)
+    d_w8(buf, v >> 32)
+    d_w8(buf, v >> 40)
+    d_w8(buf, v >> 48)
+    d_w8(buf, v >> 56)
+}
+
+fn d_uleb(buf $&[]u8, value int) {
     $v := value
     for _ in 0:10 {
         b := v & 127
         v = v >> 7
         if v == 0 {
-            buf.push(b)
+            d_w8(buf, b)
             <<
         }
-        buf.push(b | 128)
+        d_w8(buf, b | 128)
     }
 }
 
-fn d_sleb(buf $&[]int, value int) {
+fn d_sleb(buf $&[]u8, value int) {
     $v := value
     for _ in 0:10 {
         b := v & 127
         v = v >> 7
         sign_set := (b & 64) != 0
         if (v == 0 && !sign_set) || (v == -1 && sign_set) {
-            buf.push(b)
+            d_w8(buf, b)
             <<
         }
-        buf.push(b | 128)
+        d_w8(buf, b | 128)
     }
 }
 
@@ -179,102 +183,98 @@ fn d_sleb_len(value int) int {
     << 10
 }
 
-fn d_cstr_ref(buf $&[]int, s &string) {
+fn d_cstr_ref(buf $&[]u8, s &string) {
     for i in 0:s.len {
-        buf.push(core.str_byte_fast(s, i))
+        d_w8(buf, core.str_byte_fast(s, i))
     }
-    buf.push(0)
+    d_w8(buf, 0)
 }
 
-fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, addresses $&[]int) []int {
-    $header := []int{}
+fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, addresses $&[]int) []u8 {
+    $header := []u8{}
     header.reserve(24 + files.len * 32)
-    header.push(1)
-    header.push(1)
-    header.push(1)
-    header.push(251)
-    header.push(14)
-    header.push(13)
+    d_w8($&header, 1)
+    d_w8($&header, 1)
+    d_w8($&header, 1)
+    d_w8($&header, 251)
+    d_w8($&header, 14)
+    d_w8($&header, 13)
     for i in 0:12 {
-        header.push(DWARF_LINE_OPCODE_LENS[i])
+        d_w8($&header, DWARF_LINE_OPCODE_LENS[i])
     }
-    header.push(0)
+    d_w8($&header, 0)
     for f in 0:files.len {
         d_cstr_ref($&header, &files[f])
-        header.push(0)
-        header.push(0)
-        header.push(0)
+        d_w8($&header, 0)
+        d_w8($&header, 0)
+        d_w8($&header, 0)
     }
-    header.push(0)
+    d_w8($&header, 0)
 
     addresses.reserve(di.rows.len + 1)
-    $prog := []int{}
+    $prog := []u8{}
     prog.reserve(di.rows.len * 16 + 16)
     $cur_line := 1
     $cur_file := 1
     for r in 0:di.rows.len {
         row := &di.rows[r]
-        prog.push(0)
-        prog.push(9)
-        prog.push(2)
+        d_w8($&prog, 0)
+        d_w8($&prog, 9)
+        d_w8($&prog, 2)
         addresses.push(10 + header.len + prog.len)
         d_w64($&prog, code_vaddr + row.offset)
         file := row.file + 1
         if file != cur_file {
-            prog.push(4)
+            d_w8($&prog, 4)
             d_uleb($&prog, file)
             cur_file = file
         }
         delta := row.line - cur_line
         if delta != 0 {
-            prog.push(3)
+            d_w8($&prog, 3)
             d_sleb($&prog, delta)
             cur_line = row.line
         }
-        prog.push(1)
+        d_w8($&prog, 1)
     }
-    prog.push(0)
-    prog.push(9)
-    prog.push(2)
+    d_w8($&prog, 0)
+    d_w8($&prog, 9)
+    d_w8($&prog, 2)
     addresses.push(10 + header.len + prog.len)
     d_w64($&prog, code_vaddr + code_len)
-    prog.push(0)
-    prog.push(1)
-    prog.push(1)
+    d_w8($&prog, 0)
+    d_w8($&prog, 1)
+    d_w8($&prog, 1)
 
-    $out := []int{}
+    $out := []u8{}
     out.reserve(10 + header.len + prog.len)
     d_w32($&out, 2 + 4 + header.len + prog.len)
     d_w16($&out, 4)
     d_w32($&out, header.len)
-    for i in 0:header.len {
-        out.push(header[i])
-    }
-    for i in 0:prog.len {
-        out.push(prog[i])
-    }
+    core.p28_cb_append_u8_raw($&out, &header)
+    core.p28_cb_append_u8_raw($&out, &prog)
     << out
 }
 
-fn d_patch_u32(buf $&[]int, pos int, v int) {
-    buf[pos] = v & 255
-    buf[pos + 1] = (v >> 8) & 255
-    buf[pos + 2] = (v >> 16) & 255
-    buf[pos + 3] = (v >> 24) & 255
+fn d_patch_u32(buf $&[]u8, pos int, v int) {
+    buf[pos] = u8(v & 255)
+    buf[pos + 1] = u8((v >> 8) & 255)
+    buf[pos + 2] = u8((v >> 16) & 255)
+    buf[pos + 3] = u8((v >> 24) & 255)
 }
 
-fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, ty_str int, custom_str int, total_locals int, total_fields int, addresses $&[]int, strings $&[]int) []int {
+fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, ty_str int, custom_str int, total_locals int, total_fields int, addresses $&[]int, strings $&[]int) []u8 {
     total_tys := DWARF_TY_CUSTOM_BASE + di.structs.len + di.slices.len + di.arrays.len + di.ptrs.len
-    $body := []int{}
+    $body := []u8{}
     body.reserve(256 + total_tys * 24 + total_fields * 16 + di.funcs.len * 32 + total_locals * 18)
     addresses.reserve(2 + di.funcs.len * 2)
     strings.reserve(16 + di.structs.len + total_fields + di.slices.len * 4 + di.funcs.len + total_locals)
 
     d_w16($&body, 4)
     d_w32($&body, 0)
-    body.push(8)
+    d_w8($&body, 8)
 
-    body.push(1)
+    d_w8($&body, 1)
     strings.push(4 + body.len)
     d_w32($&body, str_offs[0])
     addresses.push(4 + body.len)
@@ -294,43 +294,43 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
 
     for t in 0:6 {
         ty_off[t] = 4 + body.len
-        body.push(4)
+        d_w8($&body, 4)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + t])
-        body.push(DWARF_BASE_SIZES[t])
-        body.push(DWARF_BASE_ENCS[t])
+        d_w8($&body, DWARF_BASE_SIZES[t])
+        d_w8($&body, DWARF_BASE_ENCS[t])
     }
     ty_off[DWARF_TY_PTR] = 4 + body.len
-    body.push(5)
+    d_w8($&body, 5)
     d_w32($&body, ty_off[DWARF_TY_INT])
-    body.push(8)
+    d_w8($&body, 8)
 
     u8p := 4 + body.len
-    body.push(5)
+    d_w8($&body, 5)
     d_w32($&body, ty_off[DWARF_TY_U8])
-    body.push(8)
+    d_w8($&body, 8)
     ty_off[DWARF_TY_STR] = 4 + body.len
-    body.push(6)
+    d_w8($&body, 6)
     strings.push(4 + body.len)
     d_w32($&body, str_offs[ty_str + 6])
     d_w32($&body, 24)
     mty := [3]int{u8p, ty_off[DWARF_TY_INT], ty_off[DWARF_TY_INT]}
     for mi in 0:3 {
-        body.push(7)
+        d_w8($&body, 7)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + 7 + mi])
         d_w32($&body, mty[mi])
         d_w32($&body, mi * 8)
     }
-    body.push(0)
+    d_w8($&body, 0)
 
     for ei in 0:5 {
         ty_off[8 + ei] = 4 + body.len
-        body.push(4)
+        d_w8($&body, 4)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + 10 + ei])
-        body.push(DWARF_EXTRA_SIZES[ei])
-        body.push(DWARF_EXTRA_ENCS[ei])
+        d_w8($&body, DWARF_EXTRA_SIZES[ei])
+        d_w8($&body, DWARF_EXTRA_ENCS[ei])
     }
 
     $cstr := custom_str
@@ -339,7 +339,7 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         st := &di.structs[si]
         ty_off[next_tid] = 4 + body.len
         next_tid += 1
-        body.push(6)
+        d_w8($&body, 6)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[cstr])
         cstr += 1
@@ -347,7 +347,7 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         if bsz < 0 { bsz = 0 }
         d_w32($&body, bsz)
         for fi in 0:st.fields.len {
-            body.push(7)
+            d_w8($&body, 7)
             strings.push(4 + body.len)
             d_w32($&body, str_offs[cstr])
             cstr += 1
@@ -356,69 +356,69 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
             d_w32($&body, ty_off[DWARF_TY_INT])
             d_w32($&body, st.fields[fi].offset)
         }
-        body.push(0)
+        d_w8($&body, 0)
     }
 
     for si in 0:di.slices.len {
         elem_p := 4 + body.len
-        body.push(5)
+        d_w8($&body, 5)
         ref_patch_pos.push(body.len)
         ref_patch_ty.push(di.slices[si].elem_ty)
         d_w32($&body, ty_off[DWARF_TY_INT])
-        body.push(8)
+        d_w8($&body, 8)
 
         ty_off[next_tid] = 4 + body.len
         next_tid += 1
-        body.push(6)
+        d_w8($&body, 6)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[cstr])
         cstr += 1
         d_w32($&body, 24)
-        body.push(7)
+        d_w8($&body, 7)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + 7])
         d_w32($&body, elem_p)
         d_w32($&body, 0)
-        body.push(7)
+        d_w8($&body, 7)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + 8])
         d_w32($&body, ty_off[DWARF_TY_INT])
         d_w32($&body, 8)
-        body.push(7)
+        d_w8($&body, 7)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[ty_str + 9])
         d_w32($&body, ty_off[DWARF_TY_INT])
         d_w32($&body, 16)
-        body.push(0)
+        d_w8($&body, 0)
     }
 
     for ai in 0:di.arrays.len {
         ty_off[next_tid] = 4 + body.len
         next_tid += 1
-        body.push(9)
+        d_w8($&body, 9)
         ref_patch_pos.push(body.len)
         ref_patch_ty.push(di.arrays[ai].elem_ty)
         d_w32($&body, ty_off[DWARF_TY_INT])
-        body.push(10)
+        d_w8($&body, 10)
         d_w32($&body, ty_off[DWARF_TY_U64])
         d_w32($&body, di.arrays[ai].count)
-        body.push(0)
+        d_w8($&body, 0)
     }
 
     for pi in 0:di.ptrs.len {
         ty_off[next_tid] = 4 + body.len
         next_tid += 1
-        body.push(5)
+        d_w8($&body, 5)
         ref_patch_pos.push(body.len)
         ref_patch_ty.push(di.ptrs[pi].target_ty)
         d_w32($&body, ty_off[DWARF_TY_INT])
-        body.push(8)
+        d_w8($&body, 8)
     }
 
     $local_str := 1 + di.funcs.len
     for i in 0:di.funcs.len {
         fn_row := &di.funcs[i]
-        body.push(2)
+        d_w8($&body, 2)
         strings.push(4 + body.len)
         d_w32($&body, str_offs[1 + i])
         addresses.push(4 + body.len)
@@ -427,16 +427,16 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         d_w64($&body, code_vaddr + fn_row.start + fn_row.size)
         d_uleb($&body, fn_row.file + 1)
         d_w32($&body, fn_row.line)
-        body.push(1)
-        body.push(2)
-        body.push(0x70 + di.fp_reg)
-        body.push(0)
+        d_w8($&body, 1)
+        d_w8($&body, 2)
+        d_w8($&body, 0x70 + di.fp_reg)
+        d_w8($&body, 0)
         for li in 0:fn_row.locals.len {
             loc := &fn_row.locals[li]
             if loc.is_param {
-                body.push(8)
+                d_w8($&body, 8)
             } else {
-                body.push(3)
+                d_w8($&body, 3)
             }
             strings.push(4 + body.len)
             d_w32($&body, str_offs[local_str])
@@ -446,13 +446,13 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
             d_w32($&body, ty_off[DWARF_TY_INT])
             elen := 1 + d_sleb_len(loc.fp_off)
             d_uleb($&body, elen)
-            body.push(0x91)
+            d_w8($&body, 0x91)
             d_sleb($&body, loc.fp_off)
             d_w32($&body, loc.line)
         }
-        body.push(0)
+        d_w8($&body, 0)
     }
-    body.push(0)
+    d_w8($&body, 0)
 
     for rpi in 0:ref_patch_pos.len {
         $tid := ref_patch_ty[rpi]
@@ -462,28 +462,26 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         d_patch_u32($&body, ref_patch_pos[rpi], ty_off[tid])
     }
 
-    $out := []int{}
+    $out := []u8{}
     out.reserve(4 + body.len)
     d_w32($&out, body.len)
-    for i in 0:body.len {
-        out.push(body[i])
-    }
+    core.p28_cb_append_u8_raw($&out, &body)
     << out
 }
 
-fn d_abbrev(out $&[]int, code int, tag int, children bool, attrs &[]int) {
+fn d_abbrev(out $&[]u8, code int, tag int, children bool, attrs &[]int) {
     d_uleb(out, code)
     d_uleb(out, tag)
-    if children { out.push(1) } else { out.push(0) }
+    if children { d_w8(out, 1) } else { d_w8(out, 0) }
     for i in 0:attrs.len {
         d_uleb(out, attrs[i])
     }
-    out.push(0)
-    out.push(0)
+    d_w8(out, 0)
+    d_w8(out, 0)
 }
 
-fn d_encode_abbrev() []int {
-    $out := []int{}
+fn d_encode_abbrev() []u8 {
+    $out := []u8{}
     out.reserve(108)
     a1 := [3, 14, 17, 1, 18, 1, 16, 23, 19, 5]
     d_abbrev($&out, 1, 0x11, true, &a1)
@@ -505,7 +503,7 @@ fn d_encode_abbrev() []int {
     d_abbrev($&out, 9, 0x01, true, &a9)
     a10 := [73, 19, 55, 6]
     d_abbrev($&out, 10, 0x21, false, &a10)
-    out.push(0)
+    d_w8($&out, 0)
     << out
 }
 
@@ -541,7 +539,7 @@ pub fn encode_dwarf(di &DebugInfo, code_vaddr int, code_len int) DebugSections {
         str_bytes += di.slices[si].name.len + 1
     }
 
-    $pool := []int{}
+    $pool := []u8{}
     pool.reserve(str_bytes)
     $offs := []int{}
     offs.reserve(1 + di.funcs.len + total_locals + 15 + di.structs.len + total_fields + di.slices.len)

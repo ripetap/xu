@@ -417,6 +417,37 @@ fn (c &Checker) snapshot_risk_call_decls() []int {
     << out
 }
 
+pub fn (c $&Checker) release_before_export() {
+    e := $&c.env
+    e.ncsite = []int{}
+    e.span_mark = []int{}
+    e.fnlconst = [][]int{}
+    e.fnlconst_ok = [][]int{}
+    e.fnllength = [][]int{}
+    e.fnllength_ok = [][]int{}
+    e.inst_keys = []string{}
+    ds.zero_strmap($&e.global_map)
+    ds.zero_strmap($&e.st_map)
+    ds.zero_strmap($&e.ref_map)
+    c.lmoved = []int{}
+    c.lorigin = []int{}
+    c.llife = []string{}
+    c.lrefok = []int{}
+    c.lconst = []int{}
+    c.lconst_ok = []int{}
+    c.lub = []int{}
+    c.lub_ok = []int{}
+    c.llength = []int{}
+    c.llength_ok = []int{}
+    c.lnz = []int{}
+    c.lnz_ok = []int{}
+    c.sym_pool = sym.interner_new()
+    ds.zero_pairmap($&c.fn_map)
+    ds.zero_pairmap($&c.inst_map)
+    ds.zero_intmap($&c.str_map)
+    ds.zero_intmap($&c.method_map)
+}
+
 pub fn (c $&Checker) release_after_check() {
     e := $&c.env
     e.release_env()

@@ -147,11 +147,11 @@ fn elf_shdr(buf $&mc.CodeBuffer, name int, typ int, flags int, addr int, off int
     elf_shdr_link(buf, name, typ, flags, addr, off, size, 0, 0, align, 0)
 }
 
-fn elf_section_bytes(buf $&mc.CodeBuffer, offs $&[]int, sizes $&[]int, bytes &[]int) {
+fn elf_section_bytes(buf $&mc.CodeBuffer, offs $&[]int, sizes $&[]int, bytes &[]u8) {
     elf_pad8(buf)
     offs.push(buf.len())
     sizes.push(bytes.len)
-    buf.emit_int_bytes(bytes)
+    buf.emit_bytes(bytes)
 }
 
 pub fn elf_linux_static_code_vaddr(machine int) int {
@@ -639,14 +639,14 @@ fn elf_resolve_sym_fast(nm &string, idx $&ElfSymIndex, esyms &ElfSyms, edata &El
     << first_global + tag
 }
 
-fn elf_read_u32_le(bytes &[]int, off int) int {
-    << (bytes[off] & 255) | ((bytes[off + 1] & 255) << 8) | ((bytes[off + 2] & 255) << 16) | ((bytes[off + 3] & 255) << 24)
+fn elf_read_u32_le(bytes &[]u8, off int) int {
+    << (int(bytes[off]) & 255) | ((int(bytes[off + 1]) & 255) << 8) | ((int(bytes[off + 2]) & 255) << 16) | ((int(bytes[off + 3]) & 255) << 24)
 }
 
-fn elf_read_u64_le(bytes &[]int, off int) int {
+fn elf_read_u64_le(bytes &[]u8, off int) int {
     $v := 0
     for i in 0:8 {
-        v = v | ((bytes[off + i] & 255) << (i * 8))
+        v = v | ((int(bytes[off + i]) & 255) << (i * 8))
     }
     << v
 }
@@ -738,42 +738,42 @@ pub fn elf_write_relocatable_data_debug(code_bytes &[]u8, machine int, esyms &El
     $dbg_info_addr_addends := []int{}
     $dbg_info_str_addends := []int{}
     if has_dbg {
-        $lbytes := []int{}
+        $lbytes := []u8{}
         lbytes.reserve(dbg.line.len)
-        for bi in 0:dbg.line.len { lbytes.push(dbg.line[bi]) }
+        core.p28_cb_append_u8_raw($&lbytes, &dbg.line)
         dbg_line_addends.reserve(dbg.line_addresses.len)
         for ai in 0:dbg.line_addresses.len {
             p := dbg.line_addresses[ai]
             dbg_line_addends.push(elf_read_u64_le(&lbytes, p))
-            for k in 0:8 { lbytes[p + k] = 0 }
+            for k in 0:8 { lbytes[p + k] = u8(0) }
         }
-        $ibytes := []int{}
+        $ibytes := []u8{}
         ibytes.reserve(dbg.info.len)
-        for bi in 0:dbg.info.len { ibytes.push(dbg.info[bi]) }
+        core.p28_cb_append_u8_raw($&ibytes, &dbg.info)
         if ibytes.len >= 36 {
-            for k in 0:4 { ibytes[6 + k] = 0 }
-            for k in 0:4 { ibytes[32 + k] = 0 }
+            for k in 0:4 { ibytes[6 + k] = u8(0) }
+            for k in 0:4 { ibytes[32 + k] = u8(0) }
         }
         dbg_info_addr_addends.reserve(dbg.info_addresses.len)
         for ai in 0:dbg.info_addresses.len {
             p := dbg.info_addresses[ai]
             dbg_info_addr_addends.push(elf_read_u64_le(&ibytes, p))
-            for k in 0:8 { ibytes[p + k] = 0 }
+            for k in 0:8 { ibytes[p + k] = u8(0) }
         }
         dbg_info_str_addends.reserve(dbg.info_strings.len)
         for si in 0:dbg.info_strings.len {
             p := dbg.info_strings[si]
             dbg_info_str_addends.push(elf_read_u32_le(&ibytes, p))
-            for k in 0:4 { ibytes[p + k] = 0 }
+            for k in 0:4 { ibytes[p + k] = u8(0) }
         }
         dbg_line_off = out.len()
-        out.emit_int_bytes(&lbytes)
+        out.emit_bytes(&lbytes)
         dbg_info_off = out.len()
-        out.emit_int_bytes(&ibytes)
+        out.emit_bytes(&ibytes)
         dbg_abbrev_off = out.len()
-        out.emit_int_bytes(&dbg.abbrev)
+        out.emit_bytes(&dbg.abbrev)
         dbg_str_off = out.len()
-        out.emit_int_bytes(&dbg.str)
+        out.emit_bytes(&dbg.str)
         elf_pad8($&out)
     }
 

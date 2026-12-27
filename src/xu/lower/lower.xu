@@ -1513,7 +1513,7 @@ fn type_contains_raw_ptr(tp &types.TypedProgram, ty int, depth int) bool {
     << true
 }
 
-fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
+fn lower_fn_pass(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
     if !tp.fns[fi].body_checked {
         eprintln("internal error: lowering unchecked stdlib fn " + tp.fns[fi].label)
         errs.push(1)
@@ -1579,9 +1579,9 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
         w.lbyref.push(false)
     }
     if tfn.decl >= 0 && tfn.decl < p.nodes.len {
-        w.lower_vec_scan_addr_taken(p, tp, p.nodes[tfn.decl].c)
+        w.lower_vec_scan_addr_taken(&*p, tp, p.nodes[tfn.decl].c)
     } else {
-        w.lower_vec_scan_addr_taken(p, tp, -1)
+        w.lower_vec_scan_addr_taken(&*p, tp, -1)
     }
     is_xu_mod := tfn.mod_id.len >= 3 && tfn.mod_id[0:3] == "xu/"
     $fn_alias_safe := !w.f.is_pub && !w.f.is_exported && !w.f.is_extern && !w.f.is_naked && !w.f.is_interrupt && !is_runtime_core_mod(&tfn.mod_id) && !is_xu_mod
@@ -1669,11 +1669,11 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     } else if !w.lower_tensor_raw_entry(tp) {
         if tp.fn_has_unrolls(fi) {
             mat := materialize_comptime_fn(p, tp, fi, p.nodes[tfn.decl].c)
-            w.lower_vec_scan_addr_taken(&mat.prog, tp, mat.body)
-            w.lower_block(&mat.prog, tp, mat.body)
-            restore_tp_base(tp, mat.old_base_len)
+            w.lower_vec_scan_addr_taken(&*p, tp, mat.body)
+            w.lower_block(&*p, tp, mat.body)
+            restore_comptime_fn(p, tp, mat.old_nodes_len, mat.old_base_len)
         } else {
-            w.lower_block(p, tp, p.nodes[tfn.decl].c)
+            w.lower_block(&*p, tp, p.nodes[tfn.decl].c)
         }
         w.ret(w.konst(0))
     }
@@ -1696,12 +1696,13 @@ fn lower_fn_pass(p &ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tg
     }
     errs.push(w.errors)
     core_lut_move(core_lut, $&w.core_lut)
+    tp.release_fn_after_lower(fi)
     << mir.mfn_finish_lower($&w.f)
 }
 
 // Lower every concrete function. Returns the number of reported errors.
 // all=true lowers every concrete function (diagnostics for coverage gaps).
 // debug: a debug build; main enables the runtime's memory checks.
-pub fn lower_typed(p &ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, out $&mir.Mir) int {
+pub fn lower_typed(p $&ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, out $&mir.Mir) int {
     << lower_typed_ex(p, tp, tgt_os, tgt_arch, all, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, roots, false, false, false, false, false, out)
 }

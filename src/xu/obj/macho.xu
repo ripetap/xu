@@ -766,13 +766,13 @@ pub fn macho_write_executable_debug_bss_ex(code_bytes &[]u8, cpu_type int, entry
     }
     if debug {
         pad_to($&buf, line_off)
-        buf.emit_int_bytes(&dbg.line)
+        buf.emit_bytes(&dbg.line)
         pad_to($&buf, info_off)
-        buf.emit_int_bytes(&dbg.info)
+        buf.emit_bytes(&dbg.info)
         pad_to($&buf, abbrev_off)
-        buf.emit_int_bytes(&dbg.abbrev)
+        buf.emit_bytes(&dbg.abbrev)
         pad_to($&buf, dstr_off)
-        buf.emit_int_bytes(&dbg.str)
+        buf.emit_bytes(&dbg.str)
     }
     pad_to($&buf, le_off)
     buf.emit_bytes(&fixups.bytes)

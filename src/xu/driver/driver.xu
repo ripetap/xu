@@ -412,6 +412,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         eprintln("xu build: " + err.msg())
         << 1
     }
+    p.release_before_lower()
     if want_timings {
         t_check_ns = now_ns() - t_stage0
         t_stage0 = now_ns()
@@ -430,7 +431,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     affine_tile := optimize_cpu && eopts.affine_tile
     tensor_fusion := optimize_cpu && (flag_tensor_fusion || flag_tensor_fast_math || eopts.tensor_fusion)
     tensor_fast_math := tensor_fusion && (flag_tensor_fast_math || eopts.tensor_fast_math)
-    lower_errors := lower.lower_typed_ex(&p, $&tp, tgt_os, tgt_arch, lower_all, is_debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, &wasm_roots, defer_rt_hooks, eopts.no_slice_reuse, eopts.no_sink_reuse, eopts.no_tiny_stack, eopts.no_tap, $&mir_unit)
+    lower_errors := lower.lower_typed_ex($&p, $&tp, tgt_os, tgt_arch, lower_all, is_debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, &wasm_roots, defer_rt_hooks, eopts.no_slice_reuse, eopts.no_sink_reuse, eopts.no_tiny_stack, eopts.no_tap, $&mir_unit)
     if lower_errors > 0 {
         println("error: " + str(lower_errors) + " construct(s) cannot be lowered yet")
         <<< 1

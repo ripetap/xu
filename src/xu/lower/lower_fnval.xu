@@ -37,7 +37,7 @@ fn fnval_shim_key(tp &types.TypedProgram, by_label &mir.LabelIndex, label &strin
     << tp.fns.len + fi
 }
 
-fn lower_queued(p &ast.Program, tp $&types.TypedProgram, q int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
+fn lower_queued(p $&ast.Program, tp $&types.TypedProgram, q int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
     if q >= tp.fns.len {
         << fnval_shim(tp, q - tp.fns.len, tgt_os, tgt_arch, core_lut, errs)
     }

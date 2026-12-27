@@ -159,15 +159,58 @@ fn tiny_type_disallowed(tp &types.TypedProgram, ty int) bool {
        is_dyn_box_type(ty)
 }
 
+struct NodeSeen {
+    table []int
+    used  int
+}
+
+fn node_seen_mark(s $&NodeSeen, id int) bool {
+    $cap := s.table.len
+    if (s.used + 1) * 2 >= cap {
+        ncap := cap * 2
+        $nt := []int{}
+        nt.reserve(ncap)
+        for _ in 0:ncap {
+            nt.push(-1)
+        }
+        nmask := ncap - 1
+        for i in 0:cap {
+            v := s.table[i]
+            if v >= 0 {
+                $h := ((v & 0x7fffffff) * 2654435761) & nmask
+                while nt[h] >= 0 {
+                    h = (h + 1) & nmask
+                }
+                nt[h] = v
+            }
+        }
+        s.table = ~nt
+        cap = ncap
+    }
+    mask := cap - 1
+    $h := ((id & 0x7fffffff) * 2654435761) & mask
+    while s.table[h] >= 0 {
+        if s.table[h] == id {
+            << false
+        }
+        h = (h + 1) & mask
+    }
+    s.table[h] = id
+    s.used += 1
+    << true
+}
+
 fn collect_callees_in_node(p &ast.Program, tp &types.TypedProgram, root int, callees $&[]int, has_chan_op $&bool, extra_frame $&int) bool {
     if root < 0 || root >= p.nodes.len { << true }
-    $visited := []int{}
-    for _ in 0:p.nodes.len {
-        visited.push(0)
+    $tbl := []int{}
+    tbl.reserve(128)
+    for _ in 0:128 {
+        tbl.push(-1)
     }
+    $seen := NodeSeen{table: ~tbl, used: 0}
     $work := []int{}
     work.push(root)
-    visited[root] = 1
+    _ := node_seen_mark($&seen, root)
     $head := 0
     while head < work.len {
         curr := work[head]
@@ -223,24 +266,20 @@ fn collect_callees_in_node(p &ast.Program, tp &types.TypedProgram, root int, cal
             call := p.nodes[curr].a
             if call >= 0 && call < p.nodes.len {
                 first_arg := p.nodes[call].a
-                if first_arg >= 0 && first_arg < p.nodes.len && visited[first_arg] == 0 {
-                    visited[first_arg] = 1
+                if first_arg >= 0 && first_arg < p.nodes.len && node_seen_mark($&seen, first_arg) {
                     work.push(first_arg)
                 }
             }
             nb := p.nodes[curr].b
-            if nb >= 0 && nb < p.nodes.len && visited[nb] == 0 {
-                visited[nb] = 1
+            if nb >= 0 && nb < p.nodes.len && node_seen_mark($&seen, nb) {
                 work.push(nb)
             }
             nc := p.nodes[curr].c
-            if nc >= 0 && nc < p.nodes.len && visited[nc] == 0 {
-                visited[nc] = 1
+            if nc >= 0 && nc < p.nodes.len && node_seen_mark($&seen, nc) {
                 work.push(nc)
             }
             nn := p.nodes[curr].next
-            if nn >= 0 && nn < p.nodes.len && visited[nn] == 0 {
-                visited[nn] = 1
+            if nn >= 0 && nn < p.nodes.len && node_seen_mark($&seen, nn) {
                 work.push(nn)
             }
             ->
@@ -297,23 +336,19 @@ fn collect_callees_in_node(p &ast.Program, tp &types.TypedProgram, root int, cal
             }
         }
         na := p.nodes[curr].a
-        if na >= 0 && na < p.nodes.len && visited[na] == 0 {
-            visited[na] = 1
+        if na >= 0 && na < p.nodes.len && node_seen_mark($&seen, na) {
             work.push(na)
         }
         nb := p.nodes[curr].b
-        if nb >= 0 && nb < p.nodes.len && visited[nb] == 0 {
-            visited[nb] = 1
+        if nb >= 0 && nb < p.nodes.len && node_seen_mark($&seen, nb) {
             work.push(nb)
         }
         nc := p.nodes[curr].c
-        if nc >= 0 && nc < p.nodes.len && visited[nc] == 0 {
-            visited[nc] = 1
+        if nc >= 0 && nc < p.nodes.len && node_seen_mark($&seen, nc) {
             work.push(nc)
         }
         nn := p.nodes[curr].next
-        if nn >= 0 && nn < p.nodes.len && visited[nn] == 0 {
-            visited[nn] = 1
+        if nn >= 0 && nn < p.nodes.len && node_seen_mark($&seen, nn) {
             work.push(nn)
         }
     }

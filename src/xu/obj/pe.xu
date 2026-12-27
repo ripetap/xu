@@ -75,17 +75,6 @@ pub fn pe_write_dos_stub(buf $&mc.CodeBuffer, pe_offset int) {
     buf.emit_u32_le(pe_offset) // e_lfanew at 0x3C
 }
 
-fn pe_emit_int_bytes(buf $&mc.CodeBuffer, src &[]int) {
-    n := src.len
-    if n <= 0 {
-        <<
-    }
-    buf.bytes.reserve(buf.bytes.len + n)
-    for i in 0:n {
-        buf.emit_u8(src[i])
-    }
-}
-
 fn pe_sec_raw_size(vsize int, file_align int) int {
     $rsz := pe_align(vsize, file_align)
     if rsz == 0 {
@@ -354,13 +343,13 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
 
     // 12. Emit discardable DWARF v4 sections + COFF string table
     if has_debug {
-        pe_emit_int_bytes($&buf, &dbg.line)
+        buf.emit_bytes(&dbg.line)
         pe_pad_to($&buf, dline_raw_off + dline_raw_size)
-        pe_emit_int_bytes($&buf, &dbg.info)
+        buf.emit_bytes(&dbg.info)
         pe_pad_to($&buf, dinfo_raw_off + dinfo_raw_size)
-        pe_emit_int_bytes($&buf, &dbg.abbrev)
+        buf.emit_bytes(&dbg.abbrev)
         pe_pad_to($&buf, dabbrev_raw_off + dabbrev_raw_size)
-        pe_emit_int_bytes($&buf, &dbg.str)
+        buf.emit_bytes(&dbg.str)
         pe_pad_to($&buf, dstr_raw_off + dstr_raw_size)
         s_line := ".debug_line"
         s_info := ".debug_info"

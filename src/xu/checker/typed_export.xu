@@ -46,13 +46,14 @@ pub fn check_typed_native_ex(p $&ast.Program, target_code int, lib_mode int, nat
     if c.env.error_count > 0 {
         <<< 1
     }
-    c.export_typed(out)
     if c.want_pkg_ifaces {
         c.build_pkg_iface_summaries_into($&c.pkg_ifaces)
     }
     if c.want_typed_ir_json {
         c.typed_ir_json_out = c.introspect_typed_ir_json(&*p)
     }
+    c.release_before_export()
+    c.export_typed(out)
     c.release_after_check()
 }
 
@@ -72,6 +73,12 @@ pub fn cbind_header(c $&Checker, p $&ast.Program, target_code int, native_labels
     $out_fns := []typeenv.CFn{}
     run_checker(c, p, target_code, 0, 1, ~native_labels, []string{}, 0, $&m, []string{}, "", false, false, 1, false, $&out_fns)
     << core.str_clone_ref(&c.cbind.hdr)
+}
+
+fn tp_take_shrunk_ints(src $&[]int) []int {
+    out := types.tp_copy_ints(&*src)
+    _ := core.slice_take(src)
+    << out
 }
 
 fn (c $&Checker) export_typed(out $&types.TypedProgram) {
@@ -244,14 +251,14 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
         if fi < c.env.bound_mfi.len { m = c.env.bound_mfi[fi] }
         out.bound_mfi.push(m)
     }
-    out.base_type = ~c.env.ntype
-    out.base_local = ~c.env.nlocal
-    out.base_call = ~c.env.ncall
-    out.base_str = ~c.env.nstr
-    out.base_const = ~c.env.nconst
-    out.base_clone = ~c.env.nclone
-    out.base_shared = ~c.env.nshared
-    out.base_box = ~c.env.nbox
+    out.base_type = tp_take_shrunk_ints($&c.env.ntype)
+    out.base_local = tp_take_shrunk_ints($&c.env.nlocal)
+    out.base_call = tp_take_shrunk_ints($&c.env.ncall)
+    out.base_str = tp_take_shrunk_ints($&c.env.nstr)
+    out.base_const = tp_take_shrunk_ints($&c.env.nconst)
+    out.base_clone = tp_take_shrunk_ints($&c.env.nclone)
+    out.base_shared = tp_take_shrunk_ints($&c.env.nshared)
+    out.base_box = tp_take_shrunk_ints($&c.env.nbox)
     out.unrolls.reserve(c.env.unrolls.len)
     for ui in 0:c.env.unrolls.len {
         u := &c.env.unrolls[ui]
@@ -273,26 +280,32 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             nbox: types.tp_copy_ints(&u.nbox)
         })
     }
-    out.inst_type.reserve(nfns)
-    out.inst_local.reserve(nfns)
-    out.inst_call.reserve(nfns)
-    out.inst_str.reserve(nfns)
-    out.inst_const.reserve(nfns)
-    out.inst_clone.reserve(nfns)
-    out.inst_shared.reserve(nfns)
-    out.inst_box.reserve(nfns)
-    out.inst_lo.reserve(nfns)
-    out.inst_len0.reserve(nfns)
-    out.inst_lo1.reserve(nfns)
-    out.inst_nodes.reserve(nfns)
+    $n_inst := 0
+    for fi in 0:nfns {
+        if fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len && fi < c.inst_snap_len0.len && fi < c.inst_snap_lo1.len && fi < c.inst_snap_nodes.len {
+            n_inst += 1
+        }
+    }
+    out.inst_type.reserve(n_inst)
+    out.inst_local.reserve(n_inst)
+    out.inst_call.reserve(n_inst)
+    out.inst_str.reserve(n_inst)
+    out.inst_const.reserve(n_inst)
+    out.inst_clone.reserve(n_inst)
+    out.inst_shared.reserve(n_inst)
+    out.inst_box.reserve(n_inst)
+    out.inst_lo.reserve(n_inst)
+    out.inst_len0.reserve(n_inst)
+    out.inst_lo1.reserve(n_inst)
+    out.inst_nodes.reserve(n_inst)
     out.fns.reserve(nfns)
     for fi in 0:nfns {
         cf := &c.env.fns[fi]
         $is_inst := false
-        if fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 {
+        $inst_idx := -1
+        if fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len && fi < c.inst_snap_len0.len && fi < c.inst_snap_lo1.len && fi < c.inst_snap_nodes.len {
             is_inst = true
-        }
-        if is_inst && fi < c.inst_snap_ready.len && c.inst_snap_ready[fi] != 0 && fi < c.inst_snap_type.len && fi < c.inst_snap_local.len && fi < c.inst_snap_call.len && fi < c.inst_snap_str.len && fi < c.inst_snap_const.len && fi < c.inst_snap_clone.len && fi < c.inst_snap_shared.len && fi < c.inst_snap_box.len && fi < c.inst_snap_len0.len && fi < c.inst_snap_lo1.len && fi < c.inst_snap_nodes.len {
+            inst_idx = out.inst_type.len
             out.inst_type.push(core.slice_take($&c.inst_snap_type[fi]))
             out.inst_local.push(core.slice_take($&c.inst_snap_local[fi]))
             out.inst_call.push(core.slice_take($&c.inst_snap_call[fi]))
@@ -305,20 +318,6 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             out.inst_len0.push(c.inst_snap_len0[fi])
             out.inst_lo1.push(c.inst_snap_lo1[fi])
             out.inst_nodes.push(core.slice_take($&c.inst_snap_nodes[fi]))
-        } else {
-            is_inst = false
-            out.inst_type.push([]int{})
-            out.inst_local.push([]int{})
-            out.inst_call.push([]int{})
-            out.inst_str.push([]int{})
-            out.inst_const.push([]int{})
-            out.inst_clone.push([]int{})
-            out.inst_shared.push([]int{})
-            out.inst_box.push([]int{})
-            out.inst_lo.push(0)
-            out.inst_len0.push(0)
-            out.inst_lo1.push(0)
-            out.inst_nodes.push([]int{})
         }
         $bchecked := !c.lazy.active || fi >= c.n_src_fns || cf.is_extern || cf.is_template || (fi < c.lazy.fn_checked.len && c.lazy.fn_checked[fi])
         $is_deferred_rt := false
@@ -345,6 +344,7 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
                 is_extern: cf.is_extern,
                 is_template: cf.is_template,
                 is_inst: is_inst,
+                inst_idx: inst_idx,
                 variadic: cf.variadic,
                 may_throw: false,
                 throw_ty: 0,
@@ -403,6 +403,7 @@ fn (c $&Checker) export_typed(out $&types.TypedProgram) {
             is_extern: cf.is_extern,
             is_template: cf.is_template,
             is_inst: is_inst,
+            inst_idx: inst_idx,
             variadic: cf.variadic,
             may_throw: may_throw,
             throw_ty: throw_ty,
