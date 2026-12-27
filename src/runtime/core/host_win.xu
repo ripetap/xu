@@ -808,6 +808,22 @@ fn win_inheritable(h int) {
 // child is terminated), -3 on a wait failure. out_fd/in_fd (>= 0) replace the
 // child's stdout/stdin and are closed here; file names a stdout file
 // (also stderr when both).
+fn win_child_creation_flags(redirected bool) int {
+    // CREATE_NO_WINDOW (0x08000000) prevents flashing console windows when
+    // stdio is redirected or the parent has no attached console (GUI app).
+    if redirected {
+        << 134217728
+    }
+    f := win_resolve_proc("kernel32.dll", "GetConsoleWindow")
+    if f != 0 {
+        hwnd := win_callp(f, 0, 0, 0, 0, 0, 0)
+        if hwnd == 0 {
+            << 134217728
+        }
+    }
+    << 0
+}
+
 fn win_exec(app int, cmd int, dir int, out_fd int, in_fd int, err_fd int, file int, both bool, cancel_ptr int, has_deadline bool, deadline int) int {
     si := alloc(104)
     rt_store(si, 4, 104)
@@ -855,10 +871,12 @@ fn win_exec(app int, cmd int, dir int, out_fd int, in_fd int, err_fd int, file i
     pi := alloc(24)
     $started := false
     if !failed && !already_canceled && !already_expired {
+        cflags := win_child_creation_flags(inherit != 0)
         args := alloc(96)
         rt_store(args, 8, app)
         rt_store(args + 8, 8, cmd)
         rt_store(args + 32, 8, inherit)
+        rt_store(args + 40, 8, cflags)
         rt_store(args + 56, 8, dir)
         rt_store(args + 64, 8, si)
         rt_store(args + 72, 8, pi)
@@ -1650,6 +1668,7 @@ fn win_spawn_proc(path_d int, args_d int, dir_d int, env_d int, has_env bool, in
         rt_store(si + 88, 8, hout)
         rt_store(si + 96, 8, herr)
     }
+    cflags := win_child_creation_flags(inherit != 0)
     pi := alloc(24)
     args := alloc(96)
     $app_p := 0
@@ -1657,6 +1676,7 @@ fn win_spawn_proc(path_d int, args_d int, dir_d int, env_d int, has_env bool, in
     rt_store(args, 8, app_p)
     rt_store(args + 8, 8, cmd_z)
     rt_store(args + 32, 8, inherit)
+    rt_store(args + 40, 8, cflags)
     rt_store(args + 48, 8, env_blk)
     rt_store(args + 56, 8, dir_z)
     rt_store(args + 64, 8, si)
