@@ -5,13 +5,13 @@
 //
 // Map header offsets (M_SIZE = 72):
 //   M_LEN    = 0   number of live entries
-//   M_CAP    = 8   power-of-2 capacity >= 16
+//   M_CAP    = 8   0 until the first insert, then a power of 2 >= 16
 //   M_USED   = 16  non-EMPTY slots (live + deleted)
 //   M_KSTR   = 24  non-zero for string keys ([ptr, len, cap]), 0 for int keys
 //   M_KSIZE  = 32  24 for string keys, 8 for int keys
 //   M_VSIZE  = 40  value byte size
 //   M_STRIDE = 48  ksize + ceil8(vsize) (no per-slot tag header)
-//   M_DATA   = 56  single heap buffer: [cap control bytes][cap * stride slot bytes]
+//   M_DATA   = 56  0 or a single heap buffer: [cap control bytes][cap * stride slot bytes]
 //   M_SEED   = 64  cached non-zero process hash seed for this map
 //   M_SIZE   = 72
 
@@ -136,8 +136,18 @@ pub fn map_new(kstr int, vsize int, cap int) int {
         }
         n = n * 2
     }
-    data := map_alloc_data(n, stride)
-    m := alloc(M_SIZE)
+    // A map without a hint still has a distinct mutable header. Postpone
+    // the slot allocation until it receives an entry.
+    $data := 0
+    if cap == 0 {
+        if stride > (9223372036854775807 - 16399) / 16 - 1 {
+            fatal_no_memory()
+        }
+        n = 0
+    } else {
+        data = map_alloc_data(n, stride)
+    }
+    m := alloc_unzeroed(M_SIZE)
     set_mword(m, M_LEN, 0)
     set_mword(m, M_CAP, n)
     set_mword(m, M_USED, 0)
@@ -286,6 +296,7 @@ fn map_key_eq(m int, slot int, key int) bool {
 
 fn map_find_idx_int(m int, key int) int {
     cap := mword(m, M_CAP)
+    if cap == 0 { << -1 }
     data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     kv := rt_load(key, 8)
@@ -316,6 +327,7 @@ fn map_find_idx_int(m int, key int) int {
 
 fn map_find_idx_str(m int, key int) int {
     cap := mword(m, M_CAP)
+    if cap == 0 { << -1 }
     data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     kptr := desc_ptr(key)
@@ -427,7 +439,7 @@ fn map_nil_panic() {
 fn map_missing_key() {
     msg := "map key not found\n"
     print_desc(2, rt_addr(&msg), false)
-    exit_process(2)
+    exit_process(1)
 }
 
 // The key is absent and the chosen slot is empty at the load limit.
@@ -441,6 +453,19 @@ fn map_rehash_for_insert(m int, cap int, live int, h int) int {
     << map_find_empty_slot(mword(m, M_DATA), next, h)
 }
 
+// A single group always probes from lane zero. Fill its first slot
+// without searching an all-empty table.
+fn map_first_slot(m int, stride int, h2 int, existed_out int) int {
+    data := map_alloc_data(16, stride)
+    rt_store(data, 1, h2)
+    set_mword(m, M_CAP, 16)
+    set_mword(m, M_DATA, data)
+    set_mword(m, M_LEN, 1)
+    set_mword(m, M_USED, 1)
+    if existed_out != 0 { rt_store(existed_out, 8, 0) }
+    << data + 16
+}
+
 pub fn map_put_int_val(m int, kv int, existed_out int) int {
     if m == 0 {
         map_nil_panic()
@@ -450,6 +475,11 @@ pub fn map_put_int_val(m int, kv int, existed_out int) int {
     stride := mword(m, M_STRIDE)
     h := map_hash_int_s(kv, mword(m, M_SEED))
     h2 := (h >> 57) & 127
+    if cap == 0 {
+        slot := map_first_slot(m, stride, h2, existed_out)
+        rt_store(slot, 8, kv)
+        << slot + 8
+    }
     g_mask := cap - 16
     $g := h & g_mask
     $step := 16
@@ -510,6 +540,11 @@ pub fn map_put_str_has_direct(m int, key int, existed_out int) int {
     klen := desc_len(key)
     h := map_hash_str_s(kptr, klen, mword(m, M_SEED))
     h2 := (h >> 57) & 127
+    if cap == 0 {
+        slot := map_first_slot(m, stride, h2, existed_out)
+        bytes_new(slot, kptr, klen)
+        << slot + 24
+    }
     g_mask := cap - 16
     $g := h & g_mask
     $step := 16
@@ -586,6 +621,7 @@ pub fn map_find_val_int_val(m int, kv int) int {
         << 0
     }
     cap := mword(m, M_CAP)
+    if cap == 0 { << 0 }
     data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     h := map_hash_int_s(kv, mword(m, M_SEED))
@@ -619,6 +655,7 @@ pub fn map_find_val_str_direct(m int, key int) int {
         << 0
     }
     cap := mword(m, M_CAP)
+    if cap == 0 { << 0 }
     data := mword(m, M_DATA)
     stride := mword(m, M_STRIDE)
     kptr := desc_ptr(key)
