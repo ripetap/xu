@@ -379,7 +379,8 @@ def check_arm64_disassembly(exe, fast_math):
         assert m, f"Missing ARM64 stub {sym}"
         body = m[1]
         if "q4_0_q8_0" in sym:
-            assert "sdot.4s" in body and "addv.4s" in body and "scvtf" in body, sym
+            has_sdot = bool(re.search(r"\bsdot\.4s\b|\.long\s+0x4e8[0-9a-f]9[4-7][0-9a-f]{2}\b", body))
+            assert has_sdot and "addv.4s" in body and "scvtf" in body, sym
         if fast_math:
             if "gemv4_f32" in sym:
                 assert "fmla.4s" in body and "faddp.4s" in body, sym
@@ -390,29 +391,53 @@ def check_arm64_disassembly(exe, fast_math):
 
 
 def check_x64_cross(compiler, env, src, work):
-    x64_exe = work / "gemv-x64"
-    build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH="1", XU_TASK_POLL="0"),
-          src, x64_exe, ("--target", "macos-x64"))
-    raw = x64_exe.read_bytes()
-    magic, cputype = struct.unpack("<II", raw[:8])
-    assert magic == 0xFEEDFACF and cputype == 0x01000007, (hex(magic), hex(cputype))
-    if shutil.which("otool"):
-        asm = run(["otool", "-tv", x64_exe])
-        for sym in STUBS_STRICT + STUBS_FAST:
-            m = re.search(rf"^{sym}:\n((?:[0-9a-f]+[^\n]*\n)+)", asm, re.M)
-            assert m, f"Missing x64 stub {sym}"
-            body = m[1]
-            if "q4_0_q8_0" in sym:
-                assert "pmaddwd" in body and "paddd" in body and "cvtdq2ps" in body, sym
-            else:
-                assert "mulps" in body and ("addps" in body if "fast" in sym else "addss" in body), sym
-            for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-                              "%rbx", "%rbp", "%r12", "%r13", "%r14"):
-                assert forbidden not in body, (sym, forbidden)
-    else:
-        for sym in STUBS_STRICT + STUBS_FAST:
-            assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym}"
-        print("macos-x64 Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+    all_stubs = set(STUBS_STRICT + STUBS_FAST)
+    for label, fast_flag, expected_stubs in (
+        ("strict", "0", STUBS_STRICT),
+        ("fast", "1", STUBS_FAST),
+    ):
+        x64_exe = work / f"gemv-x64-{label}"
+        build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH=fast_flag, XU_TASK_POLL="0"),
+              src, x64_exe, ("--target", "macos-x64"))
+        raw = x64_exe.read_bytes()
+        magic, cputype = struct.unpack("<II", raw[:8])
+        assert magic == 0xFEEDFACF and cputype == 0x01000007, (label, hex(magic), hex(cputype))
+        if shutil.which("otool"):
+            asm = run(["otool", "-tv", x64_exe])
+            for sym in expected_stubs:
+                m = re.search(rf"^{sym}:\n((?:(?:[0-9a-f]+|[ \t]+##)[^\n]*\n)+)", asm, re.M)
+                assert m, f"Missing x64 stub {sym} ({label})"
+                start_m = re.match(r"^([0-9a-f]+)\t", m[1])
+                start_addr = int(start_m[1], 16) if start_m else 0
+                end_addr = start_addr
+                kept = []
+                for line in m[1].splitlines():
+                    kept.append(line)
+                    am = re.match(r"^([0-9a-f]+)\t", line)
+                    if not am:
+                        continue
+                    addr = int(am[1], 16)
+                    jm = re.search(r"\bj[a-z]+\s+0x([0-9a-f]+)\b", line)
+                    if jm:
+                        tgt = int(jm[1], 16)
+                        if start_addr <= tgt < start_addr + 0x10000 and tgt > end_addr:
+                            end_addr = tgt
+                    if re.search(r"\bretq?\b", line) and addr >= end_addr:
+                        break
+                body = "\n".join(kept)
+                if "q4_0_q8_0" in sym:
+                    assert "pmaddwd" in body and "paddd" in body and "cvtdq2ps" in body, (label, sym)
+                else:
+                    assert "mulps" in body and ("addps" in body if "fast" in sym else "addss" in body), (label, sym)
+                for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                                  "%rbx", "%rbp", "%r12", "%r13", "%r14"):
+                    assert forbidden not in body, (label, sym, forbidden)
+        else:
+            for sym in expected_stubs:
+                assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym} ({label})"
+            print(f"macos-x64 ({label}) Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+        for omitted in sorted(all_stubs - set(expected_stubs)):
+            assert omitted.encode("ascii") not in raw, f"Unexpected unreferenced x64 stub {omitted} ({label})"
 
 
 def benchmark_source():

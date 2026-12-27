@@ -175,26 +175,34 @@ def check_arm64_disassembly(exe, fast_math):
 
 
 def check_x64_cross(compiler, env, src, work):
-    x64_exe = work / "simd-x64"
-    build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH="1", XU_TASK_POLL="0"),
-          src, x64_exe, ("--target", "macos-x64"))
-    raw = x64_exe.read_bytes()
-    magic, cputype = struct.unpack("<II", raw[:8])
-    assert magic == 0xFEEDFACF and cputype == 0x01000007, (hex(magic), hex(cputype))
-    if shutil.which("otool"):
-        asm = run(["otool", "-tv", x64_exe])
-        for sym in STUBS_STRICT + STUBS_FAST:
-            m = re.search(rf"^{sym}:\n((?:[0-9a-f]+[^\n]*\n)+)", asm, re.M)
-            assert m, f"Missing x64 stub {sym}"
-            body = m[1]
-            assert "movups" in body and "mulps" in body, sym
-            for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-                              "%rbx", "%rbp", "%r12", "%r13", "%r14"):
-                assert forbidden not in body, (sym, forbidden)
-    else:
-        for sym in STUBS_STRICT + STUBS_FAST:
-            assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym}"
-        print("macos-x64 Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+    cases = (
+        ("strict", "0", STUBS_STRICT, STUBS_FAST),
+        ("fast", "1", STUBS_FAST + ("___xu_tensor_norm_f32",),
+         ("___xu_tensor_mul_add_f32", "___xu_tensor_add_sqsum_f32", "___xu_tensor_dot_f32")),
+    )
+    for label, fast_flag, expected_stubs, omitted_stubs in cases:
+        x64_exe = work / f"simd-x64-{label}"
+        build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH=fast_flag, XU_TASK_POLL="0"),
+              src, x64_exe, ("--target", "macos-x64"))
+        raw = x64_exe.read_bytes()
+        magic, cputype = struct.unpack("<II", raw[:8])
+        assert magic == 0xFEEDFACF and cputype == 0x01000007, (label, hex(magic), hex(cputype))
+        if shutil.which("otool"):
+            asm = run(["otool", "-tv", x64_exe])
+            for sym in expected_stubs:
+                m = re.search(rf"^{sym}:\n((?:(?:[0-9a-f]+|[ \t]+##)[^\n]*\n)+)", asm, re.M)
+                assert m, f"Missing x64 stub {sym} ({label})"
+                body = m[1]
+                assert "movups" in body and "mulps" in body, (label, sym)
+                for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                                  "%rbx", "%rbp", "%r12", "%r13", "%r14"):
+                    assert forbidden not in body, (label, sym, forbidden)
+        else:
+            for sym in expected_stubs:
+                assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym} ({label})"
+            print(f"macos-x64 ({label}) Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+        for omitted in omitted_stubs:
+            assert omitted.encode("ascii") not in raw, f"Unexpected unreferenced x64 stub {omitted} ({label})"
 
 
 def benchmark_source():

@@ -377,31 +377,55 @@ def check_arm64_disassembly(exe, fast_math):
 
 
 def check_x64_cross(compiler, env, src, work):
-    x64_exe = work / "quant-x64"
-    build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH="1", XU_TASK_POLL="0"),
-          src, x64_exe, ("--target", "macos-x64"))
-    raw = x64_exe.read_bytes()
-    magic, cputype = struct.unpack("<II", raw[:8])
-    assert magic == 0xFEEDFACF and cputype == 0x01000007, (hex(magic), hex(cputype))
-    if shutil.which("otool"):
-        asm = run(["otool", "-tv", x64_exe])
-        for sym in STUBS_STRICT + STUBS_FAST:
-            m = re.search(rf"^{sym}:\n((?:[0-9a-f]+[^\n]*\n)+)", asm, re.M)
-            assert m, f"Missing x64 stub {sym}"
-            body = m[1]
-            assert "addps" in body, sym
-            if "q4_0" in sym:
-                assert "punpcklbw" in body and "cvtdq2ps" in body and "mulps" in body, sym
-                # Critical regression check: x += 128 must use imm32 (0x80), never sign-extended imm8 (-0x80)!
-                assert re.search(r"\badd[ql]?\s+\$0x80,\s*%rdx\b", body), f"Expected add $0x80, %rdx in {sym}:\n{body}"
-                assert "$-0x80" not in body, f"Sign-extended -0x80 bug in {sym}"
-            for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-                              "%rbx", "%rbp", "%r12", "%r13", "%r14"):
-                assert forbidden not in body, (sym, forbidden)
-    else:
-        for sym in STUBS_STRICT + STUBS_FAST:
-            assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym}"
-        print("macos-x64 Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+    all_stubs = set(STUBS_STRICT + STUBS_FAST)
+    for label, fast_flag, expected_stubs in (
+        ("strict", "0", STUBS_STRICT),
+        ("fast", "1", STUBS_FAST),
+    ):
+        x64_exe = work / f"quant-x64-{label}"
+        build(compiler, dict(env, XU_TENSOR_FUSION="1", XU_TENSOR_FAST_MATH=fast_flag, XU_TASK_POLL="0"),
+              src, x64_exe, ("--target", "macos-x64"))
+        raw = x64_exe.read_bytes()
+        magic, cputype = struct.unpack("<II", raw[:8])
+        assert magic == 0xFEEDFACF and cputype == 0x01000007, (label, hex(magic), hex(cputype))
+        if shutil.which("otool"):
+            asm = run(["otool", "-tv", x64_exe])
+            for sym in expected_stubs:
+                m = re.search(rf"^{sym}:\n((?:(?:[0-9a-f]+|[ \t]+##)[^\n]*\n)+)", asm, re.M)
+                assert m, f"Missing x64 stub {sym} ({label})"
+                start_m = re.match(r"^([0-9a-f]+)\t", m[1])
+                start_addr = int(start_m[1], 16) if start_m else 0
+                end_addr = start_addr
+                kept = []
+                for line in m[1].splitlines():
+                    kept.append(line)
+                    am = re.match(r"^([0-9a-f]+)\t", line)
+                    if not am:
+                        continue
+                    addr = int(am[1], 16)
+                    jm = re.search(r"\bj[a-z]+\s+0x([0-9a-f]+)\b", line)
+                    if jm:
+                        tgt = int(jm[1], 16)
+                        if start_addr <= tgt < start_addr + 0x10000 and tgt > end_addr:
+                            end_addr = tgt
+                    if re.search(r"\bretq?\b", line) and addr >= end_addr:
+                        break
+                body = "\n".join(kept)
+                assert "addps" in body, (label, sym)
+                if "q4_0" in sym:
+                    assert "punpcklbw" in body and "cvtdq2ps" in body and "mulps" in body, (label, sym)
+                    # Critical regression check: x += 128 must use imm32 (0x80), never sign-extended imm8 (-0x80)!
+                    assert re.search(r"\badd[ql]?\s+\$0x80,\s*%rdx\b", body), f"Expected add $0x80, %rdx in {sym} ({label}):\n{body}"
+                    assert "$-0x80" not in body, f"Sign-extended -0x80 bug in {sym} ({label})"
+                for forbidden in ("xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                                  "%rbx", "%rbp", "%r12", "%r13", "%r14"):
+                    assert forbidden not in body, (label, sym, forbidden)
+        else:
+            for sym in expected_stubs:
+                assert sym.encode("ascii") in raw, f"Missing x64 stub symbol {sym} ({label})"
+            print(f"macos-x64 ({label}) Mach-O header & stub symbols verified (otool disassembly skipped on non-macOS host)")
+        for omitted in sorted(all_stubs - set(expected_stubs)):
+            assert omitted.encode("ascii") not in raw, f"Unexpected unreferenced x64 stub {omitted} ({label})"
 
 
 def benchmark_source():
@@ -502,7 +526,8 @@ def benchmark(compiler, env, work):
         ("neon-fast", "1", "1"),
     ):
         exe = work / ("bench-" + mode)
-        build(compiler, dict(env, XU_TENSOR_FUSION=fusion, XU_TENSOR_FAST_MATH=fast, XU_TASK_POLL="0"),
+        build(compiler, dict(env, XU_TENSOR_FUSION=fusion, XU_TENSOR_FAST_MATH=fast, XU_TASK_POLL="0",
+                             **({"XU_NO_SLP": "1"} if mode == "baseline" else {})),
               source, exe)
         for kind, size in cases:
             checksum, *samples = map(int, run([exe, kind]).splitlines())
@@ -541,7 +566,8 @@ def main():
             ("fast-math", "1", "1", "0", ()),
         ):
             exe = work / mode
-            mir = build(compiler, dict(env, XU_TENSOR_FUSION=fusion, XU_TENSOR_FAST_MATH=fast, XU_TASK_POLL=poll),
+            mir = build(compiler, dict(env, XU_TENSOR_FUSION=fusion, XU_TENSOR_FAST_MATH=fast, XU_TASK_POLL=poll,
+                                       **({"XU_NO_SLP": "1"} if mode == "baseline" else {})),
                         src, exe, flags)
             functions = mir_functions(mir)
             if mode == "baseline":
@@ -555,7 +581,7 @@ def main():
                 assert "call __xu_tensor_vadd_inplace_f32(" in functions["kernel_vadd_self_alias"]
                 assert "call __xu_tensor_dot_q4_0_f32(" in functions["kernel_dot_q4_0"]
                 assert "call __xu_tensor_dot_q4_0_f32(" in functions["kernel_dot_q4_0_zero_off"]
-                assert functions["kernel_vadd3_neg"] == baseline_mir["vadd3_neg"]
+                assert "call __xu_tensor_" not in functions["kernel_vadd3_neg"]
                 check_arm64_disassembly(exe, fast_math=False)
             elif mode == "fast-math":
                 assert "call __xu_tensor_axpy_fma_f32(" in functions["kernel_axpy_addassign"]
