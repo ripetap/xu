@@ -451,16 +451,20 @@ pub struct LabelIndex {
     vals []int
     used []bool
     mask int
+    count int
 }
 
 pub fn label_index_take(idx $&LabelIndex) LabelIndex {
     mask := idx.mask
+    cnt := idx.count
     idx.mask = 0
+    idx.count = 0
     << LabelIndex{
         keys: core.slice_take($&idx.keys),
         vals: core.slice_take($&idx.vals),
         used: core.slice_take($&idx.used),
-        mask: mask
+        mask: mask,
+        count: cnt
     }
 }
 
@@ -478,7 +482,7 @@ pub fn label_index_new(min_cap int) LabelIndex {
     core.p28_sym_init_table_raw($&vals, cap)
     $used := []bool{}
     used.resize_zero(cap)
-    << LabelIndex{keys: keys, vals: vals, used: used, mask: cap - 1}
+    << LabelIndex{keys: keys, vals: vals, used: used, mask: cap - 1, count: 0}
 }
 
 pub fn label_index_clone(src &LabelIndex) LabelIndex {
@@ -499,7 +503,7 @@ pub fn label_index_clone(src &LabelIndex) LabelIndex {
         }
         vals.push(src.vals[i])
     }
-    << LabelIndex{keys: ~keys, vals: ~vals, used: ~used, mask: src.mask}
+    << LabelIndex{keys: ~keys, vals: ~vals, used: ~used, mask: src.mask, count: src.count}
 }
 
 fn label_hash(s &string) int {
@@ -517,7 +521,44 @@ fn label_hash(s &string) int {
     << h
 }
 
+fn (li $&LabelIndex) grow() {
+    old_cap := li.used.len
+    $new_cap := 16
+    if old_cap >= 16 {
+        new_cap = old_cap * 2
+    }
+    $keys := []string{}
+    keys.reserve(new_cap)
+    for _ in 0:new_cap {
+        keys.push("")
+    }
+    $vals := []int{}
+    core.p28_sym_init_table_raw($&vals, new_cap)
+    $used := []bool{}
+    used.resize_zero(new_cap)
+    new_mask := new_cap - 1
+    for oi in 0:old_cap {
+        if li.used[oi] {
+            k := core.string_take($&li.keys[oi])
+            $slot := label_hash(&k) & new_mask
+            while used[slot] {
+                slot = (slot + 1) & new_mask
+            }
+            used[slot] = true
+            keys[slot] = ~k
+            vals[slot] = li.vals[oi]
+        }
+    }
+    li.keys = ~keys
+    li.vals = ~vals
+    li.used = ~used
+    li.mask = new_mask
+}
+
 pub fn (li $&LabelIndex) put(key &string, v int) {
+    if li.used.len == 0 || (li.count + 1) * 2 > li.used.len {
+        li.grow()
+    }
     $i := label_hash(key) & li.mask
     while li.used[i] {
         if li.keys[i] == *key {
@@ -529,9 +570,13 @@ pub fn (li $&LabelIndex) put(key &string, v int) {
     li.used[i] = true
     li.keys[i] = core.str_clone_ref(key)
     li.vals[i] = v
+    li.count += 1
 }
 
 pub fn (li &LabelIndex) get(key &string) int {
+    if li.used.len == 0 {
+        << -1
+    }
     $i := label_hash(key) & li.mask
     while li.used[i] {
         if li.keys[i] == *key {
@@ -634,12 +679,120 @@ pub fn mfn_params_disjoint(f &MFn, p1 int, p2 int) bool {
     << mfn_param_is_excl(f, p1) || mfn_param_is_excl(f, p2)
 }
 
+pub fn block_succ_count(f &MFn, bi int) int {
+    if bi < 0 || bi >= f.blocks.len {
+        << 0
+    }
+    blk := &f.blocks[bi]
+    tk := blk.tkind
+    if tk == TKIND_JUMP { << 1 }
+    if tk == TKIND_BRANCH { << 2 }
+    if tk == TKIND_SWITCH {
+        sw := blk.tc
+        if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len {
+            off := f.switch_off[sw]
+            cnt := f.switch_len[sw]
+            if off >= 0 && cnt > 0 && off + cnt <= f.switch_tgts.len {
+                << 1 + cnt
+            }
+        }
+        << 1
+    }
+    << 0
+}
+
+pub fn block_succ_at(f &MFn, bi int, idx int) int {
+    if bi < 0 || bi >= f.blocks.len || idx < 0 {
+        << -1
+    }
+    blk := &f.blocks[bi]
+    tk := blk.tkind
+    if tk == TKIND_JUMP {
+        if idx == 0 { << blk.ta }
+        << -1
+    }
+    if tk == TKIND_BRANCH {
+        if idx == 0 { << blk.tb }
+        if idx == 1 { << blk.tc }
+        << -1
+    }
+    if tk == TKIND_SWITCH {
+        if idx == 0 { << blk.tb }
+        sw := blk.tc
+        if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len {
+            off := f.switch_off[sw]
+            cnt := f.switch_len[sw]
+            k := idx - 1
+            if off >= 0 && k >= 0 && k < cnt && off + k < f.switch_tgts.len {
+                << f.switch_tgts[off + k]
+            }
+        }
+        << -1
+    }
+    << -1
+}
+
+pub fn block_replace_succ(f $&MFn, bi int, old_t int, new_t int) bool {
+    if bi < 0 || bi >= f.blocks.len {
+        << false
+    }
+    $chg := false
+    tk := f.blocks[bi].tkind
+    if tk == TKIND_JUMP {
+        if f.blocks[bi].ta == old_t {
+            f.blocks[bi].ta = new_t
+            chg = true
+        }
+    } else if tk == TKIND_BRANCH {
+        if f.blocks[bi].tb == old_t {
+            f.blocks[bi].tb = new_t
+            chg = true
+        }
+        if f.blocks[bi].tc == old_t {
+            f.blocks[bi].tc = new_t
+            chg = true
+        }
+    } else if tk == TKIND_SWITCH {
+        if f.blocks[bi].tb == old_t {
+            f.blocks[bi].tb = new_t
+            chg = true
+        }
+        sw := f.blocks[bi].tc
+        if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len {
+            off := f.switch_off[sw]
+            cnt := f.switch_len[sw]
+            if off >= 0 && cnt > 0 && off + cnt <= f.switch_tgts.len {
+                for k in 0:cnt {
+                    if f.switch_tgts[off + k] == old_t {
+                        f.switch_tgts[off + k] = new_t
+                        chg = true
+                    }
+                }
+            }
+        }
+    }
+    << chg
+}
+
+pub fn block_term_reads_temp(blk &MBlock, t int) bool {
+    if t < 0 { << false }
+    tk := blk.tkind
+    if tk == TKIND_BRANCH || tk == TKIND_SWITCH {
+        << blk.ta == t
+    }
+    if tk == TKIND_RETURN {
+        << blk.ta == t || blk.tb == t
+    }
+    << false
+}
+
 pub fn mfn_reach_has_addr(f &MFn) bool {
     nb := f.blocks.len
     if nb == 0 { << false }
     $reach := []bool{}
+    reach.resize_zero(nb)
     $q := []int{}
-    for _ in 0:nb { reach.push(false) }
+    q.reserve(nb)
     reach[0] = true
     q.push(0)
     $qh := 0
@@ -651,32 +804,12 @@ pub fn mfn_reach_has_addr(f &MFn) bool {
             if f.instrs[ii].kind == MI_ADDR { << true }
             ii = f.instrs[ii].next
         }
-        tk := f.blocks[b].tkind
-        if tk == TKIND_JUMP {
-            s := f.blocks[b].ta
+        sc := block_succ_count(f, b)
+        for si in 0:sc {
+            s := block_succ_at(f, b, si)
             if s >= 0 && s < nb && !reach[s] {
                 reach[s] = true
                 q.push(s)
-            }
-        } else if tk == TKIND_BRANCH {
-            sb := f.blocks[b].tb
-            sc := f.blocks[b].tc
-            if sb >= 0 && sb < nb && !reach[sb] {
-                reach[sb] = true
-                q.push(sb)
-            }
-            if sc >= 0 && sc < nb && !reach[sc] {
-                reach[sc] = true
-                q.push(sc)
-            }
-        } else if tk == TKIND_SWITCH {
-            sw_s := switch_succs(f, b)
-            for si in 0:sw_s.len {
-                sv := sw_s[si]
-                if sv >= 0 && sv < nb && !reach[sv] {
-                    reach[sv] = true
-                    q.push(sv)
-                }
             }
         }
     }

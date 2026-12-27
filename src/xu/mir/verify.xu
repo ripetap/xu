@@ -22,6 +22,10 @@ fn vf_defines(k int) bool {
     << instr_defines_a(k)
 }
 
+fn vf_is_pre_late_phase(phase &string) bool {
+    << *phase == "post-lower" || *phase == "post-inline"
+}
+
 fn p29_vf_fn_name(f &MFn) string {
     if f.name.len > 0 { << core.str_clone_ref(&f.name) }
     << core.str_clone_ref(&f.label)
@@ -301,6 +305,9 @@ fn vf_check_instr(f &MFn, v128_sort &[]bool, phase &string, nt int, nc int, nl i
     } else if k == MI_CALL || k == MI_CRYPTO_CRC32 {
         vf_check_dst(f, phase, nt, bi, ii, k, ins.a, true, errs)
         if k == MI_CALL && ins.b != -1 {
+            if vf_is_pre_late_phase(phase) {
+                vf_push_err(errs, phase, f, "bb" + str(bi) + " instr " + str(ii) + " unexpected dual-def MI_CALL.b before reg2")
+            }
             vf_check_dst(f, phase, nt, bi, ii, k, ins.b, true, errs)
         }
         vf_check_margs(f, phase, nt, nc, bi, ii, ins.c, use_bi, use_ii, errs)
@@ -375,6 +382,9 @@ fn vf_bfs_reach(f &MFn, phase &string, nb int, nt int, nc int, reach $&[]bool, u
             }
             tb := blk.tb
             if tb != -1 {
+                if vf_is_pre_late_phase(phase) {
+                    vf_push_err(errs, phase, f, "bb" + str(bi) + " unexpected dual-return TKIND_RETURN.tb before reg2")
+                }
                 if !p29_vf_op_ok(tb, nt, nc) {
                     vf_push_err(errs, phase, f, "bb" + str(bi) + " TKIND_RETURN has invalid second return operand: " + str(tb))
                 } else if tb >= 0 && use_bi[tb] == -1 {
@@ -383,6 +393,9 @@ fn vf_bfs_reach(f &MFn, phase &string, nb int, nt int, nc int, reach $&[]bool, u
                 }
             }
         } else if tk == TKIND_SWITCH {
+            if vf_is_pre_late_phase(phase) {
+                vf_push_err(errs, phase, f, "bb" + str(bi) + " unexpected TKIND_SWITCH before jtab")
+            }
             ta := blk.ta
             if !p29_vf_op_ok(ta, nt, nc) {
                 vf_push_err(errs, phase, f, "bb" + str(bi) + " TKIND_SWITCH has invalid selector operand: " + str(ta))

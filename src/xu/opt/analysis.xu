@@ -2,6 +2,7 @@
 // Shared MIR optimization analyses: Cooper-Harvey-Kennedy dominator tree
 // with O(1) Euler-tour dominance queries and shared temp use counting.
 
+core #runtime/core
 #xu/mir
 
 pub struct DomTree {
@@ -58,66 +59,36 @@ fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
     }
     // 1. Iterative DFS postorder -> RPO
     $seen := []bool{}
+    seen.resize_zero(nb)
     $next_i := []int{}
+    next_i.resize_zero(nb)
     $rpo_idx := []int{}
+    core.p28_sym_init_table_raw($&rpo_idx, nb)
     $idom := []int{}
+    core.p28_sym_init_table_raw($&idom, nb)
     $tin := []int{}
+    core.p28_sym_init_table_raw($&tin, nb)
     $tout := []int{}
+    core.p28_sym_init_table_raw($&tout, nb)
     $rank := []int{}
-    for _ in 0:nb {
-        seen.push(false)
-        next_i.push(0)
-        rpo_idx.push(-1)
-        idom.push(-1)
-        tin.push(-1)
-        tout.push(-1)
-        rank.push(0)
-    }
+    rank.resize_zero(nb)
     $post := []int{}
+    post.reserve(nb)
     $stk := []int{}
+    stk.reserve(nb)
     stk.push(0)
     $sp := 1
     seen[0] = true
     while sp > 0 {
         b := stk[sp - 1]
-        tk := f.blocks[b].tkind
         ni := next_i[b]
-        $s := -1
-        $has_edge := false
-        if tk == mir.TKIND_JUMP {
-            if ni == 0 && dom_jump_returns(f, b, prune_noreturn) {
-                next_i[b] = 1
-                s = f.blocks[b].ta
-                has_edge = true
-            }
-        } else if tk == mir.TKIND_BRANCH {
-            if ni == 0 {
-                next_i[b] = 1
-                s = f.blocks[b].tb
-                has_edge = true
-            } else if ni == 1 {
-                next_i[b] = 2
-                s = f.blocks[b].tc
-                has_edge = true
-            }
-        } else if tk == mir.TKIND_SWITCH {
-            if ni == 0 {
-                next_i[b] = 1
-                s = f.blocks[b].tb
-                has_edge = true
-            } else {
-                sw := f.blocks[b].tc
-                if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len && (ni - 1) < f.switch_len[sw] {
-                    t_idx := f.switch_off[sw] + (ni - 1)
-                    if t_idx >= 0 && t_idx < f.switch_tgts.len {
-                        next_i[b] = ni + 1
-                        s = f.switch_tgts[t_idx]
-                        has_edge = true
-                    }
-                }
-            }
+        $sc := 0
+        if !prune_noreturn || f.blocks[b].tkind != mir.TKIND_JUMP || dom_jump_returns(f, b, true) {
+            sc = mir.block_succ_count(f, b)
         }
-        if has_edge {
+        if ni < sc {
+            next_i[b] = ni + 1
+            s := mir.block_succ_at(f, b, ni)
             if s >= 0 && s < nb && !seen[s] {
                 seen[s] = true
                 if sp < stk.len { stk[sp] = s } else { stk.push(s) }
@@ -130,6 +101,7 @@ fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
     }
     nreach := post.len
     $rpo := []int{}
+    rpo.reserve(nreach)
     for i in 0:nreach {
         b := post[nreach - 1 - i]
         rpo.push(b)
@@ -138,54 +110,29 @@ fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
 
     // 2. Flat CSR predecessor lists for reachable blocks
     $pred_head := []int{}
-    for _ in 0:nb { pred_head.push(-1) }
+    core.p28_sym_init_table_raw($&pred_head, nb)
     $pred_from := []int{}
     $pred_next := []int{}
+    pred_from.reserve(nb * 2)
+    pred_next.reserve(nb * 2)
     for i in 0:nreach {
         b := rpo[i]
         tk := f.blocks[b].tkind
-        if tk == mir.TKIND_JUMP {
-            if !dom_jump_returns(f, b, prune_noreturn) { -> }
-            s := f.blocks[b].ta
+        if tk == mir.TKIND_JUMP && !dom_jump_returns(f, b, prune_noreturn) {
+            ->
+        }
+        sc := mir.block_succ_count(f, b)
+        $prev_b := -1
+        for si in 0:sc {
+            s := mir.block_succ_at(f, b, si)
+            if tk == mir.TKIND_BRANCH && si == 1 && s == prev_b {
+                ->
+            }
+            prev_b = s
             if s >= 0 && s < nb && rpo_idx[s] >= 0 {
                 pred_next.push(pred_head[s])
                 pred_from.push(b)
                 pred_head[s] = pred_from.len - 1
-            }
-        } else if tk == mir.TKIND_BRANCH {
-            sb := f.blocks[b].tb
-            if sb >= 0 && sb < nb && rpo_idx[sb] >= 0 {
-                pred_next.push(pred_head[sb])
-                pred_from.push(b)
-                pred_head[sb] = pred_from.len - 1
-            }
-            sc := f.blocks[b].tc
-            if sc >= 0 && sc < nb && sc != sb && rpo_idx[sc] >= 0 {
-                pred_next.push(pred_head[sc])
-                pred_from.push(b)
-                pred_head[sc] = pred_from.len - 1
-            }
-        } else if tk == mir.TKIND_SWITCH {
-            def_t := f.blocks[b].tb
-            if def_t >= 0 && def_t < nb && rpo_idx[def_t] >= 0 {
-                pred_next.push(pred_head[def_t])
-                pred_from.push(b)
-                pred_head[def_t] = pred_from.len - 1
-            }
-            sw := f.blocks[b].tc
-            if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len {
-                off := f.switch_off[sw]
-                cnt := f.switch_len[sw]
-                if off >= 0 && cnt > 0 && off + cnt <= f.switch_tgts.len {
-                    for k in 0:cnt {
-                        sv := f.switch_tgts[off + k]
-                        if sv >= 0 && sv < nb && rpo_idx[sv] >= 0 {
-                            pred_next.push(pred_head[sv])
-                            pred_from.push(b)
-                            pred_head[sv] = pred_from.len - 1
-                        }
-                    }
-                }
             }
         }
     }
@@ -219,9 +166,11 @@ fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
 
     // 4. Build dominator tree children CSR and iterative Euler tour tin/tout
     $child_head := []int{}
-    for _ in 0:nb { child_head.push(-1) }
+    core.p28_sym_init_table_raw($&child_head, nb)
     $child_val := []int{}
     $child_next := []int{}
+    child_val.reserve(nreach)
+    child_next.reserve(nreach)
     for i in 1:nreach {
         b := rpo[i]
         p := idom[b]
@@ -233,6 +182,7 @@ fn dom_tree_build_ex(f &mir.MFn, prune_noreturn bool) DomTree {
     }
 
     $cur_edge := []int{}
+    cur_edge.reserve(nb)
     for b in 0:nb { cur_edge.push(child_head[b]) }
     $timer := 0
     stk[0] = 0
@@ -307,45 +257,22 @@ pub fn blk_dominates_bfs(f &mir.MFn, d int, target int) bool {
         << false
     }
     $vis := []bool{}
-    for _ in 0:nb {
-        vis.push(false)
-    }
+    vis.resize_zero(nb)
     vis[0] = true
     $q := []int{}
+    q.reserve(nb)
     q.push(0)
     $qh := 0
     while qh < q.len {
         cur := q[qh]
         qh += 1
-        tk := f.blocks[cur].tkind
-        if tk == mir.TKIND_JUMP {
-            s := f.blocks[cur].ta
+        sc := mir.block_succ_count(f, cur)
+        for si in 0:sc {
+            s := mir.block_succ_at(f, cur, si)
             if s == target { << false }
             if s >= 0 && s < nb && s != d && !vis[s] {
                 vis[s] = true
                 q.push(s)
-            }
-        } else if tk == mir.TKIND_BRANCH {
-            sb := f.blocks[cur].tb
-            sc := f.blocks[cur].tc
-            if sb == target || sc == target { << false }
-            if sb >= 0 && sb < nb && sb != d && !vis[sb] {
-                vis[sb] = true
-                q.push(sb)
-            }
-            if sc >= 0 && sc < nb && sc != d && !vis[sc] {
-                vis[sc] = true
-                q.push(sc)
-            }
-        } else if tk == mir.TKIND_SWITCH {
-            sw := mir.switch_succs(f, cur)
-            for si in 0:sw.len {
-                sv := sw[si]
-                if sv == target { << false }
-                if sv >= 0 && sv < nb && sv != d && !vis[sv] {
-                    vis[sv] = true
-                    q.push(sv)
-                }
             }
         }
     }
@@ -355,41 +282,22 @@ pub fn blk_dominates_bfs(f &mir.MFn, d int, target int) bool {
 pub fn opt_reach_blocks(f &mir.MFn) []bool {
     nb := f.blocks.len
     $reach := []bool{}
-    for _ in 0:nb { reach.push(false) }
+    reach.resize_zero(nb)
     if nb == 0 { << reach }
     $q := []int{}
+    q.reserve(nb)
     reach[0] = true
     q.push(0)
     $qh := 0
     while qh < q.len {
         b := q[qh]
         qh += 1
-        tk := f.blocks[b].tkind
-        if tk == mir.TKIND_JUMP {
-            ta := f.blocks[b].ta
-            if ta >= 0 && ta < nb && !reach[ta] {
-                reach[ta] = true
-                q.push(ta)
-            }
-        } else if tk == mir.TKIND_BRANCH {
-            tb := f.blocks[b].tb
-            if tb >= 0 && tb < nb && !reach[tb] {
-                reach[tb] = true
-                q.push(tb)
-            }
-            tc := f.blocks[b].tc
-            if tc >= 0 && tc < nb && !reach[tc] {
-                reach[tc] = true
-                q.push(tc)
-            }
-        } else if tk == mir.TKIND_SWITCH {
-            sw := mir.switch_succs(f, b)
-            for si in 0:sw.len {
-                sv := sw[si]
-                if sv >= 0 && sv < nb && !reach[sv] {
-                    reach[sv] = true
-                    q.push(sv)
-                }
+        sc := mir.block_succ_count(f, b)
+        for si in 0:sc {
+            s := mir.block_succ_at(f, b, si)
+            if s >= 0 && s < nb && !reach[s] {
+                reach[s] = true
+                q.push(s)
             }
         }
     }
@@ -435,20 +343,20 @@ pub fn opt_cyclic_blocks(f &mir.MFn) []bool {
     nb := f.blocks.len
     $cyclic := []bool{}
     if nb == 0 { << cyclic }
+    cyclic.resize_zero(nb)
     $disc := []int{}
+    core.p28_sym_init_table_raw($&disc, nb)
     $low := []int{}
+    low.resize_zero(nb)
     $on_stk := []bool{}
+    on_stk.resize_zero(nb)
     $next_e := []int{}
-    for _ in 0:nb {
-        cyclic.push(false)
-        disc.push(-1)
-        low.push(0)
-        on_stk.push(false)
-        next_e.push(0)
-    }
+    next_e.resize_zero(nb)
     $dfs_stk := []int{}
+    dfs_stk.reserve(nb)
     $dfs_sp := 0
     $tarj_stk := []int{}
+    tarj_stk.reserve(nb)
     $tarj_sp := 0
     $timer := 0
     for start in 0:nb {
@@ -463,44 +371,11 @@ pub fn opt_cyclic_blocks(f &mir.MFn) []bool {
         on_stk[start] = true
         while dfs_sp > 0 {
             u := dfs_stk[dfs_sp - 1]
-            tk := f.blocks[u].tkind
             ni := next_e[u]
-            $s := -1
-            $has_edge := false
-            if tk == mir.TKIND_JUMP {
-                if ni == 0 {
-                    next_e[u] = 1
-                    s = f.blocks[u].ta
-                    has_edge = true
-                }
-            } else if tk == mir.TKIND_BRANCH {
-                if ni == 0 {
-                    next_e[u] = 1
-                    s = f.blocks[u].tb
-                    has_edge = true
-                } else if ni == 1 {
-                    next_e[u] = 2
-                    s = f.blocks[u].tc
-                    has_edge = true
-                }
-            } else if tk == mir.TKIND_SWITCH {
-                if ni == 0 {
-                    next_e[u] = 1
-                    s = f.blocks[u].tb
-                    has_edge = true
-                } else {
-                    sw := f.blocks[u].tc
-                    if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len && (ni - 1) < f.switch_len[sw] {
-                        t_idx := f.switch_off[sw] + (ni - 1)
-                        if t_idx >= 0 && t_idx < f.switch_tgts.len {
-                            next_e[u] = ni + 1
-                            s = f.switch_tgts[t_idx]
-                            has_edge = true
-                        }
-                    }
-                }
-            }
-            if has_edge {
+            sc := mir.block_succ_count(f, u)
+            if ni < sc {
+                next_e[u] = ni + 1
+                s := mir.block_succ_at(f, u, ni)
                 if s >= 0 && s < nb {
                     if s == u {
                         cyclic[u] = true
@@ -546,4 +421,243 @@ pub fn opt_cyclic_blocks(f &mir.MFn) []bool {
         }
     }
     << cyclic
+}
+
+// Reusable per-function analysis cache keyed by (cfg_epoch, ir_epoch).
+pub struct FnAnalysis {
+    pub cfg_epoch int
+    pub ir_epoch int
+    pub dom_epoch int
+    pub loop_epoch int
+    pub pred_epoch int
+    pub def_epoch int
+    pub backedge_epoch int
+    pub has_backedge bool
+    pub dt DomTree
+    pub loops []mir.LoopInfo
+    pub nb int
+    pub reach []bool
+    pub npred []int
+    pub pred1 []int
+    pub pred_head []int
+    pub pred_from []int
+    pub pred_next []int
+    pub nt int
+    pub def_cnt []int
+    pub def_ii []int
+    pub def_blk []int
+    pub use_cnt []int
+}
+
+pub fn fn_analysis_new() FnAnalysis {
+    << FnAnalysis{
+        cfg_epoch: 1,
+        ir_epoch: 1,
+        dom_epoch: 0,
+        loop_epoch: 0,
+        pred_epoch: 0,
+        def_epoch: 0,
+        backedge_epoch: 0,
+        has_backedge: false,
+        dt: dom_tree_new(),
+        loops: []mir.LoopInfo{},
+        nb: 0,
+        reach: []bool{},
+        npred: []int{},
+        pred1: []int{},
+        pred_head: []int{},
+        pred_from: []int{},
+        pred_next: []int{},
+        nt: 0,
+        def_cnt: []int{},
+        def_ii: []int{},
+        def_blk: []int{},
+        use_cnt: []int{}
+    }
+}
+
+pub fn (fa $&FnAnalysis) reset_for_fn() {
+    fa.cfg_epoch += 1
+    fa.ir_epoch += 1
+}
+
+pub fn (fa $&FnAnalysis) invalidate_ir() {
+    fa.ir_epoch += 1
+}
+
+pub fn (fa $&FnAnalysis) invalidate_cfg() {
+    fa.cfg_epoch += 1
+    fa.ir_epoch += 1
+}
+
+pub fn (fa $&FnAnalysis) ensure_preds(f &mir.MFn) {
+    if fa.pred_epoch == fa.cfg_epoch && fa.nb == f.blocks.len {
+        <<
+    }
+    nb := f.blocks.len
+    fa.nb = nb
+    fa.reach = opt_reach_blocks(f)
+    fa.npred = []int{}
+    fa.pred1 = []int{}
+    fa.pred_head = []int{}
+    fa.pred_from = []int{}
+    fa.pred_next = []int{}
+    if nb > 0 {
+        fa.npred.resize_zero(nb)
+        core.p28_sym_init_table_raw($&fa.pred1, nb)
+        core.p28_sym_init_table_raw($&fa.pred_head, nb)
+        fa.pred_from.reserve(nb * 2)
+        fa.pred_next.reserve(nb * 2)
+        for bi in 0:nb {
+            if !fa.reach[bi] { -> }
+            sc := mir.block_succ_count(f, bi)
+            for si in 0:sc {
+                s := mir.block_succ_at(f, bi, si)
+                if s >= 0 && s < nb {
+                    fa.npred[s] = fa.npred[s] + 1
+                    if fa.npred[s] == 1 {
+                        fa.pred1[s] = bi
+                    } else {
+                        fa.pred1[s] = -1
+                    }
+                    fa.pred_next.push(fa.pred_head[s])
+                    fa.pred_from.push(bi)
+                    fa.pred_head[s] = fa.pred_from.len - 1
+                }
+            }
+        }
+    }
+    fa.pred_epoch = fa.cfg_epoch
+}
+
+pub fn (fa $&FnAnalysis) ensure_dom(f &mir.MFn) {
+    if fa.dom_epoch == fa.cfg_epoch && fa.dt.nb == f.blocks.len {
+        <<
+    }
+    fa.dt = dom_tree_build(f)
+    fa.dom_epoch = fa.cfg_epoch
+}
+
+pub fn (fa $&FnAnalysis) ensure_backedge(f &mir.MFn) bool {
+    if fa.backedge_epoch == fa.cfg_epoch {
+        << fa.has_backedge
+    }
+    fa.has_backedge = pm_fn_has_backedge(f)
+    fa.backedge_epoch = fa.cfg_epoch
+    << fa.has_backedge
+}
+
+pub fn (fa $&FnAnalysis) ensure_loops(f &mir.MFn) {
+    if fa.loop_epoch == fa.cfg_epoch {
+        <<
+    }
+    fa.loops = mir.find_loops(f, false)
+    fa.loop_epoch = fa.cfg_epoch
+    fa.has_backedge = fa.loops.len > 0
+    fa.backedge_epoch = fa.cfg_epoch
+}
+
+fn fa_inc_use(use_cnt $&[]int, nt int, v int) {
+    if v >= 0 && v < nt {
+        use_cnt[v] = use_cnt[v] + 1
+    }
+}
+
+pub fn (fa $&FnAnalysis) ensure_defs(f &mir.MFn) {
+    if fa.def_epoch == fa.ir_epoch && fa.nt == f.temps.len {
+        <<
+    }
+    nt := f.temps.len
+    fa.nt = nt
+    fa.def_cnt = []int{}
+    fa.def_ii = []int{}
+    fa.def_blk = []int{}
+    fa.use_cnt = []int{}
+    if nt > 0 {
+        fa.def_cnt.resize_zero(nt)
+        core.p28_sym_init_table_raw($&fa.def_ii, nt)
+        core.p28_sym_init_table_raw($&fa.def_blk, nt)
+        fa.use_cnt.resize_zero(nt)
+        for bi in 0:f.blocks.len {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                k := ins.kind
+                if mir.instr_defines_a(k) && ins.a >= 0 && ins.a < nt {
+                    t := ins.a
+                    fa.def_cnt[t] = fa.def_cnt[t] + 1
+                    if fa.def_cnt[t] == 1 {
+                        fa.def_ii[t] = ii
+                        fa.def_blk[t] = bi
+                    } else {
+                        fa.def_ii[t] = -1
+                        fa.def_blk[t] = -1
+                    }
+                }
+                if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                    tb := ins.b
+                    fa.def_cnt[tb] = fa.def_cnt[tb] + 1
+                    if fa.def_cnt[tb] == 1 {
+                        fa.def_ii[tb] = ii
+                        fa.def_blk[tb] = bi
+                    } else {
+                        fa.def_ii[tb] = -1
+                        fa.def_blk[tb] = -1
+                    }
+                }
+                if k == mir.MI_COPY || k == mir.MI_STORE_LOCAL || k == mir.MI_LOAD_PTR || k == mir.MI_VOLATILE_LOAD || k == mir.MI_VLOAD128 || k == mir.MI_VEXTRACT || k == mir.MI_CALL_IND {
+                    fa_inc_use($&fa.use_cnt, nt, ins.b)
+                } else if k == mir.MI_STORE_PTR || k == mir.MI_VOLATILE_STORE || k == mir.MI_VSTORE128 {
+                    fa_inc_use($&fa.use_cnt, nt, ins.a)
+                    fa_inc_use($&fa.use_cnt, nt, ins.b)
+                } else if k == mir.MI_UN {
+                    fa_inc_use($&fa.use_cnt, nt, ins.c)
+                } else if k == mir.MI_BIN || k == mir.MI_VBIN128 {
+                    fa_inc_use($&fa.use_cnt, nt, ins.c)
+                    fa_inc_use($&fa.use_cnt, nt, ins.d)
+                } else if k == mir.MI_SELECT || k == mir.MI_MADD || k == mir.MI_MSUB {
+                    fa_inc_use($&fa.use_cnt, nt, ins.b)
+                    fa_inc_use($&fa.use_cnt, nt, ins.c)
+                    fa_inc_use($&fa.use_cnt, nt, ins.d)
+                } else if k == mir.MI_VPACK128 {
+                    fa_inc_use($&fa.use_cnt, nt, ins.b)
+                    if ins.d != 0 { fa_inc_use($&fa.use_cnt, nt, ins.c) }
+                }
+                if k == mir.MI_CALL || k == mir.MI_CALL_IND || k == mir.MI_ASM {
+                    $ap := ins.c
+                    while ap >= 0 && ap < f.margs.len {
+                        fa_inc_use($&fa.use_cnt, nt, f.margs[ap].v)
+                        ap = f.margs[ap].next
+                    }
+                }
+                ii = ins.next
+            }
+            tk := f.blocks[bi].tkind
+            if tk == mir.TKIND_BRANCH || tk == mir.TKIND_SWITCH {
+                fa_inc_use($&fa.use_cnt, nt, f.blocks[bi].ta)
+            } else if tk == mir.TKIND_RETURN {
+                fa_inc_use($&fa.use_cnt, nt, f.blocks[bi].ta)
+                fa_inc_use($&fa.use_cnt, nt, f.blocks[bi].tb)
+            }
+        }
+    }
+    fa.def_epoch = fa.ir_epoch
+}
+
+pub fn (fa $&FnAnalysis) trim_scratch() {
+    fa.reset_for_fn()
+    fa.dt = dom_tree_new()
+    fa.loops = []mir.LoopInfo{}
+    fa.nb = 0
+    if fa.reach.len > 1024 { fa.reach = []bool{} }
+    if fa.npred.len > 1024 { fa.npred = []int{} }
+    if fa.pred1.len > 1024 { fa.pred1 = []int{} }
+    if fa.pred_head.len > 1024 { fa.pred_head = []int{} }
+    if fa.pred_from.len > 2048 { fa.pred_from = []int{} }
+    if fa.pred_next.len > 2048 { fa.pred_next = []int{} }
+    fa.nt = 0
+    if fa.def_cnt.len > 1024 { fa.def_cnt = []int{} }
+    if fa.def_ii.len > 1024 { fa.def_ii = []int{} }
+    if fa.def_blk.len > 1024 { fa.def_blk = []int{} }
+    if fa.use_cnt.len > 1024 { fa.use_cnt = []int{} }
 }

@@ -1510,6 +1510,9 @@ pub fn opt_sink_local_iv_step(f $&mir.MFn) bool {
             if mir.fold_defines(k) && ins.a >= 0 && ins.a < nt {
                 def_cnt[ins.a] = def_cnt[ins.a] + 1
             }
+            if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                def_cnt[ins.b] = def_cnt[ins.b] + 1
+            }
             if k == mir.MI_ADDR && ins.b >= 0 && ins.b < nl {
                 addr_taken[ins.b] = true
             } else if k == mir.MI_LOAD_LOCAL && ins.c > 0 && ins.b >= 0 && ins.b < nl {
@@ -1775,6 +1778,9 @@ pub fn opt_sink_single_use_loads(f $&mir.MFn) bool {
         tk := f.blocks[bi].tkind
         if tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN || tk == mir.TKIND_SWITCH {
             ssul_mark_use(f.blocks[bi].ta, -2, -1, $&ucnt, $&ublk, $&uii, $&used_multi_blk)
+            if tk == mir.TKIND_RETURN && f.blocks[bi].tb >= 0 {
+                ssul_mark_use(f.blocks[bi].tb, -2, -1, $&ucnt, $&ublk, $&uii, $&used_multi_blk)
+            }
         }
     }
     $changed := false
@@ -1786,8 +1792,6 @@ pub fn opt_sink_single_use_loads(f $&mir.MFn) bool {
             ii = f.instrs[ii].next
         }
         if ord.len < 3 { -> }
-        tk_b := f.blocks[bi].tkind
-        ta_b := f.blocks[bi].ta
         $blk_dirty := false
         $idx := ord.len - 2
         while idx >= 0 {
@@ -1830,7 +1834,7 @@ pub fn opt_sink_single_use_loads(f $&mir.MFn) bool {
                                            (uk == mir.MI_STORE_LOCAL && u_ins.b == t && u_ins.d != 16)
                             if consumer_ok {
                                 $base_live_after := used_multi_blk[base_t]
-                                if !base_live_after && (tk_b == mir.TKIND_BRANCH || tk_b == mir.TKIND_RETURN || tk_b == mir.TKIND_SWITCH) && ta_b == base_t {
+                                if !base_live_after && mir.block_term_reads_temp(&f.blocks[bi], base_t) {
                                     base_live_after = true
                                 }
                                 if !base_live_after {
