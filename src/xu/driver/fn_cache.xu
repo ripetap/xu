@@ -1526,7 +1526,11 @@ fn fn_cache_plan_unit(
     $user_inl := []bool{}
     for _ in 0:nf { user_inl.push(false) }
     for fi in 0:nf {
-        if in_domain[fi] { -> }
+        if allow_user_pkgs {
+            if eligible[fi] { -> }
+        } else if in_domain[fi] {
+            ->
+        }
         mf := &mir_unit.fns[fi]
         for ii in 0:mf.instrs.len {
             if mf.instrs[ii].kind == mir.MI_CALL {
@@ -1552,7 +1556,13 @@ fn fn_cache_plan_unit(
         }
     }
     for fi in 0:nf {
-        if eligible[fi] && user_inl2[fi] && mir_unit.fns[fi].instrs.len < FN_CACHE_INLINE_MIN_INSTRS {
+        if !eligible[fi] { -> }
+        mf := &mir_unit.fns[fi]
+        if user_inl2[fi] && mf.instrs.len < FN_CACHE_INLINE_MIN_INSTRS {
+            eligible[fi] = false
+        } else if allow_user_pkgs && !mf.is_pub && !mf.is_weak && !mf.is_exported &&
+                  mf.blocks.len == 1 && mf.blocks[0].tkind == mir.TKIND_RETURN && mf.instrs.len <= 240 {
+            // Keep private single-block helpers eligible for single-call inlining identically on cold and warm builds.
             eligible[fi] = false
         }
     }
