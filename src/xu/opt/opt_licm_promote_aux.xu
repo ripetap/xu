@@ -634,7 +634,7 @@ fn lp_desc_hdr_unmodified_to(f &mir.MFn, w $&LicmWork, from_blk int, from_ii int
     nb := f.blocks.len
     if from_blk < 0 || from_blk >= nb { << false }
     if from_blk == target { << true }
-    if target < 0 || target >= nb || target == avoid || !w.reach[target] { << true }
+    if target < 0 || target >= nb || target == avoid || target >= w.reach.len || !w.reach[target] { << true }
     $can_reach := []bool{}
     for _ in 0:nb {
         can_reach.push(false)
@@ -647,7 +647,7 @@ fn lp_desc_hdr_unmodified_to(f &mir.MFn, w $&LicmWork, from_blk int, from_ii int
         cur := bq[bqh]
         bqh += 1
         for p in 0:nb {
-            if !w.reach[p] || p == avoid || can_reach[p] { -> }
+            if p >= w.reach.len || !w.reach[p] || p == avoid || can_reach[p] { -> }
             tk := f.blocks[p].tkind
             if (tk == mir.TKIND_JUMP && f.blocks[p].ta == cur) ||
                (tk == mir.TKIND_BRANCH && (f.blocks[p].tb == cur || f.blocks[p].tc == cur)) {
@@ -742,7 +742,7 @@ fn lp_is_slice_len_temp(f &mir.MFn, w $&LicmWork, v0 int, db int, dr int, doff i
     if lins.b < 0 || lins.b >= w.desc_root.len || w.desc_root[lins.b] != dr { << false }
     if w.desc_off[lins.b] + lins.c != doff + 8 { << false }
     vblk := w.def_blk[v]
-    if vblk < 0 || !w.reach[vblk] { << false }
+    if vblk < 0 || vblk >= w.reach.len || !w.reach[vblk] { << false }
     // Verify vblk dominates db via unique-predecessor chain (without mutating w.dom_cache).
     $cur := db
     $dom_ok := vblk == db
@@ -751,7 +751,7 @@ fn lp_is_slice_len_temp(f &mir.MFn, w $&LicmWork, v0 int, db int, dr int, doff i
             $np := 0
             $up := -1
             for p in 0:f.blocks.len {
-                if !w.reach[p] { -> }
+                if p >= w.reach.len || !w.reach[p] { -> }
                 tk := f.blocks[p].tkind
                 if (tk == mir.TKIND_JUMP && f.blocks[p].ta == cur) ||
                    (tk == mir.TKIND_BRANCH && (f.blocks[p].tb == cur || f.blocks[p].tc == cur)) {
@@ -863,7 +863,7 @@ fn lp_slice_safe_bytes(f &mir.MFn, w $&LicmWork, lp &mir.LoopInfo, dptr int, sde
     }
     $esize := 0
     for bi in 0:f.blocks.len {
-        if !w.reach[bi] { -> }
+        if bi >= w.reach.len || !w.reach[bi] { -> }
         $ii := f.blocks[bi].head
         while ii >= 0 {
             ins := &f.instrs[ii]
@@ -900,7 +900,7 @@ fn lp_slice_safe_bytes(f &mir.MFn, w $&LicmWork, lp &mir.LoopInfo, dptr int, sde
     // Note: lp_is_slice_len_temp walks unique predecessors so w.dom_cache stays dedicated to target = lp.header.
     $best_k := 0
     for db in 0:f.blocks.len {
-        if !w.reach[db] || db == lp.header || (db < lp.body.len && lp.body[db]) { -> }
+        if db >= w.reach.len || !w.reach[db] || db == lp.header || (db < lp.body.len && lp.body[db]) { -> }
         if f.blocks[db].tkind != mir.TKIND_BRANCH { -> }
         if !licm_dom(f, db, lp.header, w) { -> }
         tb := f.blocks[db].tb

@@ -609,7 +609,7 @@ fn (w $&Lw) lower_iface_call(p &ast.Program, tp &types.TypedProgram, n int) int 
     bx := w.iface_word(p, tp, recv)
     w.store_local(bxslot, 0, bx)
     $bx_uid := -1
-    if w.okp >= 0 && w.fresh_temp(p, tp, recv) && expr_chain_may_unwind(p, tp, p.nodes[n].b) {
+    if w.fresh_temp(p, tp, recv) && expr_chain_may_unwind(p, tp, p.nodes[n].b) {
         bx_uid = w.anf_hold_owned_val(tp, bx, ity)
     }
     $args := []int{}

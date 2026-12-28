@@ -848,7 +848,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         t_stage0 = now_ns()
     }
     if tgt_arch == target.ARCH_WASM {
-        if codegen.emit_wasm_module_sized(&mir_unit, $&cb, "_xu_main", wasm_exports, tgt_os == target.OS_WASI, eff_strip, $&fn_byte_sizes) > 0 {
+        if codegen.emit_wasm_module_sized_caps(&mir_unit, $&cb, "_xu_main", wasm_exports, tgt_os == target.OS_WASI, eff_strip, !no_sse, $&fn_byte_sizes) > 0 {
             <<< 1
         }
         if need_size_info && !emit_size_report_and_gate(size_cfg, target.target_name(target_code), cb.len(), &fn_labels, &fn_byte_sizes, &attr_parents, &attr_reasons) {

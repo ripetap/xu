@@ -1351,6 +1351,9 @@ fn sched_m_loop(wid int) {
             if wid > 0 && atomic_load(c_ptr(mt + MT_MAIN_READY)) != 0 && ((atomic_load(c_ptr(mt + MT_IDLE_MASK)) & 1) != 0 || netpoll_blocking_wid(s) == 0) {
                 mt_wake_m0_seq(mt, wid)
             }
+            if wid == 0 && nx == ld(mt + MT_MAIN_TASK) && atomic_load(c_ptr(mt + MT_TOTAL_RUNNABLE)) == 0 {
+                sched_stack_shrink_m_local(s, ms)
+            }
             rt_syscall(SYS_TASK_SWITCH, g0, nx, 0, 0, 0, 0)
             ->
         }
@@ -1385,6 +1388,7 @@ fn sched_m_loop(wid int) {
                     ->
                 }
             }
+            sched_stack_shrink_m_local(s, ms)
             woke := netpoll_poll_mt(s, mt, wid, true)
             if woke {
                 _ := atomic_add(c_ptr(mt + MT_WAKE_SEQ), 1)

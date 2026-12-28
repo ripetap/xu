@@ -236,7 +236,7 @@ fn (w $&Lw) host_call(p &ast.Program, tp &types.TypedProgram, n int, code int) i
         arg_nodes.push(arg)
         vals.push(av)
         $uid := -1
-        if w.okp >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+        if expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
             uid = w.anf_hold_host_temp(p, tp, arg, av)
         }
         arg_uids.push(uid)

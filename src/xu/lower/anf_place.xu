@@ -188,10 +188,54 @@ fn (w $&Lw) anf_root_eval_base(p &ast.Program, tp &types.TypedProgram, n int) An
     << pl
 }
 
+fn (w &Lw) anf_pure_rhs_preserves_key(p &ast.Program, tp &types.TypedProgram, n int, kid int, depth int) bool {
+    if n < 0 || depth > 32 { << false }
+    k := p.nodes[n].kind
+    if k == ast.NK_INT || k == ast.NK_FLOAT || k == ast.NK_BOOL || k == ast.NK_STR { << true }
+    if k == ast.NK_IDENT {
+        id := tp.local_of(n)
+        << id >= 0 && tp.call_of(n) < 0 && !(id == kid && tp.clone_of(n) == 2)
+    }
+    if k == ast.NK_BIN_OP {
+        << tp.type_of(n) != 3 && tp.call_of(n) < 0 &&
+           w.anf_pure_rhs_preserves_key(p, tp, p.nodes[n].a, kid, depth + 1) &&
+           w.anf_pure_rhs_preserves_key(p, tp, p.nodes[n].b, kid, depth + 1)
+    }
+    if k == ast.NK_UN_OP {
+        op := p.nodes[n].ival
+        << (op == ast.UN_NEG || op == ast.UN_NOT) && tp.call_of(n) < 0 &&
+           w.anf_pure_rhs_preserves_key(p, tp, p.nodes[n].a, kid, depth + 1)
+    }
+    if k == ast.NK_CAST {
+        << tp.type_of(n) != 3 && tp.call_of(n) < 0 &&
+           w.anf_pure_rhs_preserves_key(p, tp, p.nodes[n].a, kid, depth + 1)
+    }
+    << false
+}
+
+fn (w $&Lw) anf_borrowed_str_key_ok(p &ast.Program, tp &types.TypedProgram, target int, rhs int) bool {
+    if target < 0 || p.nodes[target].kind != ast.NK_INDEX || (tp.call_of(target) != -77 && tp.call_of(target) != -78) {
+        << false
+    }
+    recv := p.nodes[target].a
+    key := p.nodes[target].b
+    if recv < 0 || key < 0 || p.nodes[recv].kind != ast.NK_IDENT || tp.local_of(recv) < 0 || p.nodes[key].kind != ast.NK_IDENT {
+        << false
+    }
+    kid := tp.local_of(key)
+    if kid < 0 || !w.owns(kid) || w.local_type(tp, kid) != 3 { << false }
+    if w.byref(w.ensure_local(tp, kid)) { << false }
+    << w.anf_pure_rhs_preserves_key(p, tp, rhs, kid, 0)
+}
+
 // Phase 1: Walk place AST `n` in strict source L-to-R order, saving only value
 // coordinates (index integers, map keys, explicit pointer values) into local
 // slots. Never loads a container's interior buffer pointer.
 fn (w $&Lw) prepare_anf_place(p &ast.Program, tp &types.TypedProgram, n int) AnfPlace {
+    << w.prepare_anf_place_ex(p, tp, n, false)
+}
+
+fn (w $&Lw) prepare_anf_place_ex(p &ast.Program, tp &types.TypedProgram, n int, borrow_outer_key bool) AnfPlace {
     if n < 0 {
         << anf_place_empty()
     }
@@ -368,7 +412,7 @@ fn (w $&Lw) prepare_anf_place(p &ast.Program, tp &types.TypedProgram, n int) Anf
             if kty == 3 {
                 kv = w.base_addr(p, tp, key)
                 k_lit = p.nodes[key].kind == ast.NK_STR
-                if !k_lit {
+                if !k_lit && !borrow_outer_key {
                     k_fresh = w.fresh_str(p, tp, key)
                     if !k_fresh {
                         kv = w.clone_value(tp, kv, 3)
@@ -1027,7 +1071,8 @@ fn (w $&Lw) lower_assign_inner(p &ast.Program, tp &types.TypedProgram, s int) {
     //   1. Prepare LHS coordinates in strict L-to-R order (no interior buffer pointers loaded).
     //   2. Evaluate RHS completely (may grow slices, rehash maps, or throw `>>`).
     //   3. Materialize target address strictly AFTER RHS and perform store / op=.
-    pl := w.prepare_anf_place(p, tp, target)
+    borrow_key := w.anf_borrowed_str_key_ok(p, tp, target, p.nodes[s].b)
+    pl := w.prepare_anf_place_ex(p, tp, target, borrow_key)
 
     nsteps := pl.steps.len
     if nsteps > 0 {

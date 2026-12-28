@@ -838,9 +838,10 @@ fn ifc_has_sdiv_diamond(f &mir.MFn) bool {
 // Fold sign-normalizing truncating signed-division diamonds:
 //   br (x >= 0), T, E
 //   T: q1 = div x, d [u]; store l, q1; jump J
-//   E: nx = sub 0, x; q2 = div nx, d [u]; qn = sub 0, q2; store l, qn; jump J
+//   E: nx = sub 0, x; q2 = div nx, d u; qn = sub 0, q2; store l, qn; jump J
 // into signed `q = div x, d; store l, q; jump J` whenever d is proven >= 1.
-// Bit-for-bit identical for all x in [INT64_MIN, INT64_MAX] and d in [1, INT64_MAX].
+// The negative arm's q2 MUST be unsigned [u] so that at x == INT64_MIN,
+// 0 - (2^63 /u d) == INT64_MIN /s d bit-for-bit for all d in [1, INT64_MAX].
 fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
     blk := &f.blocks[bi]
     if blk.tkind != mir.TKIND_BRANCH { << false }
@@ -922,7 +923,7 @@ fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
     eqn := &f.instrs[ei2]
     es := &f.instrs[ei3]
     if enx.kind != mir.MI_BIN || enx.b != mir.BIN_SUB || enx.c > -2 || fold_cval(f, enx.c) != 0 || enx.d != x { << false }
-    if eq2.kind != mir.MI_BIN || eq2.b != mir.BIN_DIV || !ifc_is_div_sym_ok(f, eq2) || eq2.c != enx.a || eq2.d != d { << false }
+    if eq2.kind != mir.MI_BIN || eq2.b != mir.BIN_DIV || !mir.mfn_sval_eq(f, eq2.sym, "u") || eq2.c != enx.a || eq2.d != d { << false }
     if eqn.kind != mir.MI_BIN || eqn.b != mir.BIN_SUB || eqn.c > -2 || fold_cval(f, eqn.c) != 0 || eqn.d != eq2.a { << false }
     if es.kind != mir.MI_STORE_LOCAL || es.c != 0 || es.a != dst_loc || es.b != eqn.a { << false }
     if enx.a < 0 || enx.a >= w.nt || w.ndef[enx.a] != 1 || (w.ub[enx.a] != earm && w.ub[enx.a] != -1) { << false }

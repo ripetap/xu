@@ -946,6 +946,7 @@ fn run_check_cli(args &[]string) int {
     $lib_mode := 0
     $diag_format := 0
     $deny_caps := 0
+    $show_timings := false
     $cli_cfgs := []string{}
     $cli_plugins := []string{}
     $i := 2
@@ -953,6 +954,9 @@ fn run_check_cli(args &[]string) int {
         arg := ~args[i]
         if arg == "--lib" {
             lib_mode = 1
+            i += 1
+        } else if arg == "--timings" {
+            show_timings = true
             i += 1
         } else if arg == "--lint" || arg == "--deny-warnings" || arg == "--allow" || str_starts_with(&arg, "--allow=") || arg == "--deny" || str_starts_with(&arg, "--deny=") || arg == "--list-rules" {
             eprintln("xu check: '" + arg + "' belongs to 'xu lint' (xu check validates hard correctness and capability policy only)")
@@ -1034,7 +1038,7 @@ fn run_check_cli(args &[]string) int {
     if !check_inputs_resolve_target("check", target_set, &target_name, $&code) {
         << 1
     }
-    << check_inputs_cfg_diag_caps_lint_plugins(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, deny_caps, false, 0, 0, &cli_plugins)
+    << check_inputs_cfg_diag_caps_lint_plugins_timings(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, deny_caps, false, 0, 0, &cli_plugins, show_timings)
 }
 
 fn run_lint_cli(args &[]string) int {
@@ -1187,6 +1191,13 @@ fn check_inputs_cfg_diag_caps_lint_ex(files &[]string, count int, code int, lib_
 }
 
 fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string) int {
+    << check_inputs_cfg_diag_caps_lint_plugins_timings(files, count, code, lib_mode, cfgs, diag_format, deny_caps, enable_lint, lint_allow_mask, lint_deny_mask, cli_plugins, false)
+}
+
+fn check_inputs_cfg_diag_caps_lint_plugins_timings(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string, show_timings bool) int {
+    want_timings := show_timings || env_flag("XU_TIMINGS")
+    $t_total0 := 0
+    if want_timings { t_total0 = now_ns() }
     $p := ast.new_program()
     $native := native_unit()
     if diag_format == 1 {
@@ -1211,6 +1222,12 @@ fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int,
             eprintln(source_diagnostic(err, "check"))
             << 1
         }
+    }
+    $t_load_ns := 0
+    $t_check0 := 0
+    if want_timings {
+        t_check0 = now_ns()
+        t_load_ns = t_check0 - t_total0
     }
     $chk := checker.Checker{}
     chk.set_no_struct_reorder(env_flag("XU_NO_STRUCT_REORDER"))
@@ -1242,8 +1259,18 @@ fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int,
             << 1
         }
     }
+    $t_check_ns := 0
+    if want_timings {
+        t_check_ns = now_ns() - t_check0
+    }
     if diag_format == 0 {
         println("Checked " + str(p.file_names.len) + " file(s): " + str(p.decls.len) + " declaration(s) OK")
+    }
+    if want_timings {
+        t_end := now_ns()
+        eprintln("timings: load=" + str(ns_to_ms_round(t_load_ns)) +
+            "ms check=" + str(ns_to_ms_round(t_check_ns)) +
+            "ms total=" + str(ns_to_ms_round(t_end - t_total0)) + "ms")
     }
     if denied_count > 0 {
         << 1

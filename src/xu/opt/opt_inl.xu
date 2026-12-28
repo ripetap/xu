@@ -947,10 +947,18 @@ fn inl_site(f $&mir.MFn, g &mir.MFn, b int, prev int, call int, tail bool) InlOu
         f.temps[nt] = g.temps[i]
         if i < g.temps_nslots.len { f.temps_nslots[nt] = g.temps_nslots[i] }
     }
-    lbase := f.locals.len
+    $g_loc_live := inl_live_locals(g)
+    $lmap := []int{}
+    lmap.reserve(g.locals.len)
     for i in 0:g.locals.len {
-        inl_new_local(f, g.locals[i], g.locals_nslots[i], g.locals_owning[i], "")
+        if i < g.nparams || g_loc_live[i] {
+            lmap.push(inl_new_local(f, g.locals[i], g.locals_nslots[i], g.locals_owning[i], ""))
+        } else {
+            lmap.push(-1)
+        }
     }
+    lbase := f.locals.len - 0
+    _ := lbase
     $ret_local := 0 - 1
     $cont := 0 - 1
     if !tail {
@@ -983,7 +991,7 @@ fn inl_site(f $&mir.MFn, g &mir.MFn, b int, prev int, call int, tail bool) InlOu
     $a := first
     $pi := 0
     while a >= 0 {
-        inl_emit(f, b, mir.MI_STORE_LOCAL, lbase + pi, f.margs[a].v, 0, line)
+        inl_emit(f, b, mir.MI_STORE_LOCAL, lmap[pi], f.margs[a].v, 0, line)
         pi += 1
         a = f.margs[a].next
     }
@@ -1011,17 +1019,17 @@ fn inl_site(f $&mir.MFn, g &mir.MFn, b int, prev int, call int, tail bool) InlOu
                 ins.b = inl_val(f, g, src.b, tbase)
             } else if k == mir.MI_LOAD_LOCAL {
                 ins.a = inl_dst(src.a, tbase)
-                ins.b = lbase + src.b
+                ins.b = lmap[src.b]
                 ins.c = src.c
                 ins.d = src.d
             } else if k == mir.MI_STORE_LOCAL {
-                ins.a = lbase + src.a
+                ins.a = lmap[src.a]
                 ins.b = inl_val(f, g, src.b, tbase)
                 ins.c = src.c
                 ins.d = src.d
             } else if k == mir.MI_ADDR {
                 ins.a = inl_dst(src.a, tbase)
-                ins.b = lbase + src.b
+                ins.b = lmap[src.b]
             } else if k == mir.MI_LOAD_PTR {
                 ins.a = inl_dst(src.a, tbase)
                 ins.b = inl_val(f, g, src.b, tbase)
@@ -1435,10 +1443,36 @@ fn inl_hot_calls(g &mir.MFn, allow_cold bool) int {
     << ncalls
 }
 
+fn inl_live_locals(g &mir.MFn) []bool {
+    nl := g.locals.len
+    $live := []bool{}
+    live.resize_zero(nl)
+    for pi in 0:g.nparams {
+        if pi < nl { live[pi] = true }
+    }
+    for bi in 0:g.blocks.len {
+        $ii := g.blocks[bi].head
+        while ii >= 0 {
+            ins := &g.instrs[ii]
+            k := ins.kind
+            if (k == mir.MI_LOAD_LOCAL || k == mir.MI_ADDR) && ins.b >= 0 && ins.b < nl {
+                live[ins.b] = true
+            } else if k == mir.MI_STORE_LOCAL && ins.a >= 0 && ins.a < nl {
+                live[ins.a] = true
+            }
+            ii = ins.next
+        }
+    }
+    << live
+}
+
 fn inl_frame_slots(g &mir.MFn) int {
+    live := inl_live_locals(g)
     $s := 0
     for i in 0:g.locals_nslots.len {
-        s += g.locals_nslots[i]
+        if i < live.len && live[i] {
+            s += g.locals_nslots[i]
+        }
     }
     << s
 }

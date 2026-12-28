@@ -252,6 +252,7 @@ struct WCtx {
     ntab_fns int
     cpool WConstPool
     strip_names bool
+    allow_simd128 bool
 }
 
 fn (w $&WCtx) fn_index(label &string) int {
@@ -417,6 +418,10 @@ pub fn emit_wasm_module_opts(m &mir.Mir, cb $&mc.CodeBuffer, main_label string, 
 }
 
 pub fn emit_wasm_module_sized(m &mir.Mir, cb $&mc.CodeBuffer, main_label string, exports &[]string, use_wasi bool, strip_names bool, out_fn_sizes $&[]int) int {
+    << emit_wasm_module_sized_caps(m, cb, main_label, exports, use_wasi, strip_names, true, out_fn_sizes)
+}
+
+pub fn emit_wasm_module_sized_caps(m &mir.Mir, cb $&mc.CodeBuffer, main_label string, exports &[]string, use_wasi bool, strip_names bool, allow_simd128 bool, out_fn_sizes $&[]int) int {
     $imports := []string{}
     $iparams := []string{}
     if use_wasi {
@@ -430,7 +435,24 @@ pub fn emit_wasm_module_sized(m &mir.Mir, cb $&mc.CodeBuffer, main_label string,
     for pos in 0:m.fns.len {
         names.push(m.fns[fn_order[pos]].label + "")
     }
-    $w := WCtx{nimports: imports.len, labels: wl_new(&names), types: []string{}, data: []int{}, str_keys: []string{}, str_addrs: []int{}, str_slots: []int{}, unresolved: []string{}, fn_tab_slot: []int{}, ntab_fns: 0, cpool: wasm_build_const_pool(m), strip_names: strip_names}
+    $w := WCtx{nimports: imports.len, labels: wl_new(&names), types: []string{}, data: []int{}, str_keys: []string{}, str_addrs: []int{}, str_slots: []int{}, unresolved: []string{}, fn_tab_slot: []int{}, ntab_fns: 0, cpool: wasm_build_const_pool(m), strip_names: strip_names, allow_simd128: allow_simd128}
+    if !allow_simd128 {
+        for fi in 0:m.fns.len {
+            f := &m.fns[fi]
+            for bi in 0:f.blocks.len {
+                $ii := f.blocks[bi].head
+                while ii >= 0 {
+                    k := f.instrs[ii].kind
+                    if k == mir.MI_VLOAD128 || k == mir.MI_VSTORE128 || k == mir.MI_VBIN128 || k == mir.MI_VPACK128 || k == mir.MI_VEXTRACT {
+                        eprintln("wasm: capability validation failed: SIMD128 is disabled for " + f.label)
+                        << 1
+                    }
+                    if ii == f.blocks[bi].tail { <- }
+                    ii = f.instrs[ii].next
+                }
+            }
+        }
+    }
     $addr_taken := []bool{}
     for _ in 0:m.fns.len {
         addr_taken.push(false)

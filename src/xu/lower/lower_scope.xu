@@ -249,7 +249,7 @@ fn (w $&Lw) lower_xu_scoped(
         av := w.lower_arg(p, tp, arg, pty)
         arg_vals.push(av)
         arg_ptys.push(pty)
-        if w.okp >= 0 && !types.is_ref_type(pty) && !types.is_vec_type(pty) && w.needs_drop(tp, pty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+        if !types.is_ref_type(pty) && !types.is_vec_type(pty) && w.needs_drop(tp, pty) && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
             uid := w.anf_hold_owned_val(tp, av, pty)
             if uid >= 0 { arg_uids.push(uid) }
         }

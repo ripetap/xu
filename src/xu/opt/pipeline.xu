@@ -551,6 +551,10 @@ pub fn pm_run_pre_inline(
     pm_pt_step($&pt, PT_PRE_ADDR_DROP, $&pt0)
     $did_inline := false
     if pm.cfg.do_inline {
+        for fi in 0:mir_unit.fns.len {
+            if fi < fn_hit.len && fn_hit[fi] { -> }
+            mir.mfn_compact_dead_locals($&mir_unit.fns[fi])
+        }
         $inl_changed := []int{}
         $inl_self_peeled := []int{}
         for _ in 0:4 {
@@ -561,9 +565,19 @@ pub fn pm_run_pre_inline(
             }
             did_inline = true
             pm_run_typed_inl_cleanup_par(pm, mir_unit, fn_hit, &inl_changed)
+            for cfi in 0:mir_unit.fns.len {
+                if cfi < fn_hit.len && fn_hit[cfi] { -> }
+                if cfi < inl_changed.len && inl_changed[cfi] > 0 {
+                    mir.mfn_compact_dead_locals($&mir_unit.fns[cfi])
+                }
+            }
         }
         pm_pt_step($&pt, PT_PRE_TYPED_INL, $&pt0)
-        if pm.cfg.do_gvn && (did_inline || fn_cache_hits > 0) {
+        $has_cache_fns := false
+        for cfi in 0:fn_cacheable.len {
+            if fn_cacheable[cfi] { has_cache_fns = true  <- }
+        }
+        if pm.cfg.do_gvn && (did_inline || fn_cache_hits > 0 || has_cache_fns) {
             gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s1)
             pm_invalidate_par_gvn_pool(pm)
             for sfi in 0:mir_unit.fns.len {
@@ -573,7 +587,7 @@ pub fn pm_run_pre_inline(
                     fn_gvn_s2[sfi] = ~s1
                 }
             }
-            if did_inline {
+            if did_inline || has_cache_fns {
                 pm_run_pre_post_inl_gvn_par(pm, mir_unit, fn_hit)
             }
         }
@@ -718,17 +732,26 @@ pub fn pm_run_mid_pipeline(
     pm_pt_step($&pt, PT_MID_DIVC, $&pt0)
     if pm.cfg.opt64 && pm.cfg.do_push_coalesce {
         has_unz_pc := pm.cfg.do_zero_alloc && opt_unit_has_alloc_unzeroed(mir_unit)
-        pc_shrank_callee := pm_run_mid_stage_par(pm, mir_unit, fn_hit, 4, has_unz_pc, false, inl_skip_entries)
+        $pc_no_trig := []bool{}
+        pc_no_trig.reserve(mir_unit.fns.len)
+        for pfi in 0:mir_unit.fns.len {
+            pc_no_trig.push((pfi < inl_skip_entries.len && inl_skip_entries[pfi]) || (pfi < fn_in_cache_closure.len && fn_in_cache_closure[pfi]))
+        }
+        pc_shrank_callee := pm_run_mid_stage_par(pm, mir_unit, fn_hit, 4, has_unz_pc, false, &pc_no_trig)
         if pc_shrank_callee && pm.cfg.do_inline {
+            $pc_skip_callers := []bool{}
+            pc_skip_callers.reserve(mir_unit.fns.len)
+            for pfi in 0:mir_unit.fns.len {
+                pc_skip_callers.push((pfi < fn_hit.len && fn_hit[pfi]) || (pfi < fn_in_cache_closure.len && fn_in_cache_closure[pfi]))
+            }
             $pc_inl_ch := []int{}
             $pc_inl_sp := []int{}
-            pc_ti := opt_inline_typed_cached_peel_arch(mir_unit, inl_skip_entries, fn_cacheable, fn_in_cache_closure, fn_hit, $&pc_inl_ch, $&pc_inl_sp, pm.cfg.inline_loops, pm.cfg.opt_size, !pm.cfg.is_x64)
+            pc_ti := opt_inline_typed_cached_peel_arch(mir_unit, inl_skip_entries, fn_cacheable, fn_in_cache_closure, &pc_skip_callers, $&pc_inl_ch, $&pc_inl_sp, pm.cfg.inline_loops, pm.cfg.opt_size, !pm.cfg.is_x64)
             pm_ps_u_add($&pm.stats, PS_INLINE_TYPED, mir_unit.fns.len, pc_ti)
             if pc_ti > 0 {
                 for fi in 0:mir_unit.fns.len {
                     if fi < fn_hit.len && fn_hit[fi] { -> }
                     if fi < pc_inl_ch.len && pc_inl_ch[fi] > 0 {
-                        if pm.cfg.do_sroa { _ := pm_ps_b($&pm.stats, PS_SROA, opt_sroa($&mir_unit.fns[fi])) }
                         _ := pm_ps_b($&pm.stats, PS_ADDR, opt_addr($&mir_unit.fns[fi]))
                         if pm.cfg.do_locals { _ := pm_ps_b($&pm.stats, PS_LOCALS, opt_locals($&mir_unit.fns[fi])) }
                         _ := pm_ps_b($&pm.stats, PS_DSE_BLOCK_STORES, opt_dse_block_stores($&mir_unit.fns[fi]))
@@ -903,9 +926,6 @@ pub fn pm_run_mid_pipeline(
             for fi in 0:mir_unit.fns.len {
                 if fi < fn_hit.len && fn_hit[fi] { -> }
                 if inl_sc_ch[fi] {
-                    if pm.cfg.do_sroa {
-                        _ := pm_ps_b($&pm.stats, PS_SROA, opt_sroa($&mir_unit.fns[fi]))
-                    }
                     _ := pm_ps_b($&pm.stats, PS_ADDR, opt_addr($&mir_unit.fns[fi]))
                     if pm.cfg.do_locals {
                         _ := pm_ps_b($&pm.stats, PS_LOCALS, opt_locals($&mir_unit.fns[fi]))

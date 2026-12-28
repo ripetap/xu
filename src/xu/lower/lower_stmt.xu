@@ -104,6 +104,7 @@ fn (w $&Lw) defer_temp(tp &types.TypedProgram, addr int, ty int) {
     oid := w.elab_register_ptr_temp(tp, pslot, ty)
     w.temp_ptrs.push(pslot)
     w.temp_oids.push(oid)
+    w.temp_scope_at.push(w.scope_ids.len)
     w.emit_de_marker(DE_OP_INIT, oid, 0)
 }
 
@@ -134,14 +135,14 @@ fn expr_chain_may_unwind(p &ast.Program, tp &types.TypedProgram, head int) bool 
         stack = stack[0:stack.len - 1]
         while u >= 0 {
             k := p.nodes[u].kind
-            if k != ast.NT_FN_LIT {
-                if k == ast.NK_THROW {
+            if k != ast.NT_FN_LIT && k != ast.NK_XU {
+                if k == ast.NK_THROW || k == ast.NK_RETURN || k == ast.NK_BREAK || k == ast.NK_CONTINUE || k == ast.NK_EXIT {
                     << true
                 }
                 if k == ast.NK_OR_CATCH {
                     // The outer expression's own throw is caught here; only
                     // nested expressions inside its operands and the catch body
-                    // can still unwind outward.
+                    // can still exit outward.
                     a := p.nodes[u].a
                     if a >= 0 {
                         if p.nodes[a].a >= 0 { stack.push(p.nodes[a].a) }
@@ -150,7 +151,8 @@ fn expr_chain_may_unwind(p &ast.Program, tp &types.TypedProgram, head int) bool 
                     }
                     if p.nodes[u].c >= 0 { stack.push(p.nodes[u].c) }
                 } else {
-                    if tp.call_of(u) == -83 {
+                    nc := tp.call_of(u)
+                    if nc == -83 || nc == -84 || ((k == ast.NK_CALL || k == ast.NK_METHOD_CALL) && nc >= 0 && nc < tp.fns.len && fn_throws(tp, nc)) {
                         << true
                     }
                     if p.nodes[u].a >= 0 { stack.push(p.nodes[u].a) }
@@ -169,6 +171,9 @@ fn (w $&Lw) temp_truncate(mark int) {
         w.temp_ptrs = w.temp_ptrs[0:mark]
         if w.temp_oids.len > mark {
             w.temp_oids = w.temp_oids[0:mark]
+        }
+        if w.temp_scope_at.len > mark {
+            w.temp_scope_at = w.temp_scope_at[0:mark]
         }
     }
 }
@@ -241,6 +246,38 @@ fn (w $&Lw) end_temp_scope(mark int) {
             w.drop_temp_from(mark)
         }
         w.temp_truncate(mark)
+    }
+}
+
+// Free owned locals and deferred temporaries above their marks in exact
+// reverse chronological creation order (joining any active xu.scopes first).
+fn (w $&Lw) drop_scopes_and_temps_from(scope_mark int, temp_mark int) {
+    $ji := w.scope_ids.len - 1
+    while ji >= scope_mark {
+        jid := w.scope_ids[ji]
+        if jid <= -1000 {
+            w.emit_de_marker(DE_OP_XUSCOPE_JOIN, -1000 - jid, 0)
+        }
+        ji -= 1
+    }
+    $ti := w.temp_oids.len - 1
+    $si := w.scope_ids.len - 1
+    while si >= scope_mark {
+        while ti >= temp_mark && ti < w.temp_scope_at.len && w.temp_scope_at[ti] > si {
+            w.emit_de_marker(DE_OP_DROP_ONE, w.temp_oids[ti], 0)
+            ti -= 1
+        }
+        id := w.scope_ids[si]
+        if id <= -1000 {
+            w.emit_de_marker(DE_OP_XUSCOPE_JOIN, -1000 - id, 1)
+        } else if w.lowned[id] && w.lslot[id] >= 0 {
+            w.emit_de_marker(DE_OP_DROP_ONE, w.elab_oid_of_local(id), 0)
+        }
+        si -= 1
+    }
+    while ti >= temp_mark {
+        w.emit_de_marker(DE_OP_DROP_ONE, w.temp_oids[ti], 0)
+        ti -= 1
     }
 }
 
@@ -979,7 +1016,7 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
     si := types.struct_index(ty)
     out := w.scratch(tp, ty)
     w.zero_mem(out, tp.size_of(ty))
-    track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
+    track_fields := w.needs_drop(tp, ty)
     $field_uids := []int{}
     $fld := p.nodes[n].a
     while fld >= 0 {
@@ -1027,7 +1064,7 @@ fn (w $&Lw) lower_array_lit(p &ast.Program, tp &types.TypedProgram, n int) int {
     }
     ety := tp.elem_of(ty)
     $arr_uid := -1
-    if w.okp >= 0 && w.needs_drop(tp, ty) && p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[p.nodes[n].a].next) {
+    if w.needs_drop(tp, ty) && p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[p.nodes[n].a].next) {
         arr_uid = w.anf_hold_owned_addr(tp, out, ty)
     }
     $e := p.nodes[n].a
@@ -1047,7 +1084,7 @@ fn (w $&Lw) lower_array_lit(p &ast.Program, tp &types.TypedProgram, n int) int {
 fn (w $&Lw) lower_fixed_array_elems_into(p &ast.Program, tp &types.TypedProgram, n int, lty int, out int) {
     ety := tp.elem_of(lty)
     esize := tp.size_of(ety)
-    if w.okp >= 0 && w.needs_drop(tp, ety) {
+    if w.needs_drop(tp, ety) && (w.okp >= 0 || (p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[n].a))) {
         $tslots := []int{}
         $tids := []int{}
         $ae := p.nodes[n].a
@@ -1097,7 +1134,7 @@ fn (w $&Lw) lower_fixed_array_lit(p &ast.Program, tp &types.TypedProgram, n int,
     out := w.scratch(tp, ty)
     fl := fixed_len_of(tp, ty)
     $full_init := false
-    if p.nodes[n].kind == ast.NK_ARRAY_LIT && fl > 0 && (w.okp < 0 || !w.needs_drop(tp, tp.elem_of(ty))) {
+    if p.nodes[n].kind == ast.NK_ARRAY_LIT && fl > 0 && (!w.needs_drop(tp, tp.elem_of(ty)) || (w.okp < 0 && !(p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[n].a)))) {
         $ec := 0
         $ae := p.nodes[n].a
         while ae >= 0 {
@@ -1208,7 +1245,7 @@ fn (w $&Lw) lower_call_args(p &ast.Program, tp &types.TypedProgram, first int, f
     if tp.fns[fi].variadic {
         fixed -= 1
     }
-    track := w.okp >= 0
+    track := true
     $arg := first
     $pi := skip
     while arg >= 0 && pi < fixed {

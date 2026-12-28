@@ -457,6 +457,7 @@ pub fn opt_fold_with(f $&mir.MFn, w $&FoldWork) {
         }
     }
     fold_select_bit_idioms(f)
+    _ := sccp_propagate(f)
     nt := f.temps.len
     nl := f.locals.len
     nb := f.blocks.len

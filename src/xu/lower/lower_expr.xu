@@ -300,13 +300,13 @@ fn (w $&Lw) lower_block(p &ast.Program, tp &types.TypedProgram, head int) {
         }
         s = p.nodes[s].next
     }
-    if w.scope_ids.len > mark {
+    if w.scope_ids.len > mark || w.temp_ptrs.len > tmark {
         if w.open() {
-            w.drop_owned_from(mark)
+            w.drop_scopes_and_temps_from(mark, tmark)
         }
         w.scope_truncate(mark)
+        w.temp_truncate(tmark)
     }
-    w.end_temp_scope(tmark)
 }
 
 fn (w $&Lw) store_to_local(tp &types.TypedProgram, id int, v int) {
@@ -792,8 +792,7 @@ fn (w $&Lw) lower_stmt(p &ast.Program, tp &types.TypedProgram, s int) {
             w.fail(p, s, "break/continue outside a loop")
             <<
         }
-        w.drop_owned_from(w.loop_scope[w.loop_depth - 1])
-        w.drop_temp_from(w.loop_temp_scope[w.loop_depth - 1])
+        w.drop_scopes_and_temps_from(w.loop_scope[w.loop_depth - 1], w.loop_temp_scope[w.loop_depth - 1])
         if k == ast.NK_BREAK {
             w.jump(w.brk[w.loop_depth - 1])
         } else {

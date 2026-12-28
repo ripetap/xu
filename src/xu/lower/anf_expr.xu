@@ -14,8 +14,8 @@
 #xu/types
 
 // Conservative check whether the single AST node `n` (ignoring `n.next`!)
-// or its nested sub-expressions (excluding closure bodies) can unwind out of
-// the enclosing function via `>>`.
+// or its nested sub-expressions (excluding closure/spawn bodies) can exit
+// the enclosing call/expression via `>>`, `<<`, `<-`, `->`, or `exit`.
 fn expr_may_unwind(p &ast.Program, tp &types.TypedProgram, n int) bool {
     if n < 0 {
         << false
@@ -27,25 +27,30 @@ fn expr_may_unwind(p &ast.Program, tp &types.TypedProgram, n int) bool {
         stack = stack[0:stack.len - 1]
         if u < 0 { -> }
         k := p.nodes[u].kind
-        if k == ast.NT_FN_LIT { -> }
-        if k == ast.NK_THROW {
+        if k == ast.NT_FN_LIT || k == ast.NK_XU { -> }
+        if k == ast.NK_THROW || k == ast.NK_RETURN || k == ast.NK_BREAK || k == ast.NK_CONTINUE || k == ast.NK_EXIT {
             << true
+        }
+        if k == ast.NK_OR_CATCH {
+            // `>>>` catches the outer expression's throw; only sub-operands
+            // of `.a` and the catch handler body `.c` can still exit outward.
+            a := p.nodes[u].a
+            if a >= 0 {
+                if p.nodes[a].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[a].a) { << true }
+                if p.nodes[a].b >= 0 && expr_chain_may_unwind(p, tp, p.nodes[a].b) { << true }
+                if p.nodes[a].c >= 0 && expr_chain_may_unwind(p, tp, p.nodes[a].c) { << true }
+            }
+            if p.nodes[u].c >= 0 && expr_chain_may_unwind(p, tp, p.nodes[u].c) { << true }
+            ->
         }
         if k == ast.NK_CALL || k == ast.NK_METHOD_CALL {
             nc := tp.call_of(u)
             if nc == -83 || nc == -84 {
                 << true
             }
-            if nc >= 0 && nc < tp.fns.len && fn_throws(tp, nc) && k != ast.NK_OR_CATCH {
+            if nc >= 0 && nc < tp.fns.len && fn_throws(tp, nc) {
                 << true
             }
-        }
-        if k == ast.NK_OR_CATCH {
-            // `or` catches errors from its LHS; only the handler body can unwind.
-            if p.nodes[u].b >= 0 {
-                stack.push(p.nodes[u].b)
-            }
-            ->
         }
         // Push children and each child's sibling chain (never root `n.next`).
         ca := p.nodes[u].a
@@ -79,7 +84,7 @@ fn match_guards_may_unwind(p &ast.Program, tp &types.TypedProgram, first_arm int
 // Register an owned temporary residing at address `addr` of type `ty`.
 // Returns a uid >= 0 if tracked, or -1 if no tracking is needed.
 fn (w $&Lw) anf_hold_owned_addr(tp &types.TypedProgram, addr int, ty int) int {
-    if w.okp < 0 || !w.needs_drop(tp, ty) {
+    if !w.needs_drop(tp, ty) {
         << -1
     }
     uid := w.temp_ptrs.len
@@ -90,7 +95,7 @@ fn (w $&Lw) anf_hold_owned_addr(tp &types.TypedProgram, addr int, ty int) int {
 // Register an owned temporary value `v` (descriptor address if wide, scalar
 // word otherwise) of type `ty`. Returns a uid >= 0 if tracked, or -1.
 fn (w $&Lw) anf_hold_owned_val(tp &types.TypedProgram, v int, ty int) int {
-    if w.okp < 0 || !w.needs_drop(tp, ty) {
+    if !w.needs_drop(tp, ty) {
         << -1
     }
     uid := w.temp_ptrs.len
@@ -101,9 +106,6 @@ fn (w $&Lw) anf_hold_owned_val(tp &types.TypedProgram, v int, ty int) int {
 // Register a host_arg-lowered temporary if expression `e` produced a fresh
 // owner (handles fixed-size arrays wrapped in a `{ptr, N, N}` view).
 fn (w $&Lw) anf_hold_host_temp(p &ast.Program, tp &types.TypedProgram, e int, v int) int {
-    if w.okp < 0 {
-        << -1
-    }
     ty := tp.deref(tp.deref(tp.type_of(e)))
     if !w.needs_drop(tp, ty) || !w.fresh_temp(p, tp, e) {
         << -1

@@ -87,6 +87,7 @@ pub fn opt_bit_cond_xor_arch(f $&mir.MFn, is_arm64 bool) bool {
         }
         $cand_oi := []bool{}
         $cand_xbase := []int{}
+        $ncand := 0
         for oi in 0:orig_ids.len {
             cand_oi.push(false)
             cand_xbase.push(-1)
@@ -141,6 +142,7 @@ pub fn opt_bit_cond_xor_arch(f $&mir.MFn, is_arm64 bool) bool {
             cand_oi[oi] = true
             is_cand_t[ins0.a] = true
             cand_xbase[oi] = ba_peel_mask_shift(f, &ndef, &def_ii, xo0)
+            ncand += 1
         }
         $feeds_cand := []bool{}
         for _ in 0:nt { feeds_cand.push(false) }
@@ -155,7 +157,7 @@ pub fn opt_bit_cond_xor_arch(f $&mir.MFn, is_arm64 bool) bool {
             sa0 := f.instrs[ii].a
             xb0 := cand_xbase[oi]
             in_chain := (xb0 >= 0 && xb0 < nt && is_cand_t[xb0]) || (sa0 >= 0 && sa0 < nt && feeds_cand[sa0])
-            if !in_chain && !(sa0 >= 0 && sa0 < nt && xor_fan[sa0] >= 3) { -> }
+            if !in_chain && ncand < 2 && !(sa0 >= 0 && sa0 < nt && xor_fan[sa0] >= 3) { -> }
             sins := ~f.instrs[ii]
             if sins.kind != mir.MI_SELECT || sins.a < 0 || sins.a >= nt || f.temps[sins.a] != 1 {
                 ->

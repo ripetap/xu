@@ -875,6 +875,7 @@ pub fn mfn_compact_dead(f $&MFn, compact_blocks bool) {
         f.margs = ~nma
     }
 
+    mfn_compact_dead_locals(f)
     old_nt := f.temps.len
     if old_nt < 64 {
         <<
@@ -1020,6 +1021,90 @@ pub fn mfn_compact_dead(f $&MFn, compact_blocks bool) {
     }
     f.temps = ~ntemps
     f.temps_nslots = ~ntemps_ns
+}
+
+// Compact unreferenced non-parameter locals out of f.locals, keeping
+// parameters 0..nparams-1 and f.param_locals intact.
+pub fn mfn_compact_dead_locals(f $&MFn) {
+    old_nl := f.locals.len
+    nb := f.blocks.len
+    if nb == 0 || old_nl <= f.nparams + 4 || f.locals_nslots.len < old_nl || f.locals_owning.len < old_nl || f.local_names.len < old_nl {
+        <<
+    }
+    $lused := []bool{}
+    lused.resize_zero(old_nl)
+    for pi in 0:f.nparams {
+        if pi < old_nl { lused[pi] = true }
+    }
+    for pi in 0:f.param_locals.len {
+        pl := f.param_locals[pi]
+        if pl >= 0 && pl < old_nl { lused[pl] = true }
+    }
+    for bi in 0:nb {
+        tail_i := f.blocks[bi].tail
+        $ii := f.blocks[bi].head
+        while ii >= 0 && ii < f.instrs.len {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if !mfn_compact_kind_ok(k) { << }
+            if (k == MI_LOAD_LOCAL || k == MI_ADDR) && ins.b >= 0 && ins.b < old_nl {
+                lused[ins.b] = true
+            } else if k == MI_STORE_LOCAL && ins.a >= 0 && ins.a < old_nl {
+                lused[ins.a] = true
+            }
+            if ii == tail_i { <- }
+            ii = ins.next
+        }
+    }
+    $live_nl := 0
+    for li in 0:old_nl {
+        if lused[li] { live_nl += 1 }
+    }
+    if live_nl == old_nl { << }
+    $lmap := []int{}
+    lmap.reserve(old_nl)
+    $n_locals := []int{}
+    $n_nslots := []int{}
+    $n_owning := []bool{}
+    $n_names := []string{}
+    n_locals.reserve(live_nl)
+    n_nslots.reserve(live_nl)
+    n_owning.reserve(live_nl)
+    n_names.reserve(live_nl)
+    for li in 0:old_nl {
+        if lused[li] {
+            lmap.push(n_locals.len)
+            n_locals.push(f.locals[li])
+            n_nslots.push(f.locals_nslots[li])
+            n_owning.push(f.locals_owning[li])
+            n_names.push(f.local_names[li] + "")
+        } else {
+            lmap.push(-1)
+        }
+    }
+    for pi in 0:f.param_locals.len {
+        pl := f.param_locals[pi]
+        if pl >= 0 && pl < old_nl { f.param_locals[pi] = lmap[pl] }
+    }
+    for bi in 0:nb {
+        tail_i := f.blocks[bi].tail
+        $ii := f.blocks[bi].head
+        while ii >= 0 && ii < f.instrs.len {
+            ins := $&f.instrs[ii]
+            k := ins.kind
+            if (k == MI_LOAD_LOCAL || k == MI_ADDR) && ins.b >= 0 && ins.b < old_nl {
+                ins.b = lmap[ins.b]
+            } else if k == MI_STORE_LOCAL && ins.a >= 0 && ins.a < old_nl {
+                ins.a = lmap[ins.a]
+            }
+            if ii == tail_i { <- }
+            ii = ins.next
+        }
+    }
+    f.locals = ~n_locals
+    f.locals_nslots = ~n_nslots
+    f.locals_owning = ~n_owning
+    f.local_names = ~n_names
 }
 
 // Compact dead MI_NOP and detached instructions out of f.instrs when >= 33%

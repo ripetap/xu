@@ -1432,6 +1432,7 @@ fn gvn_static_nonneg_ub(w &GvnWork, f &mir.MFn, v_in int, depth int, has_ub $&bo
                 *out_ub = u1 + u2
             } else {
                 *has_ub = false
+                << false
             }
             << true
         }
@@ -1447,6 +1448,7 @@ fn gvn_static_nonneg_ub(w &GvnWork, f &mir.MFn, v_in int, depth int, has_ub $&bo
                 *out_ub = u1 * u2
             } else {
                 *has_ub = false
+                << false
             }
             << true
         }
@@ -1460,6 +1462,7 @@ fn gvn_static_nonneg_ub(w &GvnWork, f &mir.MFn, v_in int, depth int, has_ub $&bo
                 *out_ub = u << sh
             } else {
                 *has_ub = false
+                << false
             }
             << true
         }

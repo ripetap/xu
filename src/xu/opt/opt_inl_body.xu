@@ -262,8 +262,7 @@ fn inl_const_arg_size(f &mir.MFn, g &mir.MFn, call int, f_dc &[]int, f_di &[]int
     }
     if dead_blks < 4 { << -1 }
     if has_addr {
-        $slot_sum := 0
-        for i in 0:g.locals.len { slot_sum += g.locals_nslots[i] }
+        slot_sum := inl_frame_slots(g)
         if slot_sum > 32 { << -1 }
     }
     *out_real_blks = real_blks
@@ -416,9 +415,14 @@ fn inl_caller(unit $&mir.Mir, fi int, li &mir.LabelIndex, size &[]int, single_sz
                     // Recursive peeling still needs a standalone body.
                     // In loops require a constant argument. With --size also
                     // allow callees that need no extra local slots.
-                    if opt_size >= 1 && size[gi] >= 0 && single_lp_sz[gi] >= 0 &&
-                       !is_self_peel[gi] && !has_cold[gi] {
-                        is_sc = !in_lp || nconst > 0 || (opt_size == 1 && g_slots <= unit.fns[gi].nparams)
+                    if opt_size >= 1 && size[gi] >= 0 && (single_lp_sz[gi] >= 0 || single_sz[gi] >= 0) &&
+                       !is_self_peel[gi] {
+                        if !has_cold[gi] {
+                            is_sc = !in_lp || nconst > 0 || (opt_size == 1 && g_slots <= unit.fns[gi].nparams) ||
+                                    (single_sz[gi] >= 0 && size[gi] <= 48 && g_slots <= 16)
+                        } else if single_sz[gi] >= 0 && size[gi] <= 48 && g_slots <= 16 {
+                            is_sc = true
+                        }
                     }
                     if nconst > 0 && eff_sz > nconst * 4 {
                         eff_sz = eff_sz - nconst * 4
@@ -958,8 +962,11 @@ pub fn opt_inline_typed_cached_peel_arch(unit $&mir.Mir, native_entries &[]bool,
                         } else if !uf.is_pub && !is_hid_block && m_n >= 0 && uf.blocks.len <= INL_SINGLE_LP_BLOCKS * 2 && m_rb <= INL_SINGLE_LP_REAL_BLOCKS && m_n <= INL_SINGLE_LP_INSTRS && m_sl <= INL_SINGLE_LP_SLOTS && !m_hc {
                             single_lp_sz[fi] = m_n
                         }
-                    } else if !uf.is_pub && !is_hid_block && !hc {
-                        single_lp_sz[fi] = sz
+                    } else if !is_hid_block && (!hc || (opt_size >= 1 && sz <= 48 && m_rb <= 10)) {
+                        single_sz[fi] = sz
+                        if !uf.is_pub && !hc {
+                            single_lp_sz[fi] = sz
+                        }
                     }
                 } else if call_cnt[fi] == 1 && self_call_cnt[fi] == 1 && !fn_escaped[fi] && !no_sc &&
                           ((self_peeled[fi] == 0 && ext_call_line[fi] != self_call_line[fi] && frame_slots[fi] <= 48) ||

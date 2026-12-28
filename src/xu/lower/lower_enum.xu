@@ -64,11 +64,11 @@ fn (w $&Lw) enum_ctor(p &ast.Program, tp &types.TypedProgram, n int, args int) i
     }
     all_fields_given := ei >= 0 && ei < tp.enums.len && vidx >= 0 && vidx < tp.enums[ei].variants.len &&
                         n_args >= tp.enums[ei].variants[vidx].fields.len
-    if !all_fields_given || (w.okp >= 0 && w.needs_drop(tp, ty)) {
+    if !all_fields_given || w.needs_drop(tp, ty) {
         w.zero_mem(out, tp.size_of(ty))
     }
     w.store_ptr(out, 0, w.konst(vidx), 8)
-    track_fields := w.okp >= 0 && w.needs_drop(tp, ty)
+    track_fields := w.needs_drop(tp, ty)
     $field_uids := []int{}
     $arg := args
     $fi := 0
@@ -278,7 +278,7 @@ fn (w $&Lw) lower_match_core(p &ast.Program, tp &types.TypedProgram, s int, is_e
     w.in_cond -= 1
     subj_fresh_str := sty == 3 && w.fresh_str(p, tp, subj)
     $subj_uid := -1
-    if w.okp >= 0 && match_guards_may_unwind(p, tp, p.nodes[s].b) {
+    if match_guards_may_unwind(p, tp, p.nodes[s].b) {
         if subj_fresh_str {
             subj_uid = w.anf_hold_owned_addr(tp, w.load_local(addr, 0), 3)
         } else if consumed {

@@ -130,6 +130,7 @@ struct Lw {
     elab_labels []string
     l_oid []int
     temp_oids []int
+    temp_scope_at []int
     elab_unwinds []ElabUnwind
 }
 
@@ -188,6 +189,7 @@ fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
         elab_labels: []string{},
         l_oid: []int{},
         temp_oids: []int{},
+        temp_scope_at: []int{},
         elab_unwinds: []ElabUnwind{}
     }
 }
@@ -239,8 +241,7 @@ fn (w $&Lw) branch(cond int, then_b int, else_b int) {
 fn (w $&Lw) ret(v int) {
     if w.open() {
         if w.f.label == "_xu_main" { w.emit_main_drain() }
-        w.drop_owned_from(0)
-        w.drop_temp_from(0)
+        w.drop_scopes_and_temps_from(0, 0)
         if w.tap_exit.len > 0 {
             w.call_noargs(w.tap_exit + "")
         }

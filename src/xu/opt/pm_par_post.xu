@@ -956,8 +956,7 @@ fn pm_mid_sroa_addr_fn(
     v_sroa_changed := pm_ps_b(ps, PS_V128_SROA, opt_v128_sroa(f))
     if cfg.do_sroa {
         ind_before := pm_count_call_ind(f)
-        sroa_changed := pm_ps_b(ps, PS_SROA, opt_sroa(f))
-        if pm_ps_b(ps, PS_ADDR, opt_addr(f)) || sroa_changed || v_sroa_changed {
+        if pm_ps_b(ps, PS_ADDR, opt_addr(f)) || v_sroa_changed {
             if cfg.do_locals {
                 _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f))
             }

@@ -52,7 +52,7 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
             vals.push(v)
             args.push(v)
             $uid := -1
-            if w.okp >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+            if expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
                 uid = w.anf_hold_host_temp(p, tp, arg, v)
             }
             arg_uids.push(uid)
@@ -80,7 +80,7 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
             arg_nodes.push(arg)
             args.push(v)
             $uid := -1
-            if w.okp >= 0 && expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
+            if expr_chain_may_unwind(p, tp, p.nodes[arg].next) {
                 uid = w.anf_hold_host_temp(p, tp, arg, v)
             }
             arg_uids.push(uid)

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "snapshot_version": "0.21.1",
-  "max_opt_passes": 100,
+  "snapshot_version": "0.21.2",
+  "max_opt_passes": 99,
   "xu_fast_zero_hit_allowlist": [
     "bit_cond_xor",
     "const_stack_arr",

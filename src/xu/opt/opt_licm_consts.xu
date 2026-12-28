@@ -1364,6 +1364,11 @@ fn lp_promote_once(f $&mir.MFn, w $&LicmWork, wide_regs bool, use_gvn bool, gw &
             }
         }
         any_promoted = true
+        licm_mark_reach(f, w)
+        licm_dom_invalidate(w)
+        while blk_dirty.len < f.blocks.len {
+            blk_dirty.push(true)
+        }
         for bi_i in 0:lp.blocks.len {
             bd := lp.blocks[bi_i]
             if bd >= 0 && bd < nb { blk_dirty[bd] = true }
@@ -1454,7 +1459,7 @@ fn lp_find_pred_step_init(f &mir.MFn, w &LicmWork, lp &mir.LoopInfo, ep int, lj 
         $npred := 0
         $uniq_p := -1
         for p in 0:f.blocks.len {
-            if !w.reach[p] { -> }
+            if p >= w.reach.len || !w.reach[p] { -> }
             tk := f.blocks[p].tkind
             if (tk == mir.TKIND_JUMP && f.blocks[p].ta == cur) ||
                (tk == mir.TKIND_BRANCH && (f.blocks[p].tb == cur || f.blocks[p].tc == cur)) {

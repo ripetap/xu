@@ -562,11 +562,25 @@ pub fn opt_coalesce_stack_arena_ex(f $&mir.MFn, allow_entry_128k bool, can_bss b
                     if ins.d >= 0 && ins.d < nt && addr_loc[ins.d] >= 0 { loc_addr_ok[addr_loc[ins.d]] = false }
                 }
                 if k == mir.MI_CALL || k == mir.MI_CALL_IND {
-                    $ma := ins.c
-                    while ma >= 0 {
-                        av := f.margs[ma].v
-                        if av >= 0 && av < nt && addr_loc[av] >= 0 { loc_addr_ok[addr_loc[av]] = false }
-                        ma = f.margs[ma].next
+                    $is_desc_free := false
+                    if k == mir.MI_CALL && ins.c >= 0 && f.margs[ins.c].next < 0 &&
+                       (mir.mfn_sval_eq(f, ins.sym, rtabi.RT_STR_FREE) || mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_FREE)) {
+                        av0 := f.margs[ins.c].v
+                        if av0 >= 0 && av0 < nt && addr_loc[av0] >= f.nparams {
+                            l0 := addr_loc[av0]
+                            if l0 < f.locals_nslots.len && f.locals_nslots[l0] == 3 {
+                                is_desc_free = true
+                                loc_slot0_read[l0] = true
+                            }
+                        }
+                    }
+                    if !is_desc_free {
+                        $ma := ins.c
+                        while ma >= 0 {
+                            av := f.margs[ma].v
+                            if av >= 0 && av < nt && addr_loc[av] >= 0 { loc_addr_ok[addr_loc[av]] = false }
+                            ma = f.margs[ma].next
+                        }
                     }
                 }
             }
@@ -611,6 +625,13 @@ pub fn opt_coalesce_stack_arena_ex(f $&mir.MFn, allow_entry_128k bool, can_bss b
             if ins.kind == mir.MI_VLOAD128 || ins.c < 8 { last_bb0_st0[l] = -1 }
         } else if ins.kind == mir.MI_VSTORE128 && ins.a >= 0 && ins.a < nt && addr_loc[ins.a] >= 0 {
             last_bb0_st0[addr_loc[ins.a]] = -1
+        } else if ins.kind == mir.MI_CALL && ins.c >= 0 {
+            $ma0 := ins.c
+            while ma0 >= 0 {
+                av0 := f.margs[ma0].v
+                if av0 >= 0 && av0 < nt && addr_loc[av0] >= 0 { last_bb0_st0[addr_loc[av0]] = -1 }
+                ma0 = f.margs[ma0].next
+            }
         } else if ins.kind == mir.MI_STORE_PTR && ins.a >= 0 && ins.a < nt && addr_loc[ins.a] >= 0 {
             l := addr_loc[ins.a]
             if desc0_ok[l] && ins.c == 0 && narrow_norm_w(ins.d) == 8 {
@@ -952,7 +973,30 @@ pub fn opt_coalesce_stack_arena_ex(f $&mir.MFn, allow_entry_128k bool, can_bss b
                     if av >= 0 && av < nt && deriv_id[av] != 0 { any_ptr_arg = true }
                     ma = f.margs[ma].next
                 }
-                if any_ptr_arg {
+                if args.len == 1 && (mir.mfn_sval_eq(f, ins.sym, rtabi.RT_STR_FREE) || mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_FREE)) {
+                    a0 := args[0]
+                    $sf_ok := false
+                    if a0 >= 0 && a0 < nt && addr_loc[a0] >= f.nparams && addr_loc[a0] < f.locals_nslots.len && f.locals_nslots[addr_loc[a0]] == 3 {
+                        l0 := addr_loc[a0]
+                        if desc0_ok[l0] {
+                            dl0 := desc0_deriv[l0]
+                            if dl0 > 0 && desc0_base[l0] == dl0 && (ins.a < 0 || (ins.a < nt && use_cnt[ins.a] == 0)) {
+                                sf_ok = true
+                                free_iis.push(ii)
+                                free_cid.push(dl0)
+                            } else if dl0 == 0 && !desc0_saw_nonptr[l0] {
+                                sf_ok = true
+                            } else if dl0 > 0 {
+                                alloc_safe[dl0] = false
+                            }
+                        } else if desc0_deriv[l0] > 0 {
+                            alloc_safe[desc0_deriv[l0]] = false
+                        }
+                    }
+                    if !sf_ok {
+                        r18_kill_deriv(a0, nt, &deriv_id, $&alloc_safe)
+                    }
+                } else if any_ptr_arg {
                     $call_ok := false
                     if mir.mfn_sval_eq(f, ins.sym, rtabi.RT_FREE_OWNED) && args.len == 1 {
                         a0 := args[0]

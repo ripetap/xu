@@ -959,11 +959,10 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                                 $nlb := 0
                                 $nhu := false
                                 $nub := 0
-                                if hl1 && hl2 && !gvn_add_overflows(lb1, lb2) {
+                                safe_add := hl1 && hl2 && hu1 && hu2 && !gvn_add_overflows(lb1, lb2) && !gvn_add_overflows(ub1, ub2)
+                                if safe_add {
                                     nhl = true
                                     nlb = lb1 + lb2
-                                }
-                                if hu1 && hu2 && !gvn_add_overflows(ub1, ub2) {
                                     nhu = true
                                     nub = ub1 + ub2
                                 }
@@ -973,11 +972,10 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                                 $nlb := 0
                                 $nhu := false
                                 $nub := 0
-                                if hl1 && hu2 && !gvn_sub_overflows(lb1, ub2) {
+                                safe_sub := hl1 && hl2 && hu1 && hu2 && !gvn_sub_overflows(lb1, ub2) && !gvn_sub_overflows(ub1, lb2)
+                                if safe_sub {
                                     nhl = true
                                     nlb = lb1 - ub2
-                                }
-                                if hu1 && hl2 && !gvn_sub_overflows(ub1, lb2) {
                                     nhu = true
                                     nub = ub1 - lb2
                                 }
@@ -1038,11 +1036,9 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                                     $nlb := 0
                                     $nhu := false
                                     $nub := 0
-                                    if hl && lb >= 0 && lb <= max_pre {
+                                    if hl && hu && lb >= 0 && ub <= max_pre {
                                         nhl = true
                                         nlb = lb << sh
-                                    }
-                                    if hu && ub >= 0 && ub <= max_pre {
                                         nhu = true
                                         nub = ub << sh
                                     }
@@ -1070,11 +1066,9 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                                 $nlb := 0
                                 $nhu := false
                                 $nub := 0
-                                if hl && lb >= 0 && lb <= max_pre {
+                                if hl && hu && lb >= 0 && ub <= max_pre {
                                     nhl = true
                                     nlb = lb * mv
-                                }
-                                if hu && ub >= 0 && ub <= max_pre {
                                     nhu = true
                                     nub = ub * mv
                                 }

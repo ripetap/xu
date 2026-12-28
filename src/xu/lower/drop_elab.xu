@@ -165,8 +165,17 @@ fn (w $&Lw) emit_unwind_ret(err_val int) {
         }
         ji -= 1
     }
+    $ti := w.temp_oids.len - 1
     $si := w.scope_ids.len - 1
     while si >= 0 {
+        while ti >= 0 && ti < w.temp_scope_at.len && w.temp_scope_at[ti] > si {
+            toid := w.temp_oids[ti]
+            if toid >= 0 {
+                kinds.push(UACT_OWNER)
+                args.push(toid)
+            }
+            ti -= 1
+        }
         id := w.scope_ids[si]
         if id <= -1000 {
             kinds.push(UACT_XUSCOPE_REL)
@@ -180,8 +189,7 @@ fn (w $&Lw) emit_unwind_ret(err_val int) {
         }
         si -= 1
     }
-    // 2. Active expression temporaries, innermost first.
-    $ti := w.temp_oids.len - 1
+    // 2. Remaining active expression temporaries created before scope_ids[0].
     while ti >= 0 {
         toid := w.temp_oids[ti]
         if toid >= 0 {
