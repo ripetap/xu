@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECTS = {"examples": "examples", "bench": "bench", "site": "xulang-org", "packages": "packages", "vscode": "vscode", "xllm": "xllm"}
-LEGACY_NAMES = {"examples": "xu-examples", "bench": "xu-bench", "site": "xu-site", "packages": "xu-packages", "vscode": "xu-vscode", "xllm": "xllm"}
+PROJECTS = {"examples": "examples", "bench": "bench", "site": "xulang-org", "packages": "packages", "vscode": "vscode", "xullm": "xullm"}
+LEGACY_NAMES = {"examples": "xu-examples", "bench": "xu-bench", "site": "xu-site", "packages": "xu-packages", "vscode": "xu-vscode", "xullm": "xllm"}
 EXAMPLES_SKIP_NAMES = {
     ".git",
     ".github",
@@ -40,11 +40,11 @@ def examples_source_root(checkout: Path | None = None, *, core_root: Path | None
     return legacy if legacy.is_dir() else root
 
 
-def xllm_source_root(checkout: Path | None = None, *, core_root: Path | None = None) -> Path:
-    """Return the xllm repository root, falling back to legacy examples/llm_engine if present."""
+def xullm_source_root(checkout: Path | None = None, *, core_root: Path | None = None) -> Path:
+    """Return the xullm repository root, falling back to legacy xllm or examples/llm_engine if present."""
     if checkout is not None:
         return checkout
-    root = project_root("xllm", core_root=core_root)
+    root = project_root("xullm", core_root=core_root)
     if (root / "main.xu").is_file():
         return root
     legacy = examples_source_root(core_root=core_root) / "llm_engine"
@@ -52,10 +52,16 @@ def xllm_source_root(checkout: Path | None = None, *, core_root: Path | None = N
         return legacy
     return root
 
+
+xllm_source_root = xullm_source_root
+
+
 def project_root(project: str, *, core_root: Path | None = None) -> Path:
     root = ROOT if core_root is None else core_root
     name = PROJECTS[project]
     value = os.environ.get(f"XU_{project.upper()}_ROOT")
+    if not value and project == "xullm":
+        value = os.environ.get("XU_XLLM_ROOT")
     if value:
         return Path(value).expanduser().resolve()
     current = root.parent / name

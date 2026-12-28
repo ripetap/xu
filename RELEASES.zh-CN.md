@@ -300,7 +300,7 @@
   - 新增零拷贝主机 GPU 缓冲区绑定、共享缓冲区指针、`ComputePass.write_buffer` 与 `Mapping.advise_dontneed`。
   - 为 `core/sync` `WaitQueue` 新增中止门（Abort Gate）、$O(1)$ 批量摘除与分路唤醒机制。
 - **标准库与生态整合**：
-  - 新增 `ByteSet`/`SearchValues`、`FrozenMap`/`FrozenSet`、`BytePipe`、`RefSpan`、编译期 JSON/HTTP 编解码与静态路由、`IoStep`、`IndexedHeap`，并将 LLM 推理/基准测试入口衔接至独立仓库 `xulang-org/xllm`。
+  - 新增 `ByteSet`/`SearchValues`、`FrozenMap`/`FrozenSet`、`BytePipe`、`RefSpan`、编译期 JSON/HTTP 编解码与静态路由、`IoStep`、`IndexedHeap`，并将 LLM 推理/基准测试入口衔接至独立仓库 `xulang-org/xullm`。
 - **优化器与代码生成专项（R43–R53）**：
   - 落地 16B `sret` 双寄存器（`reg2`）ABI、页凸集 LICM、过程间只读提升、只读字符串参数借用与 POD 切片生命周期复用、热叶子内联预算、XOR 树因式分解、混合结构体与直方图切片窄化、余归纳与 Arena 边界许可 VRP/BCE、`BIN_V32_SHUFFLE` SLP 融合、原生 `VF=16` `BIN_V16B_EQ` 字节相等计数规约发射器（ARM64 `uaddlv` / x64 `psadbw`）及 Z3 死陷阱探测。
 - **全仓代码质量审计与六波段去重**：

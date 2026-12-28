@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from companion_repos import xllm_source_root
+from companion_repos import xullm_source_root
 from test_tensor_dynamic import mir_functions
 from test_tensor_fusion import build, run
 
@@ -1344,7 +1344,7 @@ def check_ops(compiler, env, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
-    parser.add_argument("--no-model", action="store_true", help="skip standalone xllm end-to-end model checks")
+    parser.add_argument("--no-model", action="store_true", help="skip standalone xullm end-to-end model checks")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as directory:
@@ -1353,13 +1353,13 @@ def main():
                    XU_MIR_BORROW_GATE="1", XU_TENSOR_FUSION="0", XU_TENSOR_FAST_MATH="0", XU_TASK_POLL="0")
         check_scalars(args.compiler.resolve(), env, work)
         check_ops(args.compiler.resolve(), env, work)
-        xllm_root = xllm_source_root()
-        xllm_main = xllm_root / "main.xu"
-        xllm_test = xllm_root / "scripts" / "test_xllm.py"
-        if not args.no_model and xllm_main.is_file() and xllm_test.is_file():
-            check_model(args.compiler.resolve(), env, work, xllm_main)
+        xullm_root = xullm_source_root()
+        xullm_main = xullm_root / "main.xu"
+        xullm_test = xullm_root / "scripts" / "test_xullm.py"
+        if not args.no_model and xullm_main.is_file() and xullm_test.is_file():
+            check_model(args.compiler.resolve(), env, work, xullm_main)
         else:
-            print("SKIP: check_model (standalone xllm checkout not present)")
+            print("SKIP: check_model (standalone xullm checkout not present)")
 
 
 if __name__ == "__main__":
