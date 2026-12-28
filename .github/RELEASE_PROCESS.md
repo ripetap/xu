@@ -167,7 +167,7 @@ flowchart TD
 **前置条件**：`xulang-org/xu` 的 `vX.Y.Z` GitHub Release 已正式发布（`draft == false`、`prerelease == false`、`published_at != null` 且多平台构建产物与 `SHA256SUMS` 均已就绪）。
 
 1. **逐仓盘点全部活跃子仓库**：
-   - 覆盖 `xulang-org` 名下全部活跃配套仓库（如 `bench`、`examples`、`packages`、`fatext`、`fatext-cli`、`horizon`、`nexus`、`vscode-xu`、`xu-ui-design`、`xudl`、`xuesp`、`xulang-org`、`xllm`、`xum`、`xun`、`xuos`、`xuplay`、`homebrew-tap` 等，已归档仓库除外）。
+   - 覆盖 `xulang-org` 名下全部活跃配套仓库（如 `bench`、`examples`、`packages`、`fatext`、`fatext-cli`、`horizon`、`nexus`、`vscode-xu`、`xu-ui-design`、`xudl`、`xuesp`、`xulang-org`、`xullm`、`xum`、`xun`、`xuos`、`xuplay`、`homebrew-tap` 等，已归档仓库除外）。
 2. **有版本/语法更新的子仓库（升级、本地验证并提交推送）**：
    - 将仓库内受影响的 `xu.xun`（`xu: !ver X.Y.Z`）、CI/发布工作流中的 `XU_VERSION` / `xu_version` / 发行版下载链接、官网根 `VERSION` 与 `xu.xun` 同步升级为 `X.Y.Z`；若本次发布包含新语法或新原语，同步更新 `vscode-xu` 语法高亮与文档并递增扩展版本。
    - 在本地使用新发布的 Xu `X.Y.Z` 编译器完成检查或构建验收，按提交规范明确暂存路径并提交推送（触发对应 CI）。

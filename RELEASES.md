@@ -300,7 +300,7 @@
   - Added zero-copy host GPU buffer binding, shared buffer pointers, `ComputePass.write_buffer`, and `Mapping.advise_dontneed`.
   - Added Abort Gate, $O(1)$ bulk detach, and split wake-up to `core/sync` `WaitQueue`.
 - **Standard Library & Companion Ecosystem**:
-  - Added `ByteSet`/`SearchValues`, `FrozenMap`/`FrozenSet`, `BytePipe`, `RefSpan`, comptime JSON/HTTP codec and static router, `IoStep`, `IndexedHeap`, and standalone `xulang-org/xllm` integration for LLM inference/benchmarking scripts.
+  - Added `ByteSet`/`SearchValues`, `FrozenMap`/`FrozenSet`, `BytePipe`, `RefSpan`, comptime JSON/HTTP codec and static router, `IoStep`, `IndexedHeap`, and standalone `xulang-org/xullm` integration for LLM inference/benchmarking scripts.
 - **Optimizer & Codegen Rounds (R43–R53)**:
   - Implemented 16B `sret` two-register (`reg2`) ABI, page-convex LICM, IPA read-only argument promotion & borrow elision, POD slice lifecycle reuse, hot-leaf inline budgets, XOR tree factoring, mixed-struct & histogram slice narrowing, co-inductive and arena bounds-licensed VRP/BCE, `BIN_V32_SHUFFLE` SLP vector fusion, native `VF=16` `BIN_V16B_EQ` byte-equality count reduction emitters (`ARM64` `uaddlv` / `x86-64` `psadbw`), and Z3-backed dead-trap probes.
 - **Code Quality & Deduplication Audit (Waves 1–6)**:
