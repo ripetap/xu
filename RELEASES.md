@@ -6,6 +6,22 @@
 
 ---
 
+## Xu 0.21.2
+
+- **Compile Speed, MIR Optimization & `--size` Codegen**:
+  - Added dual-worklist Sparse Conditional Constant Propagation (`FlowWorkList` + `SSAWorkList` over 3-level lattice `{Top, Const, Bottom}`, Wegman & Zadeck, ACM TOPLAS 1991) before GVN/VRP (`src/xu/opt/opt_sccp.xu`, `opt_fold_sink.xu`, `REFERENCES.md`).
+  - Added dead MIR local-slot compaction (`mfn_compact_dead_locals` in `src/xu/mir/mir.xu`, `pm_par_post.xu`), borrowed map-key string-clone elision, generalized multi-candidate bit-condition `xor` folding (`src/xu/opt/opt_bit_algebra.xu`), retired dead `PS_SROA` pass (`100 → 99` passes in `scripts/anti_overfit_baseline.json`), and added `xu check --timings` (`XU_TIMINGS=1`) instrumentation (`src/xu/driver/driver_subcmds.xu`).
+  - Enabled `--size` single-caller `pub` function inlining (`src/xu/opt/opt_inl.xu`, `opt_inl_body.xu`) and `RT_STR_FREE`/`RT_SLICE_FREE` local-arena drop coalescing (`src/xu/opt/opt_local_arena.xu`).
+- **Runtime Concurrency & Scheduling**:
+  - Added M-local idle coroutine stack reclamation (`sched_stack_shrink_m_local` on `g0` before `M0` returns to idle `main` and before blocking `netpoll_poll_mt` in `src/runtime/core/sched.xu`), deterministically reclaiming `>83%` of peak coroutine stack footprint under `XU_PROCS=4`.
+- **Correctness, Soundness & Wasm Target Hardening**:
+  - Fixed overflow-aware GVN value-range bounds (`src/xu/opt/opt_gvn_ranges.xu`, `opt_gvn_mem.xu`), added `INT64_MIN / -1` guard in signed-division diamond folding (`src/xu/opt/opt_ifconv_ext.xu`), fixed early-exit `catch` drop elaboration (`src/xu/lower/anf_expr.xu`, `anf_place.xu`, `drop_elab.xu`, `lower*.xu`), fixed parallel `XU_JOBS>=2` `lp_promote_once` `w.reach` bounds (`src/xu/opt/opt_licm_consts.xu`, `opt_licm_promote_aux.xu`), and normalized Windows path separators in `fn_cache` (`src/xu/driver/fn_cache.xu`).
+  - Rejected `MI_V*128` SIMD instructions at compile time on `wasm32-wasi` when SIMD128 is disabled (`--no-sse` in `src/xu/codegen/wasm_base.xu`, `src/xu/driver/driver.xu`).
+- **Verification**:
+  - Verified `Gen2 == Gen3` self-host fixed point, `check_compiler_layers.py` (`exceptions=0`), `check_release_identity.py --require-cli` (`0.21.2`, `Gen3`), `module_versions.py --check-release`, `make check-anti-overfit` & `make audit-anti-overfit` (354 targets, 24 perturbation pairs, 0 cliffs, 0 equiv mismatches), `memsafe-gate` (151/151), `diff-fuzz` (40+40), and `ci-fast` (1209/1209).
+
+---
+
 ## Xu 0.21.1
 
 - **Compile Speed & Compiler Memory**:

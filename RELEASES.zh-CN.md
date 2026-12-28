@@ -6,6 +6,22 @@
 
 ---
 
+## Xu 0.21.2
+
+- **编译速度、MIR 优化与 `--size` 代码生成**：
+  - 在 GVN/VRP 之前新增基于三层格 `{Top, Const, Bottom}` 的双工作表稀疏条件常量传播（`FlowWorkList` + `SSAWorkList`，Wegman & Zadeck, ACM TOPLAS 1991；`src/xu/opt/opt_sccp.xu`、`opt_fold_sink.xu`、`REFERENCES.md`）。
+  - 新增 MIR 死局部槽压缩（`mfn_compact_dead_locals`，`src/xu/mir/mir.xu`、`pm_par_post.xu`）、借用型 map 键字符串克隆消除、泛化多候选位条件 `xor` 折叠（`src/xu/opt/opt_bit_algebra.xu`），下线死 Pass `PS_SROA`（`scripts/anti_overfit_baseline.json` 由 `100 → 99` 个 Pass），并新增 `xu check --timings`（`XU_TIMINGS=1`）分阶段计时（`src/xu/driver/driver_subcmds.xu`）。
+  - 启用 `--size` 单调用点 `pub` 函数内联（`src/xu/opt/opt_inl.xu`、`opt_inl_body.xu`）与 `RT_STR_FREE`/`RT_SLICE_FREE` 局部 arena 析构合并（`src/xu/opt/opt_local_arena.xu`）。
+- **运行时并发与调度**：
+  - 新增 M 本地空闲协程栈回收（`sched_stack_shrink_m_local`，在 `M0` 回到空闲 `main` 前及阻塞 `netpoll_poll_mt` 前于 `g0` 执行，`src/runtime/core/sched.xu`），在 `XU_PROCS=4` 下可稳定回收超过 `83%` 的峰值协程栈占用。
+- **正确性、健全性与 Wasm 目标加固**：
+  - 修复 GVN 溢出感知值域边界（`src/xu/opt/opt_gvn_ranges.xu`、`opt_gvn_mem.xu`），为有符号除法菱形折叠补齐 `INT64_MIN / -1` 守卫（`src/xu/opt/opt_ifconv_ext.xu`），修复早退 `catch` 析构展开（`src/xu/lower/anf_expr.xu`、`anf_place.xu`、`drop_elab.xu`、`lower*.xu`），修复并行 `XU_JOBS>=2` 下 `lp_promote_once` 的 `w.reach` 越界（`src/xu/opt/opt_licm_consts.xu`、`opt_licm_promote_aux.xu`），并归一化 `fn_cache` 的 Windows 路径分隔符（`src/xu/driver/fn_cache.xu`）。
+  - 在 `wasm32-wasi` 禁用 SIMD128（`--no-sse`）时于编译期拒绝 `MI_V*128` SIMD 指令（`src/xu/codegen/wasm_base.xu`、`src/xu/driver/driver.xu`）。
+- **验证**：
+  - 通过 `Gen2 == Gen3` 自举不动点、`check_compiler_layers.py`（`exceptions=0`）、`check_release_identity.py --require-cli`（`0.21.2`、`Gen3`）、`module_versions.py --check-release`、`make check-anti-overfit` 与 `make audit-anti-overfit`（354 目标、24 对扰动测试、0 悬崖、0 等价差异）、`memsafe-gate`（151/151）、`diff-fuzz`（40+40）及 `ci-fast`（1209/1209）。
+
+---
+
 ## Xu 0.21.1
 
 - **编译速度与编译器内存**：
