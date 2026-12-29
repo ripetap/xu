@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.3
+
+- **Language, Ergonomics, Testing & Zero-Clang C FFI**:
+  - Added transitive zero-heap effect verification via `@noalloc` (`src/xu/checker/noalloc_check.xu`, `src/xu/ast/kind.xu`, `src/xu/parser/declarations.xu`).
+  - Generalized `str(x)` and `"${x}"` string interpolation across all scalar integer, `u64`, `f32`/`f64`, `bool`, `string`, and single-level `&T`/`$&T` types (`src/xu/types/schema.xu`, `src/runtime/core/float.xu`, `src/runtime/core/intrin_str.xu`, `src/xu/checker/call.xu`, `src/xu/lower/lower_intrin.xu`).
+  - Added built-in drop-safe `[]T.clear()` and bounds-checked ownership-transferring `[]T.pop()` (`src/xu/checker/method.xu`, `src/xu/lower/lower_expr.xu`, `src/xu/lower/lower_stmt.xu`).
+  - Added actionable `help:` fix-it hints for temporary auto-borrow (`prefix with '&'` in `src/xu/checker/layout.xu`) and cross-language method alias hints (`src/xu/checker/method.xu`).
+  - Added deterministic `testing.SimClock` and `testing.Tape` byte-stream shrinking/replay (`src/testing/simclock.xu`, `src/testing/tape.xu`, `src/testing/mod.xu`), plus incremental Test Impact Analysis (`xu test --cached/--failed/--slowest` in `src/xu/driver/test_cache.xu`).
+  - Added zero-Clang C99/C11 header import (`xu cbind --from-c` in `src/xu/cbind/cimport.xu`, `src/xu/cbind/cbind.xu`), `xu std --sig`, `xu guide --skill` (`src/xu/driver/driver_guide.xu`), `xu check --report-caps` and `dep_deny_caps` supply-chain capability policies (`src/xu/driver/dep_policy.xu`, `src/xu/risks/capabilities.xu`), and `runtime.heap_stats()` (`src/runtime/core/heap_stats.xu`).
+- **Compiler Architecture, Logic Simplification & CLI UX**:
+  - Eliminated all `>2,000`-line compiler monoliths in `src/xu/` (`3 → 0`, ratcheted in `scripts/check_compiler_layers.py`): split `opt_byte_gather.xu` (into `opt_bounds_coalesce.xu`, `opt_byte_gather.xu`, `opt_short_slice_eq.xu`, `opt_slice_vrp_helpers.xu`, `opt_slice_vrp_setup.xu`, `opt_slice_vrp.xu`, `opt_dom_ro_const.xu`), `opt_local_narrow.xu` (into `opt_local_narrow.xu` + `opt_local_narrow_solve.xu`), and `arm64_base_stubs.xu` (into `arm64_base_stubs.xu` + `arm64_base_tail.xu`).
+  - Consolidated shared MIR helpers in `src/xu/opt/opt_mir_util.xu`, removed dead `PassConfig` and 30-arg driver wrappers (`XUFC_FORMAT_VERSION = 20` in `src/xu/driver/fn_cache.xu`), and unified `--no-cache` across `build`, `run`, `test`, `check`, `lint`, and shell completions (`src/xu/driver/driver*.xu`, `size_report.xu`, `source.xu`).
+  - Added fuzzy Levenshtein CLI flag/subcommand suggestions (`src/xu/driver/driver_suggest.xu`) and `xu doctor --sdk` `XU_STDLIB_ROOT` override detection (`src/cmd/doctor/checks_sdk.xu`, `xu-doctor 1.0.15`).
+- **MIR Optimization, Codegen & Runtime Efficiency**:
+  - Added 1-element mutable slice scalarization (`src/xu/opt/opt_local_slice_fold.xu`), outer-loop unroll-and-jam (`src/xu/opt/opt_loop_jam.xu`), balanced narrow-load reduction-tree SLP (`src/xu/opt/opt_slp.xu`, `opt_slp_v32.xu`), and `i8/i16 -> f64` dot-product FMA loop SLP (`src/xu/opt/opt_loop_vec_fp.xu`).
+  - Added interprocedural read-only slice buffer constant folding and dead write-only scratch-slice store elimination (`src/xu/opt/opt_dom_ro_const.xu`, `src/xu/opt/opt_local_ro_buf.xu`, `src/xu/opt/opt_ipa_ro.xu`), plus pure `math/bits` intrinsic BCE and loop-unroll recognition (`src/xu/opt/opt_loop_bce.xu`, `opt_loop_unroll.xu`).
+  - Added ARM64 32-bit `ROTR32` shifted-register `EXTR`/`EOR` fusion (`src/xu/codegen/arm64_base_p6.xu`, `arm64_base_tail.xu`, `arm64_base_helpers.xu`), 2-register scaled-address rematerialization (`src/xu/codegen/regalloc.xu`, `regalloc_remat.xu`), and `--dfe` medium allocator binary-size trimming (`src/runtime/core/core.xu`, `heap_release.xu`).
+- **Verification**:
+  - Verified `Gen2 == Gen3` self-host fixed point, `check_compiler_layers.py` (`src/xu=0/0`, `src/=3/3`), `check_release_identity.py --require-cli` (`0.21.3`, `Gen3`), `module_versions.py --check-release`, `make check-anti-overfit` & `make audit-anti-overfit` (354 targets, 24 perturbation pairs, 0 cliffs, 0 equiv mismatches), `test_all_subcommands.py`, and `ci-fast` (1209/1209).
+
+---
+
 ## Xu 0.21.2
 
 - **Compile Speed, MIR Optimization & `--size` Codegen**:

@@ -6,6 +6,28 @@
 
 ---
 
+## Xu 0.21.3
+
+- **语言能力、开发体验、测试与零 Clang C FFI**：
+  - 新增 `@noalloc` 传递性零堆分配效应检查（`src/xu/checker/noalloc_check.xu`、`src/xu/ast/kind.xu`、`src/xu/parser/declarations.xu`）。
+  - 统一扩展 `str(x)` 与 `"${x}"` 字符串插值，覆盖全部整数、`u64`、`f32`/`f64`、`bool`、`string` 以及一层 `&T`/`$&T` 类型（`src/xu/types/schema.xu`、`src/runtime/core/float.xu`、`src/runtime/core/intrin_str.xu`、`src/xu/checker/call.xu`、`src/xu/lower/lower_intrin.xu`）。
+  - 内置支持析构安全的 `[]T.clear()` 与带边界检查及所有权转移的 `[]T.pop()`（`src/xu/checker/method.xu`、`src/xu/lower/lower_expr.xu`、`src/xu/lower/lower_stmt.xu`）。
+  - 新增可执行的 `help:` 修复提示：临时值自动借用建议（`prefix with '&'`，`src/xu/checker/layout.xu`）及跨语言常见方法别名提示（`src/xu/checker/method.xu`）。
+  - 新增确定性虚拟时钟 `testing.SimClock` 与字节流缩减/回放 `testing.Tape`（`src/testing/simclock.xu`、`src/testing/tape.xu`、`src/testing/mod.xu`），以及增量测试影响分析（`xu test --cached/--failed/--slowest`，`src/xu/driver/test_cache.xu`）。
+  - 新增零 Clang 依赖的 C99/C11 头文件导入（`xu cbind --from-c`，`src/xu/cbind/cimport.xu`、`src/xu/cbind/cbind.xu`）、`xu std --sig`、`xu guide --skill`（`src/xu/driver/driver_guide.xu`）、`xu check --report-caps` 与 `dep_deny_caps` 供应链能力策略（`src/xu/driver/dep_policy.xu`、`src/xu/risks/capabilities.xu`），以及 `runtime.heap_stats()`（`src/runtime/core/heap_stats.xu`）。
+- **编译器架构重构、逻辑精简与 CLI 体验**：
+  - 将 `src/xu/` 内全部超过 2,000 行的单文件模块清零（`3 → 0`，已在 `scripts/check_compiler_layers.py` 锁定棘轮）：拆分 `opt_byte_gather.xu`（拆为 `opt_bounds_coalesce.xu`、`opt_byte_gather.xu`、`opt_short_slice_eq.xu`、`opt_slice_vrp_helpers.xu`、`opt_slice_vrp_setup.xu`、`opt_slice_vrp.xu`、`opt_dom_ro_const.xu`）、`opt_local_narrow.xu`（`opt_local_narrow.xu` + `opt_local_narrow_solve.xu`）与 `arm64_base_stubs.xu`（`arm64_base_stubs.xu` + `arm64_base_tail.xu`）。
+  - 收敛共享 MIR 工具至 `src/xu/opt/opt_mir_util.xu`，移除废弃的 `PassConfig` 与 30 参数包装函数（`fn_cache.xu` 中 `XUFC_FORMAT_VERSION = 20`），并在 `build`、`run`、`test`、`check`、`lint` 及 shell 补全中统一支持 `--no-cache`（`src/xu/driver/driver*.xu`、`size_report.xu`、`source.xu`）。
+  - 新增基于 Levenshtein 距离的 CLI 参数/子命令纠错提示（`src/xu/driver/driver_suggest.xu`），并在 `xu doctor --sdk` 中增加 `XU_STDLIB_ROOT` 覆盖警告（`src/cmd/doctor/checks_sdk.xu`，`xu-doctor 1.0.15`）。
+- **MIR 优化、代码生成与运行时效率**：
+  - 新增单元素可变切片标量化（`src/xu/opt/opt_local_slice_fold.xu`）、外层循环展开并合并（unroll-and-jam，`src/xu/opt/opt_loop_jam.xu`）、平衡窄加载归约树 SLP（`src/xu/opt/opt_slp.xu`、`opt_slp_v32.xu`）以及 `i8/i16 -> f64` 点积 FMA 循环 SLP（`src/xu/opt/opt_loop_vec_fp.xu`）。
+  - 新增过程间只读切片缓冲常量传播与死只写临时切片存储消除（`src/xu/opt/opt_dom_ro_const.xu`、`src/xu/opt/opt_local_ro_buf.xu`、`src/xu/opt/opt_ipa_ro.xu`），以及纯 `math/bits` 内建函数的 BCE 与循环展开识别（`src/xu/opt/opt_loop_bce.xu`、`opt_loop_unroll.xu`）。
+  - 新增 ARM64 32 位 `ROTR32` 移位寄存器 `EXTR`/`EOR` 融合（`src/xu/codegen/arm64_base_p6.xu`、`arm64_base_tail.xu`、`arm64_base_helpers.xu`）、双寄存器缩放地址重物化（`src/xu/codegen/regalloc.xu`、`regalloc_remat.xu`）以及 `--dfe` 中等分配器体积裁剪（`src/runtime/core/core.xu`、`heap_release.xu`）。
+- **验证**：
+  - 通过 `Gen2 == Gen3` 自举不动点、`check_compiler_layers.py`（`src/xu=0/0`、`src/=3/3`）、`check_release_identity.py --require-cli`（`0.21.3`、`Gen3`）、`module_versions.py --check-release`、`make check-anti-overfit` 与 `make audit-anti-overfit`（354 目标、24 对扰动测试、0 悬崖、0 等价差异）、`test_all_subcommands.py` 及 `ci-fast`（1209/1209）。
+
+---
+
 ## Xu 0.21.2
 
 - **编译速度、MIR 优化与 `--size` 代码生成**：
