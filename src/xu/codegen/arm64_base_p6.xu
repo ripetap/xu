@@ -2,6 +2,7 @@
 
 #xu/rtabi
 #xu/mc
+#xu/mir
 #xu/target
 
 fn emit_arm64_mem_ops(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, no_fp bool) {
@@ -505,4 +506,25 @@ pub fn emit_arm64_atomic_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable,
             e32(cb, 0xD65F03C0) // ret
         }
     }
+}
+
+fn a64_is_u32_zext(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int) bool {
+    if v < 0 || v >= def_cnt.len || def_cnt[v] != 1 { << false }
+    dii := def_ii[v]
+    if dii < 0 { << false }
+    dins := &f.instrs[dii]
+    if dins.kind == mir.MI_LOAD_PTR && dins.d == 4 { << true }
+    if dins.kind != mir.MI_BIN { << false }
+    if dins.b == mir.BIN_ROTR32 { << true }
+    if dins.b == mir.BIN_AND {
+        if dins.d <= -2 {
+            cv := f.consts[0 - dins.d - 2]
+            if cv >= 0 && cv <= 4294967295 { << true }
+        }
+        if dins.c <= -2 {
+            cv := f.consts[0 - dins.c - 2]
+            if cv >= 0 && cv <= 4294967295 { << true }
+        }
+    }
+    << false
 }

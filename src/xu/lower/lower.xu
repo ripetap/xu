@@ -1333,7 +1333,7 @@ fn (w $&Lw) fresh_temp(p &ast.Program, tp &types.TypedProgram, e int) bool {
         }
         if code >= 0 || code == -80 || code == -83 || code == -93 || code == -94 ||
            code == -8 || code == -9 || code == -30 ||
-           code == -75 || code == -76 || code == -87 || code == -88 ||
+           code == -75 || code == -76 || code == -87 || code == -88 || code == types.NCALL_ARR_POP ||
            code == -190 || code == -191 || code == -192 || code == -180 {
             << true
         }

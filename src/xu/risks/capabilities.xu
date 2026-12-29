@@ -453,7 +453,7 @@ pub fn collect_capability_surface(p &ast.Program) CapSurface {
             ->
         }
         iv := p.nodes[f].ival
-        non_ffi_attr := ast.FFI_PCC | ast.FFI_GRAD | ast.FFI_CUSTOM_VJP | ast.FFI_KERNEL |
+        non_ffi_attr := ast.FFI_PCC | ast.FFI_GRAD | ast.FFI_CUSTOM_VJP | ast.FFI_KERNEL | ast.FFI_NOALLOC |
                         ast.FFI_TAP | ast.FFI_ARITH | ast.FFI_NOINLINE | ast.FFI_ALIGNED |
                         ast.FFI_USED | ast.FFI_OBLIGATION | ast.FFI_NO_SEND | ast.FFI_NO_SYNC |
                         ast.FFI_LAYOUT | ast.FFI_SECTION | ast.FFI_INTERRUPT | ast.FFI_NORETURN
@@ -526,6 +526,8 @@ pub fn collect_capability_surface(p &ast.Program) CapSurface {
 
 pub struct CapPolicy {
     pub deny_mask int
+    pub dep_deny_mask int
+    pub root_mods []string
     pub allow_mods []string
     pub allow_masks []int
 }
@@ -533,6 +535,8 @@ pub struct CapPolicy {
 pub fn cap_policy_empty() CapPolicy {
     << CapPolicy{
         deny_mask: 0,
+        dep_deny_mask: 0,
+        root_mods: []string{},
         allow_mods: []string{},
         allow_masks: []int{}
     }
@@ -544,6 +548,27 @@ fn cap_format_mask_or_none(mask int) string {
         << "none"
     }
     << s
+}
+
+fn cap_mod_matches_pat(pat &string, mod_id &string) bool {
+    plen := pat.len
+    if plen == 0 { << false }
+    if plen == mod_id.len && core.p25_view_eq_raw(pat, 0, mod_id, 0, plen) {
+        << true
+    }
+    << mod_id.len > plen && core.str_byte_fast(mod_id, plen) == 47 && core.p25_view_eq_raw(mod_id, 0, pat, 0, plen)
+}
+
+fn cap_is_root_mod(pol &CapPolicy, mod_id &string) bool {
+    if mod_id.len == 4 && cap_span_eq_lit(mod_id, 0, 4, "main") {
+        << true
+    }
+    for i in 0:pol.root_mods.len {
+        if cap_mod_matches_pat(&pol.root_mods[i], mod_id) {
+            << true
+        }
+    }
+    << false
 }
 
 fn cap_match_allow_idx(pol &CapPolicy, mod_id &string) int {
@@ -565,27 +590,34 @@ fn cap_match_allow_idx(pol &CapPolicy, mod_id &string) int {
 
 pub fn check_cap_policy(p &ast.Program, pol &CapPolicy) []string {
     $errs := []string{}
-    if pol.deny_mask == 0 && pol.allow_mods.len == 0 {
+    if pol.deny_mask == 0 && pol.dep_deny_mask == 0 && pol.allow_mods.len == 0 {
         << errs
     }
     surf := collect_capability_surface(p)
     for i in 0:surf.mods.len {
         mod_id := &surf.mods[i]
         used := surf.masks[i]
+        aidx := cap_match_allow_idx(pol, mod_id)
+        if aidx >= 0 {
+            // Explicit allow_caps entry in root xu.xun sets this module's exact
+            // capability ceiling, carving out granted capabilities from deny_mask/dep_deny_mask.
+            allowed := pol.allow_masks[aidx]
+            ungranted := used & (CAP_ALL ^ allowed)
+            if ungranted != 0 {
+                errs.push("module '" + *mod_id + "' uses ungranted capability [" + cap_format_mask(ungranted) + "] (allowed: [" + cap_format_mask_or_none(allowed) + "])")
+            }
+            ->
+        }
         if pol.deny_mask != 0 {
             viol := used & pol.deny_mask
             if viol != 0 {
                 errs.push("module '" + *mod_id + "' uses denied capability [" + cap_format_mask(viol) + "]")
             }
         }
-        if pol.allow_mods.len > 0 {
-            aidx := cap_match_allow_idx(pol, mod_id)
-            if aidx >= 0 {
-                allowed := pol.allow_masks[aidx]
-                ungranted := used & (CAP_ALL ^ allowed)
-                if ungranted != 0 {
-                    errs.push("module '" + *mod_id + "' uses ungranted capability [" + cap_format_mask(ungranted) + "] (allowed: [" + cap_format_mask_or_none(allowed) + "])")
-                }
+        if pol.dep_deny_mask != 0 && !cap_is_root_mod(pol, mod_id) {
+            dviol := used & pol.dep_deny_mask
+            if dviol != 0 {
+                errs.push("dependency module '" + *mod_id + "' uses denied capability [" + cap_format_mask(dviol) + "] (grant via allow_caps in root xu.xun if intended)")
             }
         }
     }
@@ -598,17 +630,72 @@ pub fn check_denied_caps(p &ast.Program, deny_mask int) []string {
     << check_cap_policy(p, &pol)
 }
 
-pub fn emit_capability_surface(p &ast.Program) {
+fn cap_json_escape(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        b := core.str_byte_fast(s, i) & 255
+        if b == 34 { out.push_str("\\\"") }
+        else if b == 92 { out.push_str("\\\\") }
+        else if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else if b == 9 { out.push_str("\\t") }
+        else if b >= 32 { out.push_byte(b) }
+    }
+    << out
+}
+
+fn cap_append_json_label(out $&string, label string) {
+    if out.len > 0 { out.push_str(",") }
+    out.push_str("\"" + label + "\"")
+}
+
+fn cap_format_mask_json_items(mask int) string {
+    $out := ""
+    if (mask & CAP_FFI) != 0 { cap_append_json_label($&out, "ffi") }
+    if (mask & CAP_ASM) != 0 { cap_append_json_label($&out, "asm") }
+    if (mask & CAP_RAW_PTR) != 0 { cap_append_json_label($&out, "raw-ptr") }
+    if (mask & CAP_IO_FS) != 0 { cap_append_json_label($&out, "io/fs") }
+    if (mask & CAP_IO_PROC) != 0 { cap_append_json_label($&out, "io/proc") }
+    if (mask & CAP_IO_NET) != 0 { cap_append_json_label($&out, "io/net") }
+    if (mask & CAP_CONCURRENCY) != 0 { cap_append_json_label($&out, "concurrency") }
+    << out
+}
+
+pub fn format_capability_surface_text(p &ast.Program) string {
     a := collect_capability_surface(p)
-    eprintln("capability surface:")
+    $out := "capability surface:\n"
     if a.mods.len == 0 {
-        eprintln("  (none)")
-        <<
+        out.push_str("  (none)")
+        << out
     }
     for i in 0:a.mods.len {
-        eprintln("  " + a.mods[i] + ": [" + cap_format_mask(a.masks[i]) + "]")
+        out.push_str("  " + a.mods[i] + ": [" + cap_format_mask(a.masks[i]) + "]\n")
     }
     for i in 0:a.sites.len {
-        eprintln("  " + a.sites[i])
+        out.push_str("  " + a.sites[i] + "\n")
     }
+    if out.len > 0 && out[out.len - 1] == 10 {
+        << out[0:out.len - 1]
+    }
+    << out
+}
+
+pub fn format_capability_surface_json(p &ast.Program) string {
+    a := collect_capability_surface(p)
+    $out := "{\"modules\":["
+    for i in 0:a.mods.len {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"module\":\"" + cap_json_escape(&a.mods[i]) + "\",\"capabilities\":[" + cap_format_mask_json_items(a.masks[i]) + "],\"mask\":" + str(a.masks[i]) + "}")
+    }
+    out.push_str("],\"sites\":[")
+    for i in 0:a.sites.len {
+        if i > 0 { out.push_str(",") }
+        out.push_str("\"" + cap_json_escape(&a.sites[i]) + "\"")
+    }
+    out.push_str("]}")
+    << out
+}
+
+pub fn emit_capability_surface(p &ast.Program) {
+    eprintln(format_capability_surface_text(p))
 }

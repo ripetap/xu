@@ -373,7 +373,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xulang-org/vscode
-          ref: 7febdf8b79a93e552900433e60f01d176b636a22
+          ref: 2b6a4baf5ba6026641fcbee6ffd074fc0df94fcb
           path: .ci/vscode
           persist-credentials: false
 

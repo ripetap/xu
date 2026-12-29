@@ -352,7 +352,7 @@ fn (w &Lw) builtin_fresh(p &ast.Program, tp &types.TypedProgram, e int) bool {
     if k != ast.NK_CALL && k != ast.NK_METHOD_CALL {
         << false
     }
-    if code == -75 || code == -76 || code == -87 || code == -88 || code == -93 {
+    if code == -75 || code == -76 || code == -87 || code == -88 || code == types.NCALL_ARR_POP || code == -93 {
         << true
     }
     if intrin_wide_name(code).len > 0 {
@@ -1007,15 +1007,41 @@ fn (w $&Lw) clone_elems(tp &types.TypedProgram, d int, ety int) {
     w.f.active_bb = done_b
 }
 
-fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int {
+fn (w $&Lw) lower_struct_init_into(p &ast.Program, tp &types.TypedProgram, n int, out int) {
     ty := tp.type_of(n)
     if !types.is_struct_type(ty) {
         w.fail(p, n, "struct literal of a non-struct type")
-        << w.konst(0)
+        <<
     }
     si := types.struct_index(ty)
-    out := w.scratch(tp, ty)
-    w.zero_mem(out, tp.size_of(ty))
+    total_sz := tp.size_of(ty)
+    $full_init := false
+    if !tp.structs[si].is_union && total_sz > 0 && (!w.needs_drop(tp, ty) || (w.okp < 0 && !(p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[n].a)))) {
+        nf := tp.structs[si].fields.len
+        $fsum := 0
+        $all_flat := nf > 0
+        for i in 0:nf {
+            if tp.structs[si].fields[i].bit_width > 0 {
+                all_flat = false
+                <-
+            }
+            fsum += tp.size_of(tp.structs[si].fields[i].ty)
+        }
+        if all_flat && fsum == total_sz {
+            $seen_cnt := 0
+            $sf := p.nodes[n].a
+            while sf >= 0 {
+                seen_cnt += 1
+                sf = p.nodes[sf].next
+            }
+            if seen_cnt == nf {
+                full_init = true
+            }
+        }
+    }
+    if !full_init {
+        w.zero_mem(out, total_sz)
+    }
     track_fields := w.needs_drop(tp, ty)
     $field_uids := []int{}
     $fld := p.nodes[n].a
@@ -1049,6 +1075,16 @@ fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int
         fld = p.nodes[fld].next
     }
     w.anf_consume_owned_list(&field_uids)
+}
+
+fn (w $&Lw) lower_struct_init(p &ast.Program, tp &types.TypedProgram, n int) int {
+    ty := tp.type_of(n)
+    if !types.is_struct_type(ty) {
+        w.fail(p, n, "struct literal of a non-struct type")
+        << w.konst(0)
+    }
+    out := w.scratch(tp, ty)
+    w.lower_struct_init_into(p, tp, n, out)
     << out
 }
 
@@ -1329,13 +1365,7 @@ fn is_log_callsite(p &ast.Program, tp &types.TypedProgram, n int, fi int) bool {
     << name[name.len - want.len:name.len] == want
 }
 
-// Call of user function or method fi from method-call node n.
-fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int, fi int) int {
-    if tp.fns[fi].is_extern && tp.fns[fi].decl >= 0 {
-        ffi := types.ffi_node_of(p, tp.fns[fi].decl)
-        if ffi >= 0 { << w.lower_ffi_call(p, tp, n, fi, ffi) }
-    }
-    $args := []int{}
+fn (w $&Lw) prepare_user_method_call_args(p &ast.Program, tp &types.TypedProgram, n int, fi int, args $&[]int) {
     $defer_recv := false
     $recv_pl := anf_place_empty()
     $recv_arg_idx := -1
@@ -1370,11 +1400,21 @@ fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int
         skip = 2
     }
     $owned_uids := []int{}
-    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, $&args, $&owned_uids)
+    w.lower_call_args(p, tp, p.nodes[n].b, fi, skip, args, $&owned_uids)
     if defer_recv {
         args[recv_arg_idx] = w.materialize_anf_place_deref_addr(p, tp, &recv_pl, false)
     }
     w.anf_consume_owned_list(&owned_uids)
+}
+
+// Call of user function or method fi from method-call node n.
+fn (w $&Lw) lower_user_method_call(p &ast.Program, tp &types.TypedProgram, n int, fi int) int {
+    if tp.fns[fi].is_extern && tp.fns[fi].decl >= 0 {
+        ffi := types.ffi_node_of(p, tp.fns[fi].decl)
+        if ffi >= 0 { << w.lower_ffi_call(p, tp, n, fi, ffi) }
+    }
+    $args := []int{}
+    w.prepare_user_method_call_args(p, tp, n, fi, $&args)
     << w.finish_call(tp, fi, args)
 }
 

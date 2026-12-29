@@ -157,6 +157,31 @@ fn read_manifest_deny_caps(doc &xun.Doc, node int, manifest &string, is_root boo
     << 0
 }
 
+fn read_manifest_dep_deny_caps(doc &xun.Doc, node int, manifest &string, is_root bool, requirements $&ProjectRequirements) int {
+    if !doc.is_scalar(node) {
+        >> errors.new(manifest + ": expected a scalar xu.xun 'dep_deny_caps' string")
+    }
+    spec := doc.as_str(node)
+    mask := risks.parse_cap_mask(&spec)
+    if mask < 0 {
+        >> errors.new(manifest + ": invalid capability in 'dep_deny_caps': '" + spec + "'")
+    }
+    if is_root {
+        requirements.cap_policy.dep_deny_mask = requirements.cap_policy.dep_deny_mask | mask
+    }
+    << 0
+}
+
+fn record_root_cap_mod(requirements $&ProjectRequirements, module_name &string) {
+    if module_name.len == 0 { << }
+    for i in 0:requirements.cap_policy.root_mods.len {
+        if requirements.cap_policy.root_mods[i] == *module_name {
+            <<
+        }
+    }
+    requirements.cap_policy.root_mods.push(~module_name)
+}
+
 fn read_manifest_allow_caps(doc &xun.Doc, node int, manifest &string, is_root bool, requirements $&ProjectRequirements) int {
     if !doc.is_dict(node) {
         >> errors.new(manifest + ": expected a xu.xun 'allow_caps' mapping")

@@ -305,6 +305,31 @@ fn normalize_output(s string) string {
     << out + "\n"
 }
 
+fn emit_file_sig(prog &string, path string, out $&string, public_only bool) {
+    body := read_file(path) >>> (err) {
+        eprintln(prog + ": cannot read " + path + ": " + err.msg())
+        <<< 1
+    }
+    buf := frontend.parse_buffer(body, path + "")
+    if !buf.parse_ok {
+        eprintln(buf.diag.formatted)
+        <<< 1
+    }
+    $decl_buf := ""
+    for i in 0:buf.decls.len {
+        d := buf.decls[i].node_idx
+        k := buf.prog.nodes[d].kind
+        if public_only && (buf.prog.nodes[d].ival & 1) == 0 && k != ast.NK_INTERFACE {
+            ->
+        }
+        decl_buf.push_str(frontend.decl_compact_sig(&buf.prog, d, public_only) + "\n")
+    }
+    if decl_buf.len == 0 {
+        <<
+    }
+    out.push_str("@" + buf.module_id + " (" + path + ")\n" + decl_buf + "\n")
+}
+
 fn emit_file(prog &string, path string, out $&string, public_only bool) {
     body := read_file(path) >>> (err) {
         eprintln(prog + ": cannot read " + path + ": " + err.msg())
@@ -604,6 +629,7 @@ fn print_usage(prog &string) {
     println("Options:")
     println("  -o, --output FILE   write document to file instead of stdout")
     println("  --html              render standalone HTML instead of Markdown")
+    println("  --sig               emit compact 1-line declaration signatures")
     println("  --public            include only public declarations and fields")
     println("  --serve             serve documentation on local HTTP server")
     println("  --addr ADDRESS      listen address for --serve (default: 127.0.0.1:6060)")
@@ -649,6 +675,7 @@ fn main() int {
     $out_path := ""
     $public_only := false
     $html_mode := false
+    $sig_mode := false
     $serve := false
     $addr := "127.0.0.1:6060"
     $addr_set := false
@@ -680,6 +707,8 @@ fn main() int {
                 out_path = a[3:a.len]
             } else if a == "--html" {
                 html_mode = true
+            } else if a == "--sig" {
+                sig_mode = true
             } else if a == "--public" {
                 public_only = true
             } else if a == "--serve" {
@@ -713,6 +742,10 @@ fn main() int {
         eprintln(prog + ": --output and --serve cannot be combined")
         << 1
     }
+    if sig_mode && (html_mode || serve) {
+        eprintln(prog + ": --sig cannot be combined with --html or --serve")
+        << 1
+    }
     $files := []string{}
     for i in 0:roots.len {
         collect_root(&prog, roots[i] + "", $&files)
@@ -722,6 +755,25 @@ fn main() int {
         << 1
     }
     sort.strings($&files)
+    if sig_mode {
+        $sig_out := ""
+        for i in 0:files.len {
+            emit_file_sig(&prog, files[i] + "", $&sig_out, public_only)
+        }
+        if sig_out.len == 0 {
+            << 0
+        }
+        sig_out = normalize_output(sig_out)
+        if out_path.len > 0 {
+            write_file(out_path, sig_out) >>> (err) {
+                eprintln(prog + ": cannot write " + out_path + ": " + err.msg())
+                << 1
+            }
+            << 0
+        }
+        println(sig_out[0:sig_out.len - 1])
+        << 0
+    }
     $out := "# Xu documentation\n\n"
     for i in 0:files.len {
         emit_file(&prog, files[i] + "", $&out, public_only)

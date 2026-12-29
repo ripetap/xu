@@ -17,6 +17,7 @@ const WB_DEL_CLS = 48
 const WB_CUSTOM_CUR = 56
 const WB_CUR_VISIBLE = 64
 const WB_QUIT_REQ = 72
+const WB_WIN_CLS = 80
 const WB_SIZE = 128
 
 // WinRecord C-heap offsets
@@ -542,6 +543,19 @@ fn ensure_app_and_classes() bool {
             _ := objc_add_method(view_cls, "doCommandBySelector:", c_callback(xudl_view_do_cmd), "v@::")
             objc_reg_class(view_cls)
             ffi.write_ptr(b, WB_VIEW_CLS, view_cls)
+
+            nswin_super := objc_cls("NSWindow")
+            $win_cls := objc_alloc_class(nswin_super, "XuPlatformWindow")
+            if !ffi.is_null(win_cls) {
+                _ := objc_add_method(win_cls, "canBecomeKeyWindow", c_callback(xudl_view_yes), "B@:")
+                _ := objc_add_method(win_cls, "canBecomeMainWindow", c_callback(xudl_view_yes), "B@:")
+                objc_reg_class(win_cls)
+            } else {
+                win_cls = objc_cls("XuPlatformWindow")
+            }
+            if ffi.is_null(win_cls) { win_cls = nswin_super }
+            ffi.write_ptr(b, WB_WIN_CLS, win_cls)
+
             ffi.write_i64(b, WB_CLASSES_INIT, 1)
         }
         << true
@@ -647,7 +661,9 @@ pub fn be_window_open(cfg &WindowConfig) int {
         }
 
         rect := NSRect{origin: NSPoint{x: 120.0, y: 120.0}, size: NSSize{width: f64(cfg.width), height: f64(cfg.height)}}
-        nswin_alloc := msg0(objc_cls("NSWindow"), "alloc")
+        $win_cls := ffi.read_ptr(b, WB_WIN_CLS)
+        if ffi.is_null(win_cls) { win_cls = objc_cls("NSWindow") }
+        nswin_alloc := msg0(win_cls, "alloc")
         nswin := c_msg_ptr_init_win(msg_send_fn(), nswin_alloc, objc_sel("initWithContentRect:styleMask:backing:defer:"), rect, style, u64(2), u8(0))
         if ffi.is_null(nswin) {
             ffi.free(w)
@@ -852,6 +868,7 @@ pub fn be_window_pump() int {
                     dx := msg_f64_0(ev, "deltaX")
                     dy := msg_f64_0(ev, "deltaY")
                     if ev_type == 1 && hit_test_point(target, vpt.x, vpt.y) == HIT_DRAGGABLE {
+                        msg_v1p(ev_win, "makeKeyAndOrderFront:", ffi.null())
                         msg_v1p(ev_win, "performWindowDragWithEvent:", ev)
                         forward_to_app = false
                     } else if ev_type == 5 || ev_type == 6 || ev_type == 7 || ev_type == 27 {
@@ -881,14 +898,24 @@ pub fn be_window_pump() int {
                     if ev_type == 10 { ek = EVENT_KEY_DOWN }
                     $lk := 0
                     if sc != KEY_UNKNOWN { lk = special_key(sc) }
-                    push_c_event(target, ek, sc, lk, mods, rep, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, "")
-                    if ev_type == 10 && ffi.read_i64(target, WR_TEXT_ACTIVE) != 0 {
+                    text_on := ffi.read_i64(target, WR_TEXT_ACTIVE) != 0
+                    has_cmd_ctrl := (mods & (MOD_LEFT_META | MOD_RIGHT_META | MOD_LEFT_CTRL | MOD_RIGHT_CTRL)) != 0
+                    was_marked := ffi.read_i64(target, WR_MARKED_LEN) > 0
+                    if ev_type == 10 && text_on && !has_cmd_ctrl && was_marked {
                         arr := msg1p(objc_cls("NSArray"), "arrayWithObject:", ev)
                         msg_v1p(nsview, "interpretKeyEvents:", arr)
+                    } else {
+                        push_c_event(target, ek, sc, lk, mods, rep, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, "")
+                        if ev_type == 10 && text_on && !has_cmd_ctrl {
+                            arr := msg1p(objc_cls("NSArray"), "arrayWithObject:", ev)
+                            msg_v1p(nsview, "interpretKeyEvents:", arr)
+                        }
                     }
-                    if (mods & (MOD_LEFT_META | MOD_RIGHT_META)) == 0 {
+                    if (mods & (MOD_LEFT_META | MOD_RIGHT_META)) == 0 || (ev_type == 10 && text_on) {
                         forward_to_app = false
                     }
+                } else if ev_type == 12 {
+                    ffi.write_i64(target, WR_LAST_MODS, mods)
                 }
             }
             if forward_to_app {
@@ -1088,7 +1115,11 @@ pub fn be_window_visibility(id int, mode int) int {
         if mode == 0 {
             msg_v1p(nswin, "orderOut:", ffi.null())
         } else if mode == 1 || mode == 5 {
+            nsapp := ffi.read_ptr(win_blob(), WB_NSAPP)
+            nsview := ffi.read_ptr(w, WR_NSVIEW)
+            if !ffi.is_null(nsapp) { msg_v1b(nsapp, "activateIgnoringOtherApps:", true) }
             msg_v1p(nswin, "makeKeyAndOrderFront:", ffi.null())
+            if !ffi.is_null(nsview) { _ := msg_u8_1p(nswin, "makeFirstResponder:", nsview) }
         } else if mode == 2 {
             msg_v1p(nswin, "miniaturize:", ffi.null())
         } else if mode == 3 {

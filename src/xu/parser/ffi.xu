@@ -33,7 +33,7 @@ fn (p &Parser) ffi_ret_start() bool {
     k := p.kind()
     if k == 1 && p.sval() == "dynamic" { << false }
     << k == 1 || k == 4 || k == 16 || k == 17 || k == 18 || k == 67 || k == 72 || k == 73 || k == 74 ||
-        k == 39 || k == token.TOK_DOLLAR || k == 23 || k == 70 || k == 89
+        k == 39 || k == token.TOK_DOLLAR || k == token.TOK_STAR || k == 23 || k == 70 || k == 89
 }
 
 // At `extern`: one declaration or a `{ ... }` block. is_pub applies to a
@@ -403,6 +403,7 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
     $has_custom_vjp := false
     $custom_vjp_target := ""
     $has_kernel := false
+    $has_noalloc := false
     $kernel_threads_packed := 0
     $arith_mode := ast.ARITH_WRAP
     $tap_enter := ""
@@ -419,7 +420,7 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
          p.sval_at(1) == "noinline" || p.sval_at(1) == "used" || p.sval_at(1) == "obligation" ||
          p.sval_at(1) == "tap" || p.sval_at(1) == "arith" || p.sval_at(1) == "acquire" || p.sval_at(1) == "release" ||
          p.sval_at(1) == "no_send" || p.sval_at(1) == "no_sync" || p.sval_at(1) == "layout" ||
-         p.sval_at(1) == "pcc" || p.sval_at(1) == "grad" || p.sval_at(1) == "custom_vjp" || p.sval_at(1) == "kernel") {
+         p.sval_at(1) == "pcc" || p.sval_at(1) == "grad" || p.sval_at(1) == "custom_vjp" || p.sval_at(1) == "kernel" || p.sval_at(1) == "noalloc") {
         p.bump() // @
         attr := p.sval()
         p.bump() // attr name
@@ -701,6 +702,12 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
                 p.bump()
                 p.expect(20, ")")
             }
+        } else if attr == "noalloc" {
+            has_noalloc = true
+            if p.kind() == 19 {
+                p.bump()
+                p.expect(20, ")")
+            }
         } else if attr == "grad" {
             has_grad = true
             p.expect(19, "(")
@@ -791,7 +798,7 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
     }
     has_ami_fn_attr := has_pcc || has_grad || has_custom_vjp || has_kernel
     if p.kind() == 1 && p.sval() == "extern" && p.kind_at(1) == 3 {
-        if has_ami_fn_attr || has_obligation || has_no_send || has_no_sync || has_repr || is_packed == 1 || has_align || has_layout || has_section || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith {
+        if has_ami_fn_attr || has_noalloc || has_obligation || has_no_send || has_no_sync || has_repr || is_packed == 1 || has_align || has_layout || has_section || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith {
             p.fail("only @acquire/@release attributes can precede extern \"C\"")
         }
         $ef := 0
@@ -805,8 +812,8 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
         if repr_int_ty != 0 {
             p.fail("@repr integer width is only supported on fieldless enums")
         }
-        if has_ami_fn_attr || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith || has_acquire || has_release {
-            p.fail("@export/@no_mangle/@noreturn/@panic_handler/@weak/@naked/@interrupt/@noinline/@used/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel cannot be applied to a struct or union")
+        if has_ami_fn_attr || has_noalloc || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith || has_acquire || has_release {
+            p.fail("@export/@no_mangle/@noreturn/@panic_handler/@weak/@naked/@interrupt/@noinline/@used/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel/@noalloc cannot be applied to a struct or union")
         }
         if has_section {
             p.fail("@section cannot be applied to a struct or union")
@@ -858,8 +865,8 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
         <<
     }
     if p.kind() == token.TOK_ENUM {
-        if has_ami_fn_attr || has_layout || has_obligation || has_no_send || has_no_sync || is_packed == 1 || has_align || has_section || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith || has_acquire || has_release {
-            p.fail("@obligation/@no_send/@no_sync/@packed/@align/@section/@export/@no_mangle/@noreturn/@panic_handler/@weak/@naked/@interrupt/@noinline/@used/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel cannot be applied to an enum")
+        if has_ami_fn_attr || has_noalloc || has_layout || has_obligation || has_no_send || has_no_sync || is_packed == 1 || has_align || has_section || has_export || has_no_mangle || has_noreturn || has_panic_handler || has_weak || has_naked || has_interrupt || has_noinline || has_used || has_tap || has_arith || has_acquire || has_release {
+            p.fail("@obligation/@no_send/@no_sync/@packed/@align/@section/@export/@no_mangle/@noreturn/@panic_handler/@weak/@naked/@interrupt/@noinline/@used/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel/@noalloc cannot be applied to an enum")
         }
         d := p.parse_enum()
         p.stamp_decl(d, is_pub)
@@ -879,8 +886,8 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
         <<
     }
     if p.kind() == 1 && p.sval() == "static" {
-        if has_ami_fn_attr || has_layout || has_obligation || has_no_send || has_no_sync || has_repr || is_packed == 1 || has_noreturn || has_panic_handler || has_naked || has_interrupt || has_noinline || has_tap || has_arith || has_acquire || has_release {
-            p.fail("@obligation/@no_send/@no_sync/@repr/@packed/@noreturn/@panic_handler/@naked/@interrupt/@noinline/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel cannot be applied to a static variable")
+        if has_ami_fn_attr || has_noalloc || has_layout || has_obligation || has_no_send || has_no_sync || has_repr || is_packed == 1 || has_noreturn || has_panic_handler || has_naked || has_interrupt || has_noinline || has_tap || has_arith || has_acquire || has_release {
+            p.fail("@obligation/@no_send/@no_sync/@repr/@packed/@noreturn/@panic_handler/@naked/@interrupt/@noinline/@tap/@arith/@acquire/@release/@pcc/@grad/@custom_vjp/@kernel/@noalloc cannot be applied to a static variable")
         }
         p.parse_static_var(is_pub, has_export || has_no_mangle, export_sym, custom_align, align_expr, section_name, has_weak, has_used, first_line, first_col)
         <<
@@ -1084,6 +1091,15 @@ fn (p $&Parser) parse_attr_decl(is_pub0 int) {
             kf.e = -1
             kf.ival = ast.FFI_KERNEL
             p.prog.ffi_nodes.push(p.add(kf))
+        }
+        if has_noalloc {
+            $naf := ast.mknode(ast.NK_FFI, first_line, first_col)
+            naf.a = d
+            naf.b = -1
+            naf.d = -1
+            naf.e = -1
+            naf.ival = ast.FFI_NOALLOC
+            p.prog.ffi_nodes.push(p.add(naf))
         }
         <<
     }

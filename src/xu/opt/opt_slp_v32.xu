@@ -829,3 +829,128 @@ pub fn slp_la_vec_4x32_shuffle(f $&mir.MFn) bool {
     }
     << any_changed
 }
+
+fn slp_fma_instr_inputs_ssa(f &mir.MFn, ins &mir.MInstr, def_cnt &[]int, out_lo int, sink_defs &[]int) bool {
+    nt := def_cnt.len
+    k := ins.kind
+    if k == mir.MI_COPY || k == mir.MI_STORE_LOCAL {
+        u := ins.b
+        << u <= -2 || u == out_lo || slp_in_int_list(sink_defs, u) || (u >= 0 && u < nt && def_cnt[u] == 1)
+    } else if k == mir.MI_UN {
+        u := ins.c
+        << u <= -2 || u == out_lo || slp_in_int_list(sink_defs, u) || (u >= 0 && u < nt && def_cnt[u] == 1)
+    } else if k == mir.MI_BIN {
+        u1 := ins.c
+        u2 := ins.d
+        ok1 := u1 <= -2 || u1 == out_lo || slp_in_int_list(sink_defs, u1) || (u1 >= 0 && u1 < nt && def_cnt[u1] == 1)
+        ok2 := u2 <= -2 || u2 == out_lo || slp_in_int_list(sink_defs, u2) || (u2 >= 0 && u2 < nt && def_cnt[u2] == 1)
+        << ok1 && ok2
+    } else if k == mir.MI_SELECT || k == mir.MI_MADD || k == mir.MI_MSUB {
+        u1 := ins.b
+        u2 := ins.c
+        u3 := ins.d
+        ok1 := u1 <= -2 || u1 == out_lo || slp_in_int_list(sink_defs, u1) || (u1 >= 0 && u1 < nt && def_cnt[u1] == 1)
+        ok2 := u2 <= -2 || u2 == out_lo || slp_in_int_list(sink_defs, u2) || (u2 >= 0 && u2 < nt && def_cnt[u2] == 1)
+        ok3 := u3 <= -2 || u3 == out_lo || slp_in_int_list(sink_defs, u3) || (u3 >= 0 && u3 < nt && def_cnt[u3] == 1)
+        << ok1 && ok2 && ok3
+    }
+    << false
+}
+
+// Collect pure scalar ALU ops and clean non-addr-taken local stores between
+// two paired FMA chains' final add positions that depend on the earlier chain's
+// output so they can be sunk immediately after the pair's vector extracts.
+fn slp_fma_collect_sink_tail(
+    f &mir.MFn,
+    bi int,
+    seg_iis &[]int,
+    def_cnt &[]int,
+    pos_of &[]int,
+    consumed &[]bool,
+    pair_mask &[]bool,
+    addr_taken_loc &[]bool,
+    chain_steps &[]SlpFmaStep,
+    cs0 int,
+    cs1 int,
+    n int,
+    sink_out $&[]int
+) bool {
+    _ := bi
+    _ := pos_of
+    il0 := cs0 + n - 1
+    il1 := cs1 + n - 1
+    p0 := chain_steps[il0].add_pos
+    p1 := chain_steps[il1].add_pos
+    $last_lo := p0
+    $out_lo := chain_steps[il0].add_a
+    $last_hi := p1
+    $out_hi := chain_steps[il1].add_a
+    if p0 > p1 {
+        last_lo = p1
+        out_lo = chain_steps[il1].add_a
+        last_hi = p0
+        out_hi = chain_steps[il0].add_a
+    }
+    $sink_defs := []int{}
+    $sink_locs := []int{}
+    for pm in (last_lo + 1):last_hi {
+        pm_ii := seg_iis[pm]
+        ins := &f.instrs[pm_ii]
+        if slp_instr_reads(f, ins, out_hi) {
+            << false
+        }
+        $depends := slp_instr_reads(f, ins, out_lo)
+        if !depends {
+            for di in 0:sink_defs.len {
+                if slp_instr_reads(f, ins, sink_defs[di]) {
+                    depends = true
+                    <-
+                }
+            }
+        }
+        if depends {
+            if consumed[pm_ii] || pair_mask[pm_ii] || sink_out.len >= 16 {
+                << false
+            }
+            k := ins.kind
+            $ok_k := false
+            if k == mir.MI_COPY || k == mir.MI_UN || k == mir.MI_SELECT || k == mir.MI_MADD || k == mir.MI_MSUB ||
+               (k == mir.MI_BIN && ins.b != mir.BIN_DIV && ins.b != mir.BIN_MOD) {
+                if ins.a >= 0 && ins.a < def_cnt.len && def_cnt[ins.a] == 1 {
+                    sink_defs.push(ins.a)
+                    ok_k = true
+                }
+            } else if k == mir.MI_STORE_LOCAL {
+                if ins.c <= 0 && ins.a >= 0 && ins.a < addr_taken_loc.len && !addr_taken_loc[ins.a] {
+                    if !slp_in_int_list(&sink_locs, ins.a) {
+                        sink_locs.push(ins.a)
+                    }
+                    ok_k = true
+                }
+            }
+            if !ok_k || !slp_fma_instr_inputs_ssa(f, ins, def_cnt, out_lo, &sink_defs) {
+                << false
+            }
+            sink_out.push(pm_ii)
+        } else {
+            k := ins.kind
+            if k == mir.MI_LOAD_LOCAL && slp_in_int_list(&sink_locs, ins.b) {
+                << false
+            }
+            if k == mir.MI_STORE_LOCAL && slp_in_int_list(&sink_locs, ins.a) {
+                << false
+            }
+            if k == mir.MI_ADDR && slp_in_int_list(&sink_locs, ins.b) {
+                << false
+            }
+        }
+    }
+    hi_ii := seg_iis[last_hi]
+    hi_ins := &f.instrs[hi_ii]
+    for di in 0:sink_defs.len {
+        if slp_instr_reads(f, hi_ins, sink_defs[di]) {
+            << false
+        }
+    }
+    << true
+}

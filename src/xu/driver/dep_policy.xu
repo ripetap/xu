@@ -44,7 +44,8 @@ fn require_mode() int {
             arg == "-j" || arg == "--jobs" || arg == "--plugin" || arg == "--opt-size" ||
             arg == "--max-size" || arg == "--emit-pcc" || arg == "--emit-msl" ||
             arg == "--emit-spirv" || arg == "--diag-format" || arg == "--allow" ||
-            arg == "--deny" || arg == "-bench" || arg == "--bench" {
+            arg == "--deny" || arg == "-bench" || arg == "--bench" ||
+            arg == "--slowest" || arg == "--replay" {
             skip = true
             ->
         }

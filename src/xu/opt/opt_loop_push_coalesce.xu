@@ -956,6 +956,22 @@ fn unroll_emit_loop(f $&mir.MFn, lp &mir.LoopInfo, spec &UnrollSpec, fwds &[]Unr
                 ins.b = map_temp(&tmap, ins.b)
                 ins.c = map_temp(&tmap, ins.c)
                 ins.d = map_temp(&tmap, ins.d)
+            } else if kind == mir.MI_CALL {
+                $new_head := -1
+                $new_tail := -1
+                $ap := ins.c
+                while ap >= 0 && ap < f.margs.len {
+                    na := f.margs.len
+                    f.margs.push(mir.MArg{v: map_temp(&tmap, f.margs[ap].v), next: -1})
+                    if new_head < 0 {
+                        new_head = na
+                    } else {
+                        f.margs[new_tail].next = na
+                    }
+                    new_tail = na
+                    ap = f.margs[ap].next
+                }
+                ins.c = new_head
             }
             if mir.fold_defines(kind) && orig_a >= 0 && orig_a < nt0 {
                 nt := mir.alloc_temp(f)

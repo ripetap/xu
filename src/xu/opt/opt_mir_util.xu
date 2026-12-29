@@ -1,8 +1,101 @@
 @xu/opt
 
 #xu/mir
+#xu/rtabi
 
 // Shared MIR analysis and utility helpers used across optimization passes.
+
+fn opt_blk_succs(f &mir.MFn, bi int) []int {
+    $out := []int{}
+    nb := f.blocks.len
+    if bi < 0 || bi >= nb { << out }
+    tk := f.blocks[bi].tkind
+    if tk == mir.TKIND_JUMP {
+        if f.blocks[bi].ta >= 0 && f.blocks[bi].ta < nb {
+            out.push(f.blocks[bi].ta)
+        }
+    } else if tk == mir.TKIND_BRANCH {
+        if f.blocks[bi].tb >= 0 && f.blocks[bi].tb < nb {
+            out.push(f.blocks[bi].tb)
+        }
+        if f.blocks[bi].tc != f.blocks[bi].tb && f.blocks[bi].tc >= 0 && f.blocks[bi].tc < nb {
+            out.push(f.blocks[bi].tc)
+        }
+    } else if tk == mir.TKIND_SWITCH {
+        sw := mir.switch_succs(f, bi)
+        for si in 0:sw.len {
+            sv := sw[si]
+            if sv >= 0 && sv < nb {
+                out.push(sv)
+            }
+        }
+    }
+    << out
+}
+
+fn opt_reachable_blocks(f &mir.MFn) []bool {
+    nb := f.blocks.len
+    $reach := []bool{}
+    reach.resize_zero(nb)
+    if nb == 0 { << reach }
+    $q := []int{}
+    reach[0] = true
+    q.push(0)
+    $qh := 0
+    while qh < q.len {
+        cur := q[qh]
+        qh += 1
+        rs := opt_blk_succs(f, cur)
+        for si in 0:rs.len {
+            s := rs[si]
+            if !reach[s] {
+                reach[s] = true
+                q.push(s)
+            }
+        }
+    }
+    << reach
+}
+
+fn opt_width_bytes_or(w int, fallback int) int {
+    if w == 1 || w == -1 { << 1 }
+    if w == 2 || w == -2 { << 2 }
+    if w == 4 || w == -4 { << 4 }
+    if w == 8 { << 8 }
+    << fallback
+}
+
+fn opt_width_bytes(w int) int {
+    << opt_width_bytes_or(w, 8)
+}
+
+fn opt_is_desc_free_call(f &mir.MFn, ins &mir.MInstr) bool {
+    << ins.kind == mir.MI_CALL &&
+       (mir.mfn_sval_eq(f, ins.sym, rtabi.RT_STR_FREE) ||
+        mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_FREE) ||
+        mir.mfn_sval_eq(f, ins.sym, rtabi.RT_ARR_FREE))
+}
+
+fn opt_is_slice_or_str_free_call(f &mir.MFn, ins &mir.MInstr) bool {
+    << ins.kind == mir.MI_CALL &&
+       (mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_FREE) ||
+        mir.mfn_sval_eq(f, ins.sym, rtabi.RT_STR_FREE))
+}
+
+fn opt_is_heap_free_call(f &mir.MFn, ins &mir.MInstr) bool {
+    << ins.kind == mir.MI_CALL &&
+       (mir.mfn_sval_eq(f, ins.sym, rtabi.CORE_PREFIX + "free_owned") ||
+        mir.mfn_sval_eq(f, ins.sym, "__xu_runtime_core_free_owned") ||
+        mir.mfn_sval_eq(f, ins.sym, "free"))
+}
+
+fn opt_is_mem_fill_call(f &mir.MFn, ins &mir.MInstr) bool {
+    if ins.kind != mir.MI_CALL { << false }
+    if mir.mfn_sval_eq(f, ins.sym, rtabi.RT_MEM_ZERO) { << true }
+    s := mir.mfn_sval_ref(f, ins.sym)
+    n := (*s).len
+    << (n >= 13 && (*s)[0:13] == "__xu_vec_fill") || *s == "memset"
+}
 
 fn compute_in_degrees(f &mir.MFn) []int {
     nb := f.blocks.len

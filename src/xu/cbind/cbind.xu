@@ -152,6 +152,10 @@ fn cb_decl(c &typeenv.TypeEnv, repr_c &[]bool, dup_names &ds.StrMap, t int, name
         }
         << pre + cb_decl(c, repr_c, dup_names, inner, "*" + name)
     }
+    if types.is_raw_ptr_type(t) {
+        inner := c.ref_inner_type(t)
+        << cb_decl(c, repr_c, dup_names, inner, "*" + name)
+    }
     << cb_named(cb_scalar(c, repr_c, dup_names, t), &name)
 }
 
@@ -172,6 +176,10 @@ fn cb_need_type(c &typeenv.TypeEnv, repr_c &[]bool, t int, order $&[]int, seen $
         <<
     }
     if types.is_ref_type(t) {
+        cb_need_type(c, repr_c, c.ref_inner_type(t), order, seen)
+        <<
+    }
+    if types.is_raw_ptr_type(t) {
         cb_need_type(c, repr_c, c.ref_inner_type(t), order, seen)
         <<
     }

@@ -795,5 +795,13 @@ fn opt_const_slice_ref_len_prop_cached(
             }
         }
     }
+    if phase == CSL_LATE || phase == CSL_FINAL {
+        rb_ch := opt_ro_buf_const_prop_unit(u, skip_fns, skip_entries, fn_hit)
+        for rfi in 0:nf {
+            if rb_ch[rfi] {
+                changed[rfi] = true
+            }
+        }
+    }
     << changed
 }

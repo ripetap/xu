@@ -1,0 +1,1729 @@
+@xu/cbind
+// Zero-Clang pure-Xu C99/C11 header declaration importer (`xu cbind --from-c`).
+// Emits Xu bindings with top-of-file constants, @repr("C") structs/unions,
+// opaque forward-declared handles, and extern "C" function/global blocks.
+
+core #runtime/core
+#xu/ds
+
+const CT_EOF = 0
+const CT_IDENT = 1
+const CT_INT = 2
+const CT_FLOAT = 3
+const CT_STR = 4
+const CT_CHAR = 5
+const CT_PUNCT = 6
+const CT_DIR = 7
+
+const CK_INT = 1
+const CK_FLOAT = 2
+const CK_STR = 3
+const CK_BOOL = 4
+
+const BASE_VOID = 0
+const BASE_BOOL = 1
+const BASE_CHAR = 2
+const BASE_SCHAR = 3
+const BASE_UCHAR = 4
+const BASE_SHORT = 5
+const BASE_USHORT = 6
+const BASE_INT = 7
+const BASE_UINT = 8
+const BASE_I32 = 9
+const BASE_U32 = 10
+const BASE_LONG = 11
+const BASE_ULONG = 12
+const BASE_LLONG = 13
+const BASE_ULLONG = 14
+const BASE_I64 = 15
+const BASE_U64 = 16
+const BASE_SIZE = 17
+const BASE_SSIZE = 18
+const BASE_ISIZE = 19
+const BASE_USIZE = 20
+const BASE_FLOAT = 21
+const BASE_DOUBLE = 22
+const BASE_NAMED = 23
+
+pub struct CImportResult {
+    pub code string
+    pub warnings []string
+    pub err string
+}
+
+struct CField {
+    name string
+    ty string
+    bits int
+}
+
+struct CStructDef {
+    name string
+    is_union bool
+    is_packed bool
+    is_obligation bool
+    defined bool
+    fields []CField
+}
+
+struct CParam {
+    name string
+    ty string
+}
+
+struct CFuncDef {
+    xu_name string
+    c_sym string
+    params []CParam
+    variadic bool
+    ret_ty string
+    acquire bool
+    release bool
+}
+
+struct CGlobalDef {
+    xu_name string
+    c_sym string
+    ty string
+    is_mut bool
+}
+
+struct CBaseType {
+    kind int
+    xu_name string
+    is_const bool
+    is_fn_ptr bool
+}
+
+struct CImport {
+    tk_kind []int
+    tk_text []string
+    tk_ival []int
+    tk_line []int
+    tk_pos int
+
+    const_names []string
+    const_kind []int
+    const_ival []int
+    const_text []string
+    const_map ds.StrMap
+    const_emitted ds.StrMap
+
+    typedef_map ds.StrMap
+    typedef_xu []string
+    typedef_raw []string
+
+    struct_map ds.StrMap
+    structs []CStructDef
+
+    funcs []CFuncDef
+    func_seen ds.StrMap
+    globals []CGlobalDef
+    global_seen ds.StrMap
+    libs []string
+    lib_seen ds.StrMap
+    warnings []string
+
+    strip_prefix string
+    extern_c_depth int
+    anon_seq int
+    pend_acquire bool
+    pend_release bool
+    pend_obligation bool
+}
+
+fn ci_new(strip_prefix string) CImport {
+    << CImport{
+        tk_kind: []int{},
+        tk_text: []string{},
+        tk_ival: []int{},
+        tk_line: []int{},
+        tk_pos: 0,
+        const_names: []string{},
+        const_kind: []int{},
+        const_ival: []int{},
+        const_text: []string{},
+        const_map: ds.new_strmap(),
+        const_emitted: ds.new_strmap(),
+        typedef_map: ds.new_strmap(),
+        typedef_xu: []string{},
+        typedef_raw: []string{},
+        struct_map: ds.new_strmap(),
+        structs: []CStructDef{},
+        funcs: []CFuncDef{},
+        func_seen: ds.new_strmap(),
+        globals: []CGlobalDef{},
+        global_seen: ds.new_strmap(),
+        libs: []string{},
+        lib_seen: ds.new_strmap(),
+        warnings: []string{},
+        strip_prefix: strip_prefix,
+        extern_c_depth: 0,
+        anon_seq: 0,
+        pend_acquire: false,
+        pend_release: false,
+        pend_obligation: false
+    }
+}
+
+fn ci_is_space(ch int) bool {
+    << ch == 32 || ch == 9 || ch == 13 || ch == 10
+}
+
+fn ci_is_alpha(ch int) bool {
+    << (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+}
+
+fn ci_is_digit(ch int) bool {
+    << ch >= 48 && ch <= 57
+}
+
+fn ci_is_alnum(ch int) bool {
+    << ci_is_alpha(ch) || ci_is_digit(ch)
+}
+
+fn ci_hex_val(ch int) int {
+    if ch >= 48 && ch <= 57 { << ch - 48 }
+    if ch >= 65 && ch <= 70 { << ch - 55 }
+    if ch >= 97 && ch <= 102 { << ch - 87 }
+    << -1
+}
+
+fn ci_starts_with(s &string, pre string) bool {
+    if s.len < pre.len { << false }
+    << core.str_range_eq(s, 0, pre.len, &pre)
+}
+
+fn ci_trim(s &string) string {
+    $lo := 0
+    $hi := s.len
+    while lo < hi && ci_is_space(core.str_byte_fast(s, lo)) { lo += 1 }
+    while hi > lo && ci_is_space(core.str_byte_fast(s, hi - 1)) { hi -= 1 }
+    if lo == 0 && hi == s.len { << core.str_clone_ref(s) }
+    << (*s)[lo:hi]
+}
+
+fn ci_to_upper_snake(s &string) string {
+    if s.len == 0 { << "C_CONST" }
+    $out := ""
+    first := core.str_byte_fast(s, 0)
+    if ci_is_digit(first) { out.push_str("C_") }
+    for i in 0:s.len {
+        ch := core.str_byte_fast(s, i)
+        if ch >= 97 && ch <= 122 {
+            out.push_byte(ch - 32)
+        } else if (ch >= 65 && ch <= 90) || ci_is_digit(ch) || ch == 95 {
+            out.push_byte(ch)
+        } else {
+            out.push_byte(95)
+        }
+    }
+    << out
+}
+
+fn ci_is_xu_reserved(s &string) bool {
+    << *s == "fn" || *s == "struct" || *s == "enum" || *s == "union" ||
+       *s == "interface" || *s == "pub" || *s == "let" || *s == "mut" ||
+       *s == "const" || *s == "static" || *s == "if" || *s == "else" ||
+       *s == "for" || *s == "while" || *s == "in" || *s == "match" ||
+       *s == "select" || *s == "unsafe" || *s == "extern" || *s == "link" ||
+       *s == "xu" || *s == "true" || *s == "false" || *s == "as" || *s == "is" ||
+       *s == "temp" || *s == "any" || *s == "int" || *s == "bool" || *s == "string" ||
+       *s == "f64" || *s == "f32" || *s == "i8" || *s == "i16" || *s == "i32" ||
+       *s == "i64" || *s == "u8" || *s == "u16" || *s == "u32" || *s == "u64" ||
+       *s == "usize" || *s == "isize" || *s == "c_ptr" || *s == "c_int" || *s == "c_uint" ||
+       *s == "c_char" || *s == "c_uchar" || *s == "c_schar" || *s == "c_short" ||
+       *s == "c_ushort" || *s == "c_long" || *s == "c_ulong" || *s == "c_longlong" ||
+       *s == "c_ulonglong" || *s == "c_size" || *s == "c_ssize" || *s == "c_bool" ||
+       *s == "c_float" || *s == "c_double" || *s == "cstr" || *s == "str" ||
+       *s == "Self" || *s == "drop" || *s == "return" || *s == "break" || *s == "continue" || *s == "type"
+}
+
+fn ci_escape_ident(s &string) string {
+    if s.len == 0 { << "arg" }
+    if ci_is_xu_reserved(s) {
+        if *s == "Self" { << "c_self" }
+        << "c_" + core.str_clone_ref(s)
+    }
+    << core.str_clone_ref(s)
+}
+
+fn ci_add_lib(p $&CImport, lib string) {
+    t := ci_trim(&lib)
+    if t.len == 0 { << }
+    if ds.strmap_get(&p.lib_seen, &t) >= 0 { << }
+    ds.strmap_put($&p.lib_seen, core.str_clone_ref(&t), 1)
+    p.libs.push(t)
+}
+
+fn ci_add_const(p $&CImport, raw_name &string, kind int, ival int, text string) {
+    up := ci_to_upper_snake(raw_name)
+    if ds.strmap_get(&p.const_map, raw_name) < 0 {
+        idx := p.const_names.len
+        p.const_names.push(core.str_clone_ref(&up))
+        p.const_kind.push(kind)
+        p.const_ival.push(ival)
+        p.const_text.push(text)
+        ds.strmap_put($&p.const_map, core.str_clone_ref(raw_name), idx)
+        if ds.strmap_get(&p.const_emitted, &up) < 0 {
+            ds.strmap_put($&p.const_emitted, up, idx)
+        } else {
+            p.const_names[idx] = ""
+        }
+    }
+}
+
+fn ci_lookup_const_int(p &CImport, name &string, out $&int) bool {
+    idx := ds.strmap_get(&p.const_map, name)
+    if idx >= 0 && idx < p.const_kind.len && p.const_kind[idx] == CK_INT {
+        *out = p.const_ival[idx]
+        << true
+    }
+    << false
+}
+
+fn ci_parse_int_lit(raw &string, out $&int) bool {
+    $s := ci_trim(raw)
+    $end := s.len
+    while end > 0 {
+        ch := core.str_byte_fast(&s, end - 1)
+        if ch == 117 || ch == 85 || ch == 108 || ch == 76 { end -= 1 } else { <- }
+    }
+    if end == 0 { << false }
+    if end >= 2 && core.str_byte_fast(&s, 0) == 48 {
+        c1 := core.str_byte_fast(&s, 1)
+        if c1 == 120 || c1 == 88 {
+            if end == 2 { << false }
+            $v := 0
+            for i in 2:end {
+                d := ci_hex_val(core.str_byte_fast(&s, i))
+                if d < 0 { << false }
+                v = v * 16 + d
+            }
+            *out = v
+            << true
+        }
+        if c1 == 98 || c1 == 66 {
+            if end == 2 { << false }
+            $v := 0
+            for i in 2:end {
+                ch := core.str_byte_fast(&s, i)
+                if ch != 48 && ch != 49 { << false }
+                v = v * 2 + (ch - 48)
+            }
+            *out = v
+            << true
+        }
+        $v := 0
+        for i in 0:end {
+            ch := core.str_byte_fast(&s, i)
+            if ch < 48 || ch > 55 { << false }
+            v = v * 8 + (ch - 48)
+        }
+        *out = v
+        << true
+    }
+    $v := 0
+    for i in 0:end {
+        ch := core.str_byte_fast(&s, i)
+        if !ci_is_digit(ch) { << false }
+        if v > 922337203685477580 { << false }
+        v = v * 10 + (ch - 48)
+    }
+    *out = v
+    << true
+}
+
+fn ci_parse_char_lit(s &string, out $&int) bool {
+    if s.len < 3 || core.str_byte_fast(s, 0) != 39 || core.str_byte_fast(s, s.len - 1) != 39 {
+        << false
+    }
+    if s.len == 3 {
+        *out = core.str_byte_fast(s, 1)
+        << true
+    }
+    if core.str_byte_fast(s, 1) != 92 || s.len < 4 { << false }
+    esc := core.str_byte_fast(s, 2)
+    if esc == 110 && s.len == 4 {
+        *out = 10
+        << true
+    }
+    if esc == 114 && s.len == 4 {
+        *out = 13
+        << true
+    }
+    if esc == 116 && s.len == 4 {
+        *out = 9
+        << true
+    }
+    if esc == 48 && s.len == 4 {
+        *out = 0
+        << true
+    }
+    if esc == 92 && s.len == 4 {
+        *out = 92
+        << true
+    }
+    if esc == 39 && s.len == 4 {
+        *out = 39
+        << true
+    }
+    if esc == 34 && s.len == 4 {
+        *out = 34
+        << true
+    }
+    if esc == 120 && s.len >= 5 {
+        $v := 0
+        for i in 3:s.len - 1 {
+            d := ci_hex_val(core.str_byte_fast(s, i))
+            if d < 0 { << false }
+            v = v * 16 + d
+        }
+        *out = v
+        << true
+    }
+    << false
+}
+
+fn ci_is_float_lit(s &string, out_clean $&string) bool {
+    if s.len == 0 { << false }
+    $end := s.len
+    last := core.str_byte_fast(s, end - 1)
+    if last == 102 || last == 70 { end -= 1 }
+    if end == 0 { << false }
+    $has_dot := false
+    $has_exp := false
+    $digits := 0
+    for i in 0:end {
+        ch := core.str_byte_fast(s, i)
+        if ci_is_digit(ch) {
+            digits += 1
+        } else if ch == 46 && !has_dot && !has_exp {
+            has_dot = true
+        } else if (ch == 101 || ch == 69) && digits > 0 && !has_exp {
+            has_exp = true
+        } else if (ch == 43 || ch == 45) && i > 0 {
+            prev := core.str_byte_fast(s, i - 1)
+            if prev != 101 && prev != 69 { << false }
+        } else {
+            << false
+        }
+    }
+    if digits == 0 || (!has_dot && !has_exp) { << false }
+    *out_clean = (*s)[0:end]
+    << true
+}
+
+struct CExprCursor {
+    src string
+    pos int
+    ok bool
+}
+
+fn ce_skip_ws(c $&CExprCursor) {
+    while c.pos < c.src.len && ci_is_space(core.str_byte_fast(&c.src, c.pos)) {
+        c.pos += 1
+    }
+}
+
+fn ce_peek(c &CExprCursor) int {
+    if c.pos >= c.src.len { << 0 }
+    << core.str_byte_fast(&c.src, c.pos)
+}
+
+fn ce_primary(c $&CExprCursor, p &CImport) int {
+    ce_skip_ws(c)
+    ch := ce_peek(c)
+    if ch == 40 {
+        c.pos += 1
+        v := ce_bitor(c, p)
+        ce_skip_ws(c)
+        if ce_peek(c) != 41 {
+            c.ok = false
+            << 0
+        }
+        c.pos += 1
+        << v
+    }
+    if ch == 43 {
+        c.pos += 1
+        << ce_primary(c, p)
+    }
+    if ch == 45 {
+        c.pos += 1
+        << 0 - ce_primary(c, p)
+    }
+    if ch == 126 {
+        c.pos += 1
+        << ce_primary(c, p) ^ -1
+    }
+    if ch == 33 {
+        c.pos += 1
+        if ce_primary(c, p) == 0 { << 1 }
+        << 0
+    }
+    if ch == 39 {
+        st := c.pos
+        c.pos += 1
+        while c.pos < c.src.len {
+            cc := core.str_byte_fast(&c.src, c.pos)
+            if cc == 92 { c.pos += 2 }
+            else if cc == 39 { c.pos += 1  <- }
+            else { c.pos += 1 }
+        }
+        lit := c.src[st:c.pos]
+        $cv := 0
+        if !ci_parse_char_lit(&lit, $&cv) {
+            c.ok = false
+            << 0
+        }
+        << cv
+    }
+    if ci_is_digit(ch) {
+        st := c.pos
+        while c.pos < c.src.len && ci_is_alnum(core.str_byte_fast(&c.src, c.pos)) {
+            c.pos += 1
+        }
+        tok := c.src[st:c.pos]
+        $iv := 0
+        if !ci_parse_int_lit(&tok, $&iv) {
+            c.ok = false
+            << 0
+        }
+        << iv
+    }
+    if ci_is_alpha(ch) {
+        st := c.pos
+        while c.pos < c.src.len && ci_is_alnum(core.str_byte_fast(&c.src, c.pos)) {
+            c.pos += 1
+        }
+        nm := c.src[st:c.pos]
+        $iv := 0
+        if ci_lookup_const_int(p, &nm, $&iv) { << iv }
+        c.ok = false
+        << 0
+    }
+    c.ok = false
+    << 0
+}
+
+fn ce_mul(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_primary(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        ch := ce_peek(c)
+        if ch == 42 { c.pos += 1  lhs = lhs * ce_primary(c, p) }
+        else if ch == 47 {
+            c.pos += 1
+            rhs := ce_primary(c, p)
+            if rhs == 0 {
+                c.ok = false
+                << 0
+            }
+            lhs = lhs / rhs
+        } else if ch == 37 {
+            c.pos += 1
+            rhs := ce_primary(c, p)
+            if rhs == 0 {
+                c.ok = false
+                << 0
+            }
+            lhs = lhs % rhs
+        } else { <- }
+    }
+    << lhs
+}
+
+fn ce_add(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_mul(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        ch := ce_peek(c)
+        if ch == 43 { c.pos += 1  lhs = lhs + ce_mul(c, p) }
+        else if ch == 45 { c.pos += 1  lhs = lhs - ce_mul(c, p) }
+        else { <- }
+    }
+    << lhs
+}
+
+fn ce_shift(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_add(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        if c.pos + 1 < c.src.len {
+            c0 := core.str_byte_fast(&c.src, c.pos)
+            c1 := core.str_byte_fast(&c.src, c.pos + 1)
+            if c0 == 60 && c1 == 60 {
+                c.pos += 2
+                sh := ce_add(c, p)
+                if sh < 0 || sh >= 64 {
+                    c.ok = false
+                    << 0
+                }
+                lhs = lhs << sh
+            } else if c0 == 62 && c1 == 62 {
+                c.pos += 2
+                sh := ce_add(c, p)
+                if sh < 0 || sh >= 64 {
+                    c.ok = false
+                    << 0
+                }
+                lhs = lhs >> sh
+            } else { <- }
+        } else { <- }
+    }
+    << lhs
+}
+
+fn ce_bitand(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_shift(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        if ce_peek(c) == 38 && (c.pos + 1 >= c.src.len || core.str_byte_fast(&c.src, c.pos + 1) != 38) {
+            c.pos += 1
+            lhs = lhs & ce_shift(c, p)
+        } else { <- }
+    }
+    << lhs
+}
+
+fn ce_bitxor(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_bitand(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        if ce_peek(c) == 94 {
+            c.pos += 1
+            lhs = lhs ^ ce_bitand(c, p)
+        } else { <- }
+    }
+    << lhs
+}
+
+fn ce_bitor(c $&CExprCursor, p &CImport) int {
+    $lhs := ce_bitxor(c, p)
+    while c.ok {
+        ce_skip_ws(c)
+        if ce_peek(c) == 124 && (c.pos + 1 >= c.src.len || core.str_byte_fast(&c.src, c.pos + 1) != 124) {
+            c.pos += 1
+            lhs = lhs | ce_bitxor(c, p)
+        } else { <- }
+    }
+    << lhs
+}
+
+fn ci_eval_const_int(p &CImport, expr &string, out $&int) bool {
+    $cur := CExprCursor{src: core.str_clone_ref(expr), pos: 0, ok: true}
+    v := ce_bitor($&cur, p)
+    ce_skip_ws($&cur)
+    if cur.ok && cur.pos == cur.src.len {
+        *out = v
+        << true
+    }
+    << false
+}
+
+fn ci_strip_inline_comments(s &string) string {
+    $out := ""
+    $i := 0
+    $in_str := false
+    $in_chr := false
+    while i < s.len {
+        ch := core.str_byte_fast(s, i)
+        if in_str {
+            out.push_byte(ch)
+            if ch == 92 && i + 1 < s.len {
+                i += 1
+                out.push_byte(core.str_byte_fast(s, i))
+            } else if ch == 34 {
+                in_str = false
+            }
+            i += 1
+        } else if in_chr {
+            out.push_byte(ch)
+            if ch == 92 && i + 1 < s.len {
+                i += 1
+                out.push_byte(core.str_byte_fast(s, i))
+            } else if ch == 39 {
+                in_chr = false
+            }
+            i += 1
+        } else if ch == 34 {
+            in_str = true
+            out.push_byte(ch)
+            i += 1
+        } else if ch == 39 {
+            in_chr = true
+            out.push_byte(ch)
+            i += 1
+        } else if ch == 47 && i + 1 < s.len && core.str_byte_fast(s, i + 1) == 47 {
+            <-
+        } else if ch == 47 && i + 1 < s.len && core.str_byte_fast(s, i + 1) == 42 {
+            i += 2
+            while i + 1 < s.len {
+                if core.str_byte_fast(s, i) == 42 && core.str_byte_fast(s, i + 1) == 47 {
+                    i += 2
+                    <-
+                }
+                i += 1
+            }
+            out.push_byte(32)
+        } else {
+            out.push_byte(ch)
+            i += 1
+        }
+    }
+    << out
+}
+
+fn ci_preprocess_and_lex(p $&CImport, src &string) {
+    // Pass 1: join backslash continuations, process #define, strip other # directives.
+    $clean := ""
+    $i := 0
+    $in_blk := false
+    while i < src.len {
+        $line := ""
+        $cont := true
+        while cont && i < src.len {
+            cont = false
+            $seg_start := i
+            while i < src.len && core.str_byte_fast(src, i) != 10 {
+                i += 1
+            }
+            $seg_end := i
+            if seg_end > seg_start && core.str_byte_fast(src, seg_end - 1) == 13 {
+                seg_end -= 1
+            }
+            if seg_end > seg_start && core.str_byte_fast(src, seg_end - 1) == 92 {
+                core.str_push_slice($&line, src, seg_start, seg_end - 1)
+                cont = true
+            } else {
+                core.str_push_slice($&line, src, seg_start, seg_end)
+            }
+            if i < src.len && core.str_byte_fast(src, i) == 10 {
+                i += 1
+            }
+        }
+        $k := 0
+        if !in_blk {
+            while k < line.len && (core.str_byte_fast(&line, k) == 32 || core.str_byte_fast(&line, k) == 9) {
+                k += 1
+            }
+            if k < line.len && core.str_byte_fast(&line, k) == 35 {
+                rest0 := line[k + 1:line.len]
+                rest := ci_trim(&rest0)
+                if ci_starts_with(&rest, "define") && rest.len > 6 && ci_is_space(core.str_byte_fast(&rest, 6)) {
+                    $mpos := 6
+                    while mpos < rest.len && ci_is_space(core.str_byte_fast(&rest, mpos)) { mpos += 1 }
+                    mstart := mpos
+                    while mpos < rest.len && ci_is_alnum(core.str_byte_fast(&rest, mpos)) { mpos += 1 }
+                    if mpos > mstart && !(mpos < rest.len && core.str_byte_fast(&rest, mpos) == 40) {
+                        mname := rest[mstart:mpos]
+                        val_raw := rest[mpos:rest.len]
+                        val_nc := ci_strip_inline_comments(&val_raw)
+                        val := ci_trim(&val_nc)
+                        if val.len > 0 {
+                            $iv := 0
+                            $fclean := ""
+                            if val == "true" || val == "false" {
+                                ci_add_const(p, &mname, CK_BOOL, 0, val)
+                            } else if val.len >= 2 && core.str_byte_fast(&val, 0) == 34 && core.str_byte_fast(&val, val.len - 1) == 34 {
+                                ci_add_const(p, &mname, CK_STR, 0, val)
+                            } else if ci_eval_const_int(p, &val, $&iv) {
+                                ci_add_const(p, &mname, CK_INT, iv, str(iv))
+                            } else if ci_is_float_lit(&val, $&fclean) {
+                                ci_add_const(p, &mname, CK_FLOAT, 0, fclean)
+                            }
+                        }
+                    }
+                }
+                clean.push_byte(10)
+                ->
+            }
+        }
+        $li := 0
+        while li < line.len {
+            ch := core.str_byte_fast(&line, li)
+            if in_blk {
+                if ch == 42 && li + 1 < line.len && core.str_byte_fast(&line, li + 1) == 47 {
+                    in_blk = false
+                    li += 2
+                } else {
+                    li += 1
+                }
+            } else if ch == 47 && li + 1 < line.len && core.str_byte_fast(&line, li + 1) == 42 {
+                in_blk = true
+                li += 2
+            } else {
+                li += 1
+            }
+        }
+        clean.push_str(line)
+        clean.push_byte(10)
+    }
+
+    // Pass 2: lex cleaned C source preserving /* @acquire / @release / link: */ directives.
+    $j := 0
+    $ln := 1
+    while j < clean.len {
+        ch := core.str_byte_fast(&clean, j)
+        if ch == 10 { ln += 1  j += 1  -> }
+        if ci_is_space(ch) { j += 1  -> }
+        if ch == 47 && j + 1 < clean.len && core.str_byte_fast(&clean, j + 1) == 47 {
+            while j < clean.len && core.str_byte_fast(&clean, j) != 10 { j += 1 }
+            ->
+        }
+        if ch == 47 && j + 1 < clean.len && core.str_byte_fast(&clean, j + 1) == 42 {
+            j += 2
+            cs := j
+            while j + 1 < clean.len {
+                cc := core.str_byte_fast(&clean, j)
+                if cc == 10 { ln += 1 }
+                if cc == 42 && core.str_byte_fast(&clean, j + 1) == 47 {
+                    <-
+                }
+                j += 1
+            }
+            cbody := clean[cs:j]
+            ct := ci_trim(&cbody)
+            if ci_starts_with(&ct, "@acquire") {
+                ci_push_tok(p, CT_DIR, "@acquire", 0, ln)
+            } else if ci_starts_with(&ct, "@release") {
+                ci_push_tok(p, CT_DIR, "@release", 0, ln)
+            } else if ci_starts_with(&ct, "@obligation") {
+                ci_push_tok(p, CT_DIR, "@obligation", 0, ln)
+            } else if ci_starts_with(&ct, "link:") {
+                lrest := ct[5:ct.len]
+                $ls := 0
+                for li in 0:lrest.len + 1 {
+                    if li == lrest.len || core.str_byte_fast(&lrest, li) == 44 {
+                        if li > ls { ci_add_lib(p, lrest[ls:li]) }
+                        ls = li + 1
+                    }
+                }
+            }
+            if j + 1 < clean.len { j += 2 } else { j = clean.len }
+            ->
+        }
+        if ch == 34 {
+            st := j
+            j += 1
+            while j < clean.len {
+                cc := core.str_byte_fast(&clean, j)
+                if cc == 92 && j + 1 < clean.len { j += 2 }
+                else if cc == 34 { j += 1  <- }
+                else { j += 1 }
+            }
+            ci_push_tok(p, CT_STR, clean[st:j], 0, ln)
+            ->
+        }
+        if ch == 39 {
+            st := j
+            j += 1
+            while j < clean.len {
+                cc := core.str_byte_fast(&clean, j)
+                if cc == 92 && j + 1 < clean.len { j += 2 }
+                else if cc == 39 { j += 1  <- }
+                else { j += 1 }
+            }
+            lit := clean[st:j]
+            $cv := 0
+            _ := ci_parse_char_lit(&lit, $&cv)
+            ci_push_tok(p, CT_CHAR, lit, cv, ln)
+            ->
+        }
+        if ci_is_digit(ch) {
+            st := j
+            while j < clean.len && ci_is_alnum(core.str_byte_fast(&clean, j)) { j += 1 }
+            lit := clean[st:j]
+            $iv := 0
+            _ := ci_parse_int_lit(&lit, $&iv)
+            ci_push_tok(p, CT_INT, lit, iv, ln)
+            ->
+        }
+        if ci_is_alpha(ch) {
+            st := j
+            while j < clean.len && ci_is_alnum(core.str_byte_fast(&clean, j)) { j += 1 }
+            ci_push_tok(p, CT_IDENT, clean[st:j], 0, ln)
+            ->
+        }
+        if ch == 46 && j + 2 < clean.len && core.str_byte_fast(&clean, j + 1) == 46 && core.str_byte_fast(&clean, j + 2) == 46 {
+            ci_push_tok(p, CT_PUNCT, "...", 0, ln)
+            j += 3
+            ->
+        }
+        if (ch == 60 || ch == 62) && j + 1 < clean.len && core.str_byte_fast(&clean, j + 1) == ch {
+            ci_push_tok(p, CT_PUNCT, clean[j:j + 2], ch, ln)
+            j += 2
+            ->
+        }
+        ci_push_tok(p, CT_PUNCT, clean[j:j + 1], ch, ln)
+        j += 1
+    }
+}
+
+fn ci_push_tok(p $&CImport, kind int, text string, ival int, line int) {
+    p.tk_kind.push(kind)
+    p.tk_text.push(text)
+    p.tk_ival.push(ival)
+    p.tk_line.push(line)
+}
+
+fn ci_tk(p &CImport, off int) int {
+    idx := p.tk_pos + off
+    if idx < 0 || idx >= p.tk_kind.len { << CT_EOF }
+    << p.tk_kind[idx]
+}
+
+fn ci_ts(p &CImport, off int) string {
+    idx := p.tk_pos + off
+    if idx < 0 || idx >= p.tk_text.len { << "" }
+    << core.str_clone_ref(&p.tk_text[idx])
+}
+
+fn ci_is_p(p &CImport, off int, s string) bool {
+    << ci_tk(p, off) == CT_PUNCT && ci_ts(p, off) == s
+}
+
+fn ci_is_id(p &CImport, off int, s string) bool {
+    << ci_tk(p, off) == CT_IDENT && ci_ts(p, off) == s
+}
+
+fn ci_bump(p $&CImport) {
+    if p.tk_pos < p.tk_kind.len { p.tk_pos += 1 }
+}
+
+fn ci_skip_balanced(p $&CImport, open_s string, close_s string) {
+    if !ci_is_p(p, 0, open_s) { << }
+    ci_bump(p)
+    $depth := 1
+    while depth > 0 && ci_tk(p, 0) != CT_EOF {
+        if ci_is_p(p, 0, open_s) { depth += 1 }
+        else if ci_is_p(p, 0, close_s) { depth -= 1 }
+        ci_bump(p)
+    }
+}
+
+fn ci_skip_attrs(p $&CImport, out_packed $&bool) {
+    while ci_tk(p, 0) != CT_EOF {
+        if ci_tk(p, 0) == CT_DIR {
+            d := ci_ts(p, 0)
+            if d == "@acquire" { p.pend_acquire = true }
+            else if d == "@release" { p.pend_release = true }
+            else if d == "@obligation" { p.pend_obligation = true }
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "XU_CBIND_NODISCARD") {
+            p.pend_acquire = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "__packed") {
+            *out_packed = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "__attribute__") || ci_is_id(p, 0, "__attribute") ||
+                  ci_is_id(p, 0, "__declspec") || ci_is_id(p, 0, "__asm__") || ci_is_id(p, 0, "__asm") {
+            ci_bump(p)
+            if ci_is_p(p, 0, "(") {
+                $depth := 1
+                ci_bump(p)
+                while depth > 0 && ci_tk(p, 0) != CT_EOF {
+                    if ci_is_p(p, 0, "(") { depth += 1 }
+                    else if ci_is_p(p, 0, ")") { depth -= 1 }
+                    else if ci_is_id(p, 0, "packed") || ci_is_id(p, 0, "__packed__") {
+                        *out_packed = true
+                    }
+                    ci_bump(p)
+                }
+            }
+        } else if ci_is_id(p, 0, "__extension__") || ci_is_id(p, 0, "_Nonnull") || ci_is_id(p, 0, "_Nullable") || ci_is_id(p, 0, "__nonnull") || ci_is_id(p, 0, "__nullable") {
+            ci_bump(p)
+        } else {
+            <-
+        }
+    }
+}
+
+fn ci_get_or_add_struct(p $&CImport, name &string, is_union bool) int {
+    hit := ds.strmap_get(&p.struct_map, name)
+    if hit >= 0 { << hit }
+    idx := p.structs.len
+    p.structs.push(CStructDef{
+        name: core.str_clone_ref(name),
+        is_union: is_union,
+        is_packed: false,
+        is_obligation: false,
+        defined: false,
+        fields: []CField{}
+    })
+    ds.strmap_put($&p.struct_map, core.str_clone_ref(name), idx)
+    << idx
+}
+
+fn ci_add_typedef(p $&CImport, name &string, xu_ty string, raw_base string) {
+    if name.len == 0 { << }
+    hit := ds.strmap_get(&p.typedef_map, name)
+    if hit >= 0 {
+        p.typedef_xu[hit] = xu_ty
+        p.typedef_raw[hit] = raw_base
+        <<
+    }
+    idx := p.typedef_xu.len
+    p.typedef_xu.push(xu_ty)
+    p.typedef_raw.push(raw_base)
+    ds.strmap_put($&p.typedef_map, core.str_clone_ref(name), idx)
+}
+
+fn ci_map_scalar_word(w &string) string {
+    if *w == "int8_t" { << "i8" }
+    if *w == "uint8_t" { << "u8" }
+    if *w == "int16_t" { << "i16" }
+    if *w == "uint16_t" { << "u16" }
+    if *w == "int32_t" { << "i32" }
+    if *w == "uint32_t" { << "u32" }
+    if *w == "int64_t" { << "i64" }
+    if *w == "uint64_t" { << "u64" }
+    if *w == "size_t" { << "c_size" }
+    if *w == "ssize_t" { << "c_ssize" }
+    if *w == "ptrdiff_t" || *w == "intptr_t" { << "isize" }
+    if *w == "uintptr_t" { << "usize" }
+    if *w == "bool" || *w == "_Bool" { << "bool" }
+    if *w == "float" { << "f32" }
+    if *w == "double" { << "f64" }
+    if *w == "void" { << "" }
+    << "?"
+}
+
+fn ci_eval_tok_expr(p $&CImport, stop_s string, out $&int) bool {
+    $expr := ""
+    $paren := 0
+    while ci_tk(p, 0) != CT_EOF {
+        if paren == 0 && (ci_is_p(p, 0, stop_s) || ci_is_p(p, 0, ",") || ci_is_p(p, 0, "}")) {
+            <-
+        }
+        if ci_is_p(p, 0, "(") { paren += 1 }
+        else if ci_is_p(p, 0, ")") {
+            if paren == 0 { <- }
+            paren -= 1
+        }
+        expr.push_str(ci_ts(p, 0))
+        expr.push_byte(32)
+        ci_bump(p)
+    }
+    t := ci_trim(&expr)
+    if t.len == 0 { << false }
+    << ci_eval_const_int(p, &t, out)
+}
+
+fn ci_parse_enum(p $&CImport) CBaseType {
+    ci_bump(p) // enum
+    $tag := ""
+    if ci_tk(p, 0) == CT_IDENT {
+        tag = ci_ts(p, 0)
+        ci_bump(p)
+    }
+    if ci_is_p(p, 0, "{") {
+        ci_bump(p)
+        $next_val := 0
+        while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, "}") {
+            $dummy_p := false
+            ci_skip_attrs(p, $&dummy_p)
+            if ci_is_p(p, 0, "}") { <- }
+            if ci_tk(p, 0) != CT_IDENT {
+                ci_bump(p)
+                ->
+            }
+            ename := ci_ts(p, 0)
+            ci_bump(p)
+            $ev := next_val
+            if ci_is_p(p, 0, "=") {
+                ci_bump(p)
+                $parsed := 0
+                if ci_eval_tok_expr(p, ",", $&parsed) {
+                    ev = parsed
+                }
+            }
+            ci_add_const(p, &ename, CK_INT, ev, str(ev))
+            next_val = ev + 1
+            if ci_is_p(p, 0, ",") { ci_bump(p) }
+        }
+        if ci_is_p(p, 0, "}") { ci_bump(p) }
+    }
+    if tag.len > 0 {
+        ci_add_typedef(p, &tag, "c_int", "int")
+    }
+    << CBaseType{kind: BASE_INT, xu_name: "c_int", is_const: false, is_fn_ptr: false}
+}
+
+fn ci_parse_struct_or_union(p $&CImport, is_union bool, is_packed_hint bool) CBaseType {
+    ci_bump(p) // struct or union
+    $packed := is_packed_hint
+    ci_skip_attrs(p, $&packed)
+    $tag := ""
+    if ci_tk(p, 0) == CT_IDENT {
+        tag = ci_ts(p, 0)
+        ci_bump(p)
+    }
+    $is_anon := false
+    if tag.len == 0 {
+        is_anon = true
+        tag = "AnonStruct_" + str(p.anon_seq)
+        p.anon_seq += 1
+    }
+    si := ci_get_or_add_struct(p, &tag, is_union)
+    if ci_is_p(p, 0, "{") {
+        ci_bump(p)
+        $fields := []CField{}
+        $pad_seq := 0
+        while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, "}") {
+            $fpk := false
+            ci_skip_attrs(p, $&fpk)
+            if ci_is_p(p, 0, "}") { <- }
+            if ci_is_p(p, 0, ";") { ci_bump(p)  -> }
+            base := ci_parse_base_type(p, $&fpk)
+            $first := true
+            while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, ";") && !ci_is_p(p, 0, "}") {
+                if !first && ci_is_p(p, 0, ",") { ci_bump(p) }
+                first = false
+                if ci_is_p(p, 0, ":") {
+                    ci_bump(p)
+                    $bw := 0
+                    if ci_eval_tok_expr(p, ";", $&bw) && bw > 0 {
+                        fields.push(CField{name: "_pad" + str(pad_seq), ty: ci_base_xu(&base), bits: bw})
+                        pad_seq += 1
+                    }
+                    ->
+                }
+                $fname := ""
+                $fty := ""
+                $bits := 0
+                ci_parse_declarator(p, &base, false, $&fname, $&fty)
+                if ci_is_p(p, 0, ":") {
+                    ci_bump(p)
+                    $bw := 0
+                    if ci_eval_tok_expr(p, ";", $&bw) {
+                        bits = bw
+                    }
+                }
+                $dummy_a := false
+                ci_skip_attrs(p, $&dummy_a)
+                if fname.len > 0 && bits >= 0 && fty.len > 0 {
+                    if !(bits == 0 && ci_ts(p, -1) == "0") {
+                        fields.push(CField{name: ci_escape_ident(&fname), ty: fty, bits: bits})
+                    }
+                }
+                if !ci_is_p(p, 0, ",") { <- }
+            }
+            if ci_is_p(p, 0, ";") { ci_bump(p) }
+        }
+        if ci_is_p(p, 0, "}") { ci_bump(p) }
+        ci_skip_attrs(p, $&packed)
+        p.structs[si].fields = fields
+        p.structs[si].is_packed = packed || p.structs[si].is_packed
+        if !is_union && p.pend_obligation {
+            p.structs[si].is_obligation = true
+            p.pend_obligation = false
+        }
+        p.structs[si].defined = true
+    } else if packed {
+        p.structs[si].is_packed = true
+    }
+    $raw := "struct"
+    if is_anon { raw = "anon" }
+    << CBaseType{kind: BASE_NAMED, xu_name: tag, is_const: false, is_fn_ptr: false}
+}
+
+fn ci_base_xu(b &CBaseType) string {
+    << core.str_clone_ref(&b.xu_name)
+}
+
+fn ci_parse_base_type(p $&CImport, out_packed $&bool) CBaseType {
+    $is_const := false
+    $saw_signed := false
+    $saw_unsigned := false
+    $saw_short := false
+    $long_cnt := 0
+    $saw_int := false
+    $saw_char := false
+    $saw_void := false
+    $saw_float := false
+    $saw_double := false
+    $saw_bool := false
+    $named := ""
+    $is_named := false
+    $is_fn_ptr := false
+    $done := false
+    while !done && ci_tk(p, 0) != CT_EOF {
+        ci_skip_attrs(p, out_packed)
+        if ci_is_id(p, 0, "const") || ci_is_id(p, 0, "__const") {
+            is_const = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "volatile") || ci_is_id(p, 0, "__volatile") || ci_is_id(p, 0, "__volatile__") ||
+                  ci_is_id(p, 0, "restrict") || ci_is_id(p, 0, "__restrict") || ci_is_id(p, 0, "__restrict__") ||
+                  ci_is_id(p, 0, "_Atomic") {
+            ci_bump(p)
+        } else if !is_named && (ci_is_id(p, 0, "struct") || ci_is_id(p, 0, "union")) {
+            iu := ci_is_id(p, 0, "union")
+            sb := ci_parse_struct_or_union(p, iu, *out_packed)
+            named = sb.xu_name
+            is_named = true
+            done = true
+        } else if !is_named && ci_is_id(p, 0, "enum") {
+            eb := ci_parse_enum(p)
+            named = eb.xu_name
+            is_named = true
+            done = true
+        } else if ci_is_id(p, 0, "signed") {
+            saw_signed = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "unsigned") {
+            saw_unsigned = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "short") {
+            saw_short = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "long") {
+            long_cnt += 1
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "int") {
+            saw_int = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "char") {
+            saw_char = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "void") {
+            saw_void = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "float") {
+            saw_float = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "double") {
+            saw_double = true
+            ci_bump(p)
+        } else if ci_is_id(p, 0, "bool") || ci_is_id(p, 0, "_Bool") {
+            saw_bool = true
+            ci_bump(p)
+        } else if !is_named && !saw_signed && !saw_unsigned && !saw_short && long_cnt == 0 &&
+                  !saw_int && !saw_char && !saw_void && !saw_float && !saw_double && !saw_bool &&
+                  ci_tk(p, 0) == CT_IDENT {
+            w := ci_ts(p, 0)
+            sc := ci_map_scalar_word(&w)
+            if sc != "?" {
+                named = sc
+                is_named = true
+                ci_bump(p)
+                done = true
+            } else {
+                td := ds.strmap_get(&p.typedef_map, &w)
+                if td >= 0 {
+                    named = core.str_clone_ref(&p.typedef_xu[td])
+                    if p.typedef_raw[td] == "fn" { is_fn_ptr = true }
+                    is_named = true
+                    ci_bump(p)
+                    done = true
+                } else if ds.strmap_get(&p.struct_map, &w) >= 0 {
+                    named = w
+                    is_named = true
+                    ci_bump(p)
+                    done = true
+                } else {
+                    named = w
+                    is_named = true
+                    ci_bump(p)
+                    done = true
+                }
+            }
+        } else {
+            done = true
+        }
+    }
+    // Consume trailing `const` / `volatile` after base type.
+    while ci_is_id(p, 0, "const") || ci_is_id(p, 0, "__const") || ci_is_id(p, 0, "volatile") || ci_is_id(p, 0, "restrict") || ci_is_id(p, 0, "__restrict") {
+        if ci_is_id(p, 0, "const") || ci_is_id(p, 0, "__const") { is_const = true }
+        ci_bump(p)
+    }
+    if is_named {
+        $kind := BASE_NAMED
+        if named.len == 0 { kind = BASE_VOID }
+        << CBaseType{kind: kind, xu_name: named, is_const: is_const, is_fn_ptr: is_fn_ptr}
+    }
+    if saw_void { << CBaseType{kind: BASE_VOID, xu_name: "", is_const: is_const, is_fn_ptr: false} }
+    if saw_bool { << CBaseType{kind: BASE_BOOL, xu_name: "bool", is_const: is_const, is_fn_ptr: false} }
+    if saw_float { << CBaseType{kind: BASE_FLOAT, xu_name: "f32", is_const: is_const, is_fn_ptr: false} }
+    if saw_double { << CBaseType{kind: BASE_DOUBLE, xu_name: "f64", is_const: is_const, is_fn_ptr: false} }
+    if saw_char {
+        if saw_unsigned { << CBaseType{kind: BASE_UCHAR, xu_name: "u8", is_const: is_const, is_fn_ptr: false} }
+        if saw_signed { << CBaseType{kind: BASE_SCHAR, xu_name: "i8", is_const: is_const, is_fn_ptr: false} }
+        << CBaseType{kind: BASE_CHAR, xu_name: "c_char", is_const: is_const, is_fn_ptr: false}
+    }
+    if saw_short {
+        if saw_unsigned { << CBaseType{kind: BASE_USHORT, xu_name: "u16", is_const: is_const, is_fn_ptr: false} }
+        << CBaseType{kind: BASE_SHORT, xu_name: "i16", is_const: is_const, is_fn_ptr: false}
+    }
+    if long_cnt >= 2 {
+        if saw_unsigned { << CBaseType{kind: BASE_ULLONG, xu_name: "c_ulonglong", is_const: is_const, is_fn_ptr: false} }
+        << CBaseType{kind: BASE_LLONG, xu_name: "c_longlong", is_const: is_const, is_fn_ptr: false}
+    }
+    if long_cnt == 1 {
+        if saw_unsigned { << CBaseType{kind: BASE_ULONG, xu_name: "c_ulong", is_const: is_const, is_fn_ptr: false} }
+        << CBaseType{kind: BASE_LONG, xu_name: "c_long", is_const: is_const, is_fn_ptr: false}
+    }
+    if saw_unsigned { << CBaseType{kind: BASE_UINT, xu_name: "c_uint", is_const: is_const, is_fn_ptr: false} }
+    << CBaseType{kind: BASE_INT, xu_name: "c_int", is_const: is_const, is_fn_ptr: false}
+}
+
+fn ci_apply_ptrs(base &CBaseType, ptr_cnt int, allow_cstr bool) string {
+    if ptr_cnt == 0 {
+        << core.str_clone_ref(&base.xu_name)
+    }
+    if ptr_cnt == 1 {
+        if base.kind == BASE_VOID || base.xu_name.len == 0 {
+            << "c_ptr"
+        }
+        if allow_cstr && base.is_const && base.kind == BASE_CHAR {
+            << "cstr"
+        }
+        if base.is_const {
+            << "*const " + base.xu_name
+        }
+        << "*mut " + base.xu_name
+    }
+    $inner := ""
+    if base.kind == BASE_VOID || base.xu_name.len == 0 {
+        inner = "c_ptr"
+        $k := 1
+        while k < ptr_cnt {
+            inner = "*mut " + inner
+            k += 1
+        }
+        << inner
+    }
+    if base.is_const { inner = "*const " + base.xu_name }
+    else { inner = "*mut " + base.xu_name }
+    $k := 1
+    while k < ptr_cnt {
+        inner = "*mut " + inner
+        k += 1
+    }
+    << inner
+}
+
+fn ci_parse_param_list(p $&CImport, in_fn_ptr bool, params $&[]CParam, out_var $&bool) {
+    *out_var = false
+    if !ci_is_p(p, 0, "(") { << }
+    ci_bump(p)
+    if ci_is_p(p, 0, ")") {
+        ci_bump(p)
+        <<
+    }
+    if ci_is_id(p, 0, "void") && ci_is_p(p, 1, ")") {
+        ci_bump(p)
+        ci_bump(p)
+        <<
+    }
+    $idx := 0
+    while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, ")") {
+        if ci_is_p(p, 0, "...") {
+            *out_var = true
+            ci_bump(p)
+            if ci_is_p(p, 0, ")") { <- }
+            if ci_is_p(p, 0, ",") { ci_bump(p) }
+            ->
+        }
+        $pk := false
+        base := ci_parse_base_type(p, $&pk)
+        $pname := ""
+        $pty := ""
+        ci_parse_declarator(p, &base, !in_fn_ptr, $&pname, $&pty)
+        if pname.len == 0 {
+            pname = "arg" + str(idx)
+        } else {
+            pname = ci_escape_ident(&pname)
+        }
+        if pty.len > 0 {
+            params.push(CParam{name: pname, ty: pty})
+        }
+        idx += 1
+        if ci_is_p(p, 0, ",") { ci_bump(p) } else { <- }
+    }
+    if ci_is_p(p, 0, ")") { ci_bump(p) }
+}
+
+fn ci_parse_declarator(p $&CImport, base &CBaseType, allow_cstr bool, out_name $&string, out_ty $&string) {
+    *out_name = ""
+    $ptr_cnt := 0
+    while ci_is_p(p, 0, "*") {
+        ptr_cnt += 1
+        ci_bump(p)
+        while ci_is_id(p, 0, "const") || ci_is_id(p, 0, "__const") || ci_is_id(p, 0, "volatile") ||
+              ci_is_id(p, 0, "restrict") || ci_is_id(p, 0, "__restrict") || ci_is_id(p, 0, "_Nonnull") || ci_is_id(p, 0, "_Nullable") {
+            ci_bump(p)
+        }
+    }
+    // Function pointer declarator: Ret (*name)(P1, P2, ...)
+    if ci_is_p(p, 0, "(") && ci_is_p(p, 1, "*") {
+        ci_bump(p) // (
+        ci_bump(p) // *
+        while ci_is_p(p, 0, "*") || ci_is_id(p, 0, "const") || ci_is_id(p, 0, "restrict") || ci_is_id(p, 0, "__restrict") {
+            ci_bump(p)
+        }
+        if ci_tk(p, 0) == CT_IDENT {
+            *out_name = ci_ts(p, 0)
+            ci_bump(p)
+        }
+        if ci_is_p(p, 0, ")") { ci_bump(p) }
+        $fparams := []CParam{}
+        $fvar := false
+        if ci_is_p(p, 0, "(") {
+            ci_parse_param_list(p, true, $&fparams, $&fvar)
+        }
+        ret_xu := ci_apply_ptrs(base, ptr_cnt, false)
+        $sig := "fn("
+        for i in 0:fparams.len {
+            if i > 0 { sig.push_str(", ") }
+            sig.push_str(fparams[i].ty)
+        }
+        sig.push_byte(41)
+        if ret_xu.len > 0 {
+            sig.push_byte(32)
+            sig.push_str(ret_xu)
+        }
+        *out_ty = sig
+        <<
+    }
+    if ci_tk(p, 0) == CT_IDENT {
+        *out_name = ci_ts(p, 0)
+        ci_bump(p)
+    }
+    $ty := ci_apply_ptrs(base, ptr_cnt, allow_cstr)
+    // Array suffix [N] or []
+    while ci_is_p(p, 0, "[") {
+        ci_bump(p)
+        if ci_is_p(p, 0, "]") {
+            ci_bump(p)
+            if base.is_const && ptr_cnt == 0 {
+                ty = "*const " + ty
+            } else {
+                ty = "*mut " + ty
+            }
+        } else {
+            $nval := 0
+            if ci_eval_tok_expr(p, "]", $&nval) && nval > 0 {
+                ty = "[" + str(nval) + "]" + ty
+            } else {
+                ty = "*mut " + ty
+            }
+            if ci_is_p(p, 0, "]") { ci_bump(p) }
+        }
+    }
+    *out_ty = ty
+}
+
+fn ci_strip_fn_name(p &CImport, c_sym &string) string {
+    if p.strip_prefix.len > 0 && c_sym.len > p.strip_prefix.len && core.str_range_eq(c_sym, 0, p.strip_prefix.len, &p.strip_prefix) {
+        rest := (*c_sym)[p.strip_prefix.len:c_sym.len]
+        if rest.len > 0 && ci_is_alpha(core.str_byte_fast(&rest, 0)) {
+            << ci_escape_ident(&rest)
+        }
+    }
+    << ci_escape_ident(c_sym)
+}
+
+fn ci_parse_typedef(p $&CImport) {
+    ci_bump(p) // typedef
+    $packed := false
+    base := ci_parse_base_type(p, $&packed)
+    $first := true
+    while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, ";") {
+        if !first && ci_is_p(p, 0, ",") { ci_bump(p) }
+        first = false
+        $tname := ""
+        $txu := ""
+        ci_parse_declarator(p, &base, false, $&tname, $&txu)
+        if tname.len > 0 && txu.len > 0 {
+            fn_pre := "fn("
+            if base.kind == BASE_NAMED && tname != base.xu_name && txu == base.xu_name {
+                ci_add_typedef(p, &tname, txu, "struct")
+            } else if txu.len >= 3 && core.str_range_eq(&txu, 0, 3, &fn_pre) {
+                ci_add_typedef(p, &tname, txu, "fn")
+            } else {
+                ci_add_typedef(p, &tname, txu, "alias")
+            }
+            if base.kind == BASE_NAMED && tname == base.xu_name {
+                si := ds.strmap_get(&p.struct_map, &base.xu_name)
+                if si >= 0 && packed { p.structs[si].is_packed = true }
+            }
+        }
+        if !ci_is_p(p, 0, ",") { <- }
+    }
+    if ci_is_p(p, 0, ";") { ci_bump(p) }
+}
+
+fn ci_parse_top(p $&CImport) {
+    while ci_tk(p, 0) != CT_EOF {
+        $packed := false
+        ci_skip_attrs(p, $&packed)
+        if ci_tk(p, 0) == CT_EOF { <- }
+        if ci_is_p(p, 0, ";") {
+            ci_bump(p)
+            ->
+        }
+        if ci_is_p(p, 0, "}") {
+            if p.extern_c_depth > 0 { p.extern_c_depth -= 1 }
+            ci_bump(p)
+            ->
+        }
+        if ci_is_id(p, 0, "_Static_assert") || ci_is_id(p, 0, "static_assert") || ci_is_id(p, 0, "XU_CBIND_ASSERT") {
+            ci_bump(p)
+            ci_skip_balanced(p, "(", ")")
+            if ci_is_p(p, 0, ";") { ci_bump(p) }
+            ->
+        }
+        if ci_is_id(p, 0, "extern") && ci_tk(p, 1) == CT_STR && ci_ts(p, 1) == "\"C\"" && ci_is_p(p, 2, "{") {
+            ci_bump(p)
+            ci_bump(p)
+            ci_bump(p)
+            p.extern_c_depth += 1
+            ->
+        }
+        if ci_is_id(p, 0, "typedef") {
+            ci_parse_typedef(p)
+            ->
+        }
+        $is_extern := false
+        $is_static := false
+        $is_inline := false
+        while ci_tk(p, 0) == CT_IDENT {
+            w := ci_ts(p, 0)
+            if w == "extern" { is_extern = true  ci_bump(p) }
+            else if w == "static" { is_static = true  ci_bump(p) }
+            else if w == "inline" || w == "__inline" || w == "__inline__" || w == "__forceinline" { is_inline = true  ci_bump(p) }
+            else if w == "register" || w == "auto" { ci_bump(p) }
+            else { <- }
+        }
+        ci_skip_attrs(p, $&packed)
+        if ci_is_id(p, 0, "struct") || ci_is_id(p, 0, "union") {
+            $save := p.tk_pos
+            iu := ci_is_id(p, 0, "union")
+            _ := ci_parse_struct_or_union(p, iu, packed)
+            if ci_is_p(p, 0, ";") {
+                ci_bump(p)
+                p.pend_acquire = false
+                p.pend_release = false
+                ->
+            }
+            p.tk_pos = save
+        } else if ci_is_id(p, 0, "enum") {
+            $save := p.tk_pos
+            _ := ci_parse_enum(p)
+            if ci_is_p(p, 0, ";") {
+                ci_bump(p)
+                p.pend_acquire = false
+                p.pend_release = false
+                ->
+            }
+            p.tk_pos = save
+        }
+        base := ci_parse_base_type(p, $&packed)
+        $name := ""
+        $xu_ty := ""
+        ci_parse_declarator(p, &base, true, $&name, $&xu_ty)
+        if ci_is_p(p, 0, "(") {
+            $fparams := []CParam{}
+            $fvar := false
+            ci_parse_param_list(p, false, $&fparams, $&fvar)
+            $da := false
+            ci_skip_attrs(p, $&da)
+            if ci_is_p(p, 0, "{") {
+                ci_skip_balanced(p, "{", "}")
+                p.pend_acquire = false
+                p.pend_release = false
+                ->
+            }
+            if ci_is_p(p, 0, ";") { ci_bump(p) }
+            if !is_static && !is_inline && name.len > 0 && ds.strmap_get(&p.func_seen, &name) < 0 {
+                ds.strmap_put($&p.func_seen, core.str_clone_ref(&name), 1)
+                xu_nm := ci_strip_fn_name(p, &name)
+                p.funcs.push(CFuncDef{
+                    xu_name: xu_nm,
+                    c_sym: name,
+                    params: ~fparams,
+                    variadic: fvar,
+                    ret_ty: xu_ty,
+                    acquire: p.pend_acquire,
+                    release: p.pend_release
+                })
+            }
+            p.pend_acquire = false
+            p.pend_release = false
+            ->
+        }
+        if ci_is_p(p, 0, "=") {
+            while ci_tk(p, 0) != CT_EOF && !ci_is_p(p, 0, ";") { ci_bump(p) }
+        }
+        if ci_is_p(p, 0, ";") { ci_bump(p) }
+        if is_extern && name.len > 0 && xu_ty.len > 0 && ds.strmap_get(&p.global_seen, &name) < 0 {
+            ds.strmap_put($&p.global_seen, core.str_clone_ref(&name), 1)
+            $g_xu_ty := xu_ty
+            if g_xu_ty == "cstr" { g_xu_ty = "*const c_char" }
+            p.globals.push(CGlobalDef{
+                xu_name: ci_escape_ident(&name),
+                c_sym: name,
+                ty: g_xu_ty,
+                is_mut: !base.is_const
+            })
+        }
+        p.pend_acquire = false
+        p.pend_release = false
+        p.pend_obligation = false
+    }
+}
+
+fn ci_is_obligation_ty(p &CImport, xu_ty &string) bool {
+    si := ds.strmap_get(&p.struct_map, xu_ty)
+    if si >= 0 { << p.structs[si].is_obligation }
+    td := ds.strmap_get(&p.typedef_map, xu_ty)
+    if td >= 0 {
+        rsi := ds.strmap_get(&p.struct_map, &p.typedef_xu[td])
+        if rsi >= 0 { << p.structs[rsi].is_obligation }
+    }
+    << false
+}
+
+fn ci_render_xu(p &CImport, pkg_name &string) string {
+    $o := "@" + *pkg_name + "\n"
+    o.push_str("// Generated by xu cbind --from-c (zero-Clang pure-Xu C header importer).\n")
+
+    $wrote_const := false
+    for i in 0:p.const_names.len {
+        cn := &p.const_names[i]
+        if cn.len == 0 { -> }
+        if !wrote_const { o.push_byte(10)  wrote_const = true }
+        o.push_str("pub const ")
+        core.str_push_slice($&o, cn, 0, cn.len)
+        o.push_str(" = ")
+        core.str_push_slice($&o, &p.const_text[i], 0, p.const_text[i].len)
+        o.push_byte(10)
+    }
+
+    for i in 0:p.structs.len {
+        st := &p.structs[i]
+        if st.defined { -> }
+        o.push_str("\n@repr(\"C\")\npub struct ")
+        core.str_push_slice($&o, &st.name, 0, st.name.len)
+        o.push_str(" {\n    _opaque u8\n}\n")
+    }
+
+    for i in 0:p.structs.len {
+        st := &p.structs[i]
+        if !st.defined { -> }
+        o.push_str("\n@repr(\"C\")\n")
+        if st.is_packed { o.push_str("@packed\n") }
+        if st.is_obligation && !st.is_union { o.push_str("@obligation\n") }
+        if st.is_union { o.push_str("pub union ") } else { o.push_str("pub struct ") }
+        core.str_push_slice($&o, &st.name, 0, st.name.len)
+        o.push_str(" {\n")
+        if st.fields.len == 0 {
+            o.push_str("    _empty u8\n")
+        } else {
+            for j in 0:st.fields.len {
+                fld := &st.fields[j]
+                o.push_str("    pub ")
+                if fld.bits > 0 {
+                    o.push_str("@bits(")
+                    core.str_push_i64_dec_fast($&o, fld.bits)
+                    o.push_str(") ")
+                }
+                core.str_push_slice($&o, &fld.name, 0, fld.name.len)
+                o.push_byte(32)
+                core.str_push_slice($&o, &fld.ty, 0, fld.ty.len)
+                o.push_byte(10)
+            }
+        }
+        o.push_str("}\n")
+    }
+
+    if p.globals.len > 0 || p.funcs.len > 0 {
+        o.push_str("\nextern \"C\"")
+        if p.libs.len > 0 {
+            o.push_str(" link")
+            for li in 0:p.libs.len {
+                o.push_str(" \"")
+                core.str_push_slice($&o, &p.libs[li], 0, p.libs[li].len)
+                o.push_byte(34)
+            }
+        }
+        o.push_str(" {\n")
+        for gi in 0:p.globals.len {
+            g := &p.globals[gi]
+            o.push_str("    pub ")
+            if g.is_mut { o.push_str("\$static ") } else { o.push_str("static ") }
+            core.str_push_slice($&o, &g.xu_name, 0, g.xu_name.len)
+            o.push_byte(32)
+            core.str_push_slice($&o, &g.ty, 0, g.ty.len)
+            if g.xu_name != g.c_sym {
+                o.push_str(" = \"")
+                core.str_push_slice($&o, &g.c_sym, 0, g.c_sym.len)
+                o.push_byte(34)
+            }
+            o.push_byte(10)
+        }
+        for fi in 0:p.funcs.len {
+            f := &p.funcs[fi]
+            if f.acquire && !f.release && ci_is_obligation_ty(p, &f.ret_ty) {
+                o.push_str("    @acquire\n")
+            } else if f.release && !f.acquire && f.params.len > 0 && ci_is_obligation_ty(p, &f.params[0].ty) {
+                o.push_str("    @release\n")
+            }
+            o.push_str("    pub fn ")
+            core.str_push_slice($&o, &f.xu_name, 0, f.xu_name.len)
+            o.push_byte(40)
+            for pi in 0:f.params.len {
+                if pi > 0 { o.push_str(", ") }
+                core.str_push_slice($&o, &f.params[pi].name, 0, f.params[pi].name.len)
+                o.push_byte(32)
+                core.str_push_slice($&o, &f.params[pi].ty, 0, f.params[pi].ty.len)
+            }
+            if f.variadic {
+                if f.params.len > 0 { o.push_str(", ") }
+                o.push_str("...")
+            }
+            o.push_byte(41)
+            if f.ret_ty.len > 0 {
+                o.push_byte(32)
+                core.str_push_slice($&o, &f.ret_ty, 0, f.ret_ty.len)
+            }
+            if f.xu_name != f.c_sym {
+                o.push_str(" = \"")
+                core.str_push_slice($&o, &f.c_sym, 0, f.c_sym.len)
+                o.push_byte(34)
+            }
+            o.push_byte(10)
+        }
+        o.push_str("}\n")
+    }
+    << o
+}
+
+pub fn import_c_headers(sources &[]string, file_names &[]string, pkg_name string, link_libs &[]string, strip_prefix string) CImportResult {
+    _ := file_names
+    $p := ci_new(strip_prefix)
+    for li in 0:link_libs.len {
+        ci_add_lib($&p, core.str_clone_ref(&link_libs[li]))
+    }
+    for si in 0:sources.len {
+        p.tk_kind = []int{}
+        p.tk_text = []string{}
+        p.tk_ival = []int{}
+        p.tk_line = []int{}
+        p.tk_pos = 0
+        p.pend_acquire = false
+        p.pend_release = false
+        p.pend_obligation = false
+        ci_preprocess_and_lex($&p, &sources[si])
+        ci_parse_top($&p)
+    }
+    $pkg := pkg_name
+    if pkg.len == 0 { pkg = "ffi" }
+    << CImportResult{
+        code: ci_render_xu(&p, &pkg),
+        warnings: ~p.warnings,
+        err: ""
+    }
+}

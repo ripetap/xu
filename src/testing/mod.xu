@@ -699,3 +699,46 @@ pub fn (fz $&F) fuzz(target fn($&T, string)) bool {
     }
     << true
 }
+
+pub struct AllocStats {
+    pub allocs int
+    pub bytes int
+}
+
+pub fn measure_allocs_total(runs int, body fn()) AllocStats {
+    $eff := runs
+    if eff < 1 { eff = 1 }
+    body()
+    core.heap_reset_stats()
+    core.heap_track_set(true)
+    for _ in 0:eff {
+        body()
+    }
+    core.heap_track_set(false)
+    << AllocStats{allocs: core.heap_allocs(), bytes: core.heap_bytes()}
+}
+
+pub fn measure_allocs(runs int, body fn()) AllocStats {
+    $eff := runs
+    if eff < 1 { eff = 1 }
+    tot := measure_allocs_total(eff, body)
+    << AllocStats{allocs: tot.allocs / eff, bytes: tot.bytes / eff}
+}
+
+pub fn allocs_per_run(runs int, body fn()) int {
+    << measure_allocs(runs, body).allocs
+}
+
+pub fn (t $&T) assert_noalloc(label string, body fn()) {
+    st := measure_allocs_total(1, body)
+    if st.allocs > 0 {
+        t.errorf("assert_noalloc '%s' failed: %d alloc(s), %d byte(s)", fmt.s(label), fmt.i(st.allocs), fmt.i(st.bytes))
+    }
+}
+
+pub fn (t $&T) assert_allocs(label string, max_allocs int, max_bytes int, body fn()) {
+    st := measure_allocs_total(1, body)
+    if st.allocs > max_allocs || (max_bytes >= 0 && st.bytes > max_bytes) {
+        t.errorf("assert_allocs '%s' failed: got %d alloc(s) / %d byte(s), limit %d / %d", fmt.s(label), fmt.i(st.allocs), fmt.i(st.bytes), fmt.i(max_allocs), fmt.i(max_bytes))
+    }
+}

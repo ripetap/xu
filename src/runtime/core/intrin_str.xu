@@ -1,0 +1,59 @@
+@runtime/core
+
+// Scalar formatting intrinsics for universal str(x) and string interpolation.
+// Shares fmt_f64_buf with print_f64 so str(f64)/str(f32) match println output exactly.
+
+pub fn intrin_str_int(out int, v int) {
+    if v == 0 {
+        s := "0"
+        mem_copy(out, rt_addr(&s), 24)
+        <<
+    }
+    $buf_words := [4]int{0, 0, 0, 0}
+    buf := rt_addr($&buf_words)
+    $pos := 32
+    $x := v
+    while x != 0 {
+        $d := x % 10
+        x = x / 10
+        if d < 0 {
+            d = 0 - d
+        }
+        pos -= 1
+        rt_store(buf + pos, 1, 48 + d)
+    }
+    if v < 0 {
+        pos -= 1
+        rt_store(buf + pos, 1, 45)
+    }
+    bytes_new(out, buf + pos, 32 - pos)
+}
+
+pub fn intrin_str_u64(out int, v int) {
+    if v >= 0 {
+        intrin_str_int(out, v)
+        <<
+    }
+    $buf_words := [4]int{0, 0, 0, 0}
+    buf := rt_addr($&buf_words)
+    $pos := 32
+    q0 := u64_div(v, 10)
+    d0 := v - q0 * 10
+    pos -= 1
+    rt_store(buf + pos, 1, 48 + d0)
+    $x := q0
+    while x != 0 {
+        d := x % 10
+        x = x / 10
+        pos -= 1
+        rt_store(buf + pos, 1, 48 + d)
+    }
+    bytes_new(out, buf + pos, 32 - pos)
+}
+
+pub fn intrin_str_f64(out int, f f64) {
+    $buf_words := [8]int{0, 0, 0, 0, 0, 0, 0, 0}
+    buf := rt_addr($&buf_words)
+    pos := fmt_f64_buf(f, buf)
+    bytes_new(out, buf, pos)
+}

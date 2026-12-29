@@ -319,6 +319,7 @@ fn slab_alloc_slow(c int) int {
         slab_bit_set(head & SLAB_MASK, head)
         if mt { spin_unlock(G_HEAP_LOCK) }
         slab_zero_class(head, c)
+        rt_note_alloc(sz)
         << head
     }
     $cur := rt_load(g + (G_SLAB_CUR + c) * 8, 8)
@@ -329,6 +330,7 @@ fn slab_alloc_slow(c int) int {
     rt_store(g + (G_SLAB_CUR + c) * 8, 8, cur + sz)
     slab_bit_set(cur & SLAB_MASK, cur)
     if mt { spin_unlock(G_HEAP_LOCK) }
+    rt_note_alloc(sz)
     << cur
 }
 
@@ -441,8 +443,12 @@ fn medium_try_alloc(total int, n int, clear bool) int {
     << 0
 }
 
-// Caller holds G_HEAP_LOCK when mt is true and has already stamped TAG_FREED on p - 8.
-fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
+fn medium_enabled() bool {
+    os := xu_target_os()
+    << os == OS_MACOS || os == OS_LINUX || os == OS_WINDOWS || os == OS_XUOS
+}
+
+fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
     $med_lim := MEDIUM_LIMIT
     $med_bytes_max := MEDIUM_BYTES_MAX_ST
     $rel_thresh := MEDIUM_RELEASE_THRESH_ST
@@ -453,7 +459,7 @@ fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
     }
     cur_cnt := gword(G_MEDIUM_COUNT)
     cur_bytes := gword(G_MEDIUM_BYTES)
-    if sz <= MEDIUM_MAX && cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
+    if cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
         new_bytes := cur_bytes + sz
         need_adv := !df && sz >= 131072 && new_bytes > rel_thresh
         set_gword(G_MEDIUM_COUNT, cur_cnt + 1)
@@ -471,6 +477,14 @@ fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
         rt_store(p, 8, gword(slot))
         set_gword(slot, p)
         if mt { spin_unlock(G_HEAP_LOCK) }
+        << true
+    }
+    << false
+}
+
+// Caller holds G_HEAP_LOCK when mt is true and has already stamped TAG_FREED on p - 8.
+fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
+    if medium_enabled() && sz <= MEDIUM_MAX && medium_cache_put(p, sz, df, mt) {
         <<
     }
     if mt { spin_unlock(G_HEAP_LOCK) }

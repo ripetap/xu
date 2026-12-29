@@ -1,6 +1,7 @@
 @xu/opt
 
 #xu/mir
+#xu/rtabi
 
 // Bounds-check removal for innermost counted loops by loop versioning.
 //
@@ -1648,6 +1649,40 @@ fn lp_resolve_inv_slice_len_cached(
     *out_len_off = len_off
     *out_inv_len_temp = inv_len_temp
     << true
+}
+
+fn opt_is_pure_bits_call(f &mir.MFn, ins &mir.MInstr) bool {
+    if ins.kind != mir.MI_CALL || ins.b >= 0 || ins.c < 0 || ins.c >= f.margs.len {
+        << false
+    }
+    lbl := mir.mfn_sval_ref(f, ins.sym)
+    n1 := f.margs[ins.c].next
+    if n1 < 0 {
+        << *lbl == "_xu_math_bits_ones_count" ||
+           *lbl == "_xu_math_bits_trailing_zeros" ||
+           *lbl == rtabi.RT_INTRIN_TRAILING_ZEROS ||
+           *lbl == "_xu_math_bits_leading_zeros" ||
+           *lbl == "_xu_math_bits_len" ||
+           *lbl == "_xu_math_bits_reverse" ||
+           *lbl == "_xu_math_bits_reverse_bytes" ||
+           *lbl == "_xu_math_bits_leading_zeros32" ||
+           *lbl == "_xu_math_bits_len32" ||
+           *lbl == "_xu_math_bits_trailing_zeros32" ||
+           *lbl == "_xu_math_bits_reverse32" ||
+           *lbl == "_xu_math_bits_reverse16" ||
+           *lbl == "_xu_math_bits_reverse8" ||
+           *lbl == "_xu_math_bits_reverse_bytes32" ||
+           *lbl == "_xu_math_bits_reverse_bytes16"
+    }
+    if n1 >= f.margs.len || f.margs[n1].next >= 0 {
+        << false
+    }
+    << *lbl == "_xu_math_bits_rotate_left" ||
+       *lbl == "_xu_math_bits_rotate_right" ||
+       *lbl == "_xu_math_bits_rotate_left32" ||
+       *lbl == "_xu_math_bits_rotate_right32" ||
+       *lbl == "_xu_math_bits_mul64_hi" ||
+       *lbl == rtabi.RT_MAP_FOLD_MUL
 }
 
 fn lp_resolve_inv_slice_len(

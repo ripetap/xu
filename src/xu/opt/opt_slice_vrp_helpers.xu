@@ -1,0 +1,1217 @@
+@xu/opt
+
+#xu/mir
+
+// Two-piece scalar/element interval helpers for local slice VRP & BCE.
+
+fn lsvrp_hull(st int, lo int, hi int, has_ex bool, ex int, olo $&int, ohi $&int) {
+    if st != 1 {
+        *olo = fbvrp_min()
+        *ohi = fbvrp_max()
+        <<
+    }
+    $a := lo
+    $b := hi
+    if has_ex {
+        if ex < a { a = ex }
+        if ex > b { b = ex }
+    }
+    *olo = a
+    *ohi = b
+}
+
+fn lsvrp_clamp_width(w int, in_st int, in_lo int, in_hi int, ost $&int, olo $&int, ohi $&int) {
+    if in_st == 0 {
+        *ost = 0
+        *olo = 0
+        *ohi = 0
+        <<
+    }
+    if w == 1 {
+        if in_st == 1 && in_lo >= 0 && in_hi <= 255 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = 0
+            *ohi = 255
+        }
+        <<
+    }
+    if w == -1 {
+        if in_st == 1 && in_lo >= -128 && in_hi <= 127 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = -128
+            *ohi = 127
+        }
+        <<
+    }
+    if w == 2 {
+        if in_st == 1 && in_lo >= 0 && in_hi <= 65535 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = 0
+            *ohi = 65535
+        }
+        <<
+    }
+    if w == -2 {
+        if in_st == 1 && in_lo >= -32768 && in_hi <= 32767 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = -32768
+            *ohi = 32767
+        }
+        <<
+    }
+    if w == 4 {
+        if in_st == 1 && in_lo >= 0 && in_hi <= 4294967295 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = 0
+            *ohi = 4294967295
+        }
+        <<
+    }
+    if w == -4 {
+        if in_st == 1 && in_lo >= -2147483648 && in_hi <= 2147483647 {
+            *ost = 1
+            *olo = in_lo
+            *ohi = in_hi
+        } else {
+            *ost = 1
+            *olo = -2147483648
+            *ohi = 2147483647
+        }
+        <<
+    }
+    *ost = in_st
+    if in_st == 2 {
+        *olo = fbvrp_min()
+        *ohi = fbvrp_max()
+    } else {
+        *olo = in_lo
+        *ohi = in_hi
+    }
+}
+
+fn lsvrp_join_2p(
+    dst_st $&int, dst_lo $&int, dst_hi $&int, dst_hex $&bool, dst_ex $&int, dst_gr $&int,
+    src_st int, src_lo int, src_hi int, src_hex bool, src_ex int,
+    widen bool
+) bool {
+    if src_st == 0 || *dst_st == 2 { << false }
+    if src_st == 2 {
+        *dst_st = 2
+        *dst_lo = fbvrp_min()
+        *dst_hi = fbvrp_max()
+        *dst_hex = false
+        *dst_ex = 0
+        << true
+    }
+    if *dst_st == 0 {
+        *dst_st = 1
+        *dst_lo = src_lo
+        *dst_hi = src_hi
+        *dst_hex = src_hex && (src_ex < src_lo || src_ex > src_hi)
+        if *dst_hex { *dst_ex = src_ex } else { *dst_ex = 0 }
+        if !*dst_hex && *dst_lo <= fbvrp_min() && *dst_hi >= fbvrp_max() {
+            *dst_st = 2
+        }
+        << true
+    }
+
+    old_st := *dst_st
+    old_lo := *dst_lo
+    old_hi := *dst_hi
+    old_hex := *dst_hex
+    old_ex := *dst_ex
+
+    // Try preserving a compact core interval + single distant outlier singleton (e.g. [0, 63] U {999999}).
+    if *dst_gr < 7 {
+        $core_ok := false
+        $clo := 0
+        $chi := 0
+        $cex := 0
+        if !old_hex && !src_hex {
+            if old_lo == old_hi && (src_hi - src_lo) <= 131072 && (old_lo > src_hi + 512 || old_lo < src_lo - 512) {
+                core_ok = true
+                clo = src_lo
+                chi = src_hi
+                cex = old_lo
+            } else if src_lo == src_hi && (old_hi - old_lo) <= 131072 && (src_lo > old_hi + 512 || src_lo < old_lo - 512) {
+                core_ok = true
+                clo = old_lo
+                chi = old_hi
+                cex = src_lo
+            }
+        } else if old_hex && !src_hex {
+            if src_lo == src_hi && src_lo == old_ex {
+                core_ok = true
+                clo = old_lo
+                chi = old_hi
+                cex = old_ex
+            } else if src_lo >= -131072 && src_hi <= 131072 && old_lo >= -131072 && old_hi <= 131072 {
+                $nlo := old_lo
+                $nhi := old_hi
+                if src_lo < nlo { nlo = src_lo }
+                if src_hi > nhi { nhi = src_hi }
+                if (nhi - nlo) <= 131072 && (old_ex > nhi + 512 || old_ex < nlo - 512) {
+                    core_ok = true
+                    clo = nlo
+                    chi = nhi
+                    cex = old_ex
+                }
+            }
+        } else if !old_hex && src_hex {
+            if old_lo == old_hi && old_lo == src_ex {
+                core_ok = true
+                clo = src_lo
+                chi = src_hi
+                cex = src_ex
+            } else if src_lo >= -131072 && src_hi <= 131072 && old_lo >= -131072 && old_hi <= 131072 {
+                $nlo := old_lo
+                $nhi := old_hi
+                if src_lo < nlo { nlo = src_lo }
+                if src_hi > nhi { nhi = src_hi }
+                if (nhi - nlo) <= 131072 && (src_ex > nhi + 512 || src_ex < nlo - 512) {
+                    core_ok = true
+                    clo = nlo
+                    chi = nhi
+                    cex = src_ex
+                }
+            }
+        } else if old_hex && src_hex && old_ex == src_ex {
+            if src_lo >= -131072 && src_hi <= 131072 && old_lo >= -131072 && old_hi <= 131072 {
+                $nlo := old_lo
+                $nhi := old_hi
+                if src_lo < nlo { nlo = src_lo }
+                if src_hi > nhi { nhi = src_hi }
+                if (nhi - nlo) <= 131072 && (old_ex > nhi + 512 || old_ex < nlo - 512) {
+                    core_ok = true
+                    clo = nlo
+                    chi = nhi
+                    cex = old_ex
+                }
+            }
+        }
+        if core_ok {
+            if old_st != 1 || old_lo != clo || old_hi != chi || !old_hex || old_ex != cex {
+                *dst_st = 1
+                *dst_lo = clo
+                *dst_hi = chi
+                *dst_hex = true
+                *dst_ex = cex
+                *dst_gr = *dst_gr + 1
+                << true
+            }
+            << false
+        }
+    }
+
+    // Fall back to convex hull interval join.
+    $d_hlo := 0
+    $d_hhi := 0
+    $s_hlo := 0
+    $s_hhi := 0
+    lsvrp_hull(old_st, old_lo, old_hi, old_hex, old_ex, $&d_hlo, $&d_hhi)
+    lsvrp_hull(src_st, src_lo, src_hi, src_hex, src_ex, $&s_hlo, $&s_hhi)
+    $nst := 1
+    $nlo := d_hlo
+    $nhi := d_hhi
+    $ngr := *dst_gr
+    _ := fbvrp_join_iv($&nst, $&nlo, $&nhi, $&ngr, 1, s_hlo, s_hhi, widen)
+    if nst != old_st || nlo != old_lo || nhi != old_hi || old_hex {
+        *dst_st = nst
+        *dst_lo = nlo
+        *dst_hi = nhi
+        *dst_hex = false
+        *dst_ex = 0
+        *dst_gr = ngr
+        << true
+    }
+    << false
+}
+
+fn lsvrp_refine_2p_cmp_c(
+    op_in int, take_true bool, is_u bool, cval int,
+    in_st int, in_lo int, in_hi int, in_hex bool, in_ex int,
+    ost $&int, olo $&int, ohi $&int, ohex $&bool, oex $&int
+) {
+    if in_st == 0 {
+        *ost = 0
+        *olo = 0
+        *ohi = 0
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    if !in_hex || in_st == 2 {
+        $rs := 0
+        $rl := 0
+        $rh := 0
+        fbvrp_refine_cmp_c(op_in, take_true, is_u, cval, in_st, in_lo, in_hi, $&rs, $&rl, $&rh)
+        *ost = rs
+        *olo = rl
+        *ohi = rh
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    // Refine core interval [in_lo, in_hi] and singleton [in_ex, in_ex] separately, then recombine!
+    $cs := 0
+    $cl := 0
+    $ch := 0
+    fbvrp_refine_cmp_c(op_in, take_true, is_u, cval, 1, in_lo, in_hi, $&cs, $&cl, $&ch)
+    $es := 0
+    $el := 0
+    $eh := 0
+    fbvrp_refine_cmp_c(op_in, take_true, is_u, cval, 1, in_ex, in_ex, $&es, $&el, $&eh)
+    if cs == 0 && es == 0 {
+        *ost = 0
+        *olo = 0
+        *ohi = 0
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    if es == 0 {
+        *ost = cs
+        *olo = cl
+        *ohi = ch
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    if cs == 0 {
+        *ost = es
+        *olo = el
+        *ohi = eh
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    if cs == 1 && es == 1 && el == eh && (el < cl || el > ch) {
+        *ost = 1
+        *olo = cl
+        *ohi = ch
+        *ohex = true
+        *oex = el
+        <<
+    }
+    $hlo := cl
+    $hhi := ch
+    if el < hlo { hlo = el }
+    if eh > hhi { hhi = eh }
+    $hst := 1
+    fbvrp_norm_st($&hst, $&hlo, $&hhi)
+    *ost = hst
+    *olo = hlo
+    *ohi = hhi
+    *ohex = false
+    *oex = 0
+}
+
+fn lsvrp_is_lowered_div_of(
+    f &mir.MFn,
+    ndef &[]int,
+    def_ii &[]int,
+    q_raw int,
+    x_canon int,
+    x_hi int,
+    mod_m int
+) bool {
+    if mod_m < 2 || mod_m > 1073741824 || x_hi < 0 { << false }
+    q := opt_peel_copy(f, ndef, def_ii, q_raw)
+    if q < 0 || q >= ndef.len || ndef[q] != 1 || def_ii[q] < 0 { << false }
+    _qii := def_ii[q]
+    qins := &f.instrs[_qii]
+    if qins.kind != mir.MI_BIN { << false }
+
+    // Case 1 & 2: q = shr(hi_prod, sh) where hi_prod is mulhu(x, mu) or bounded mul(x, magic).
+    if qins.b == mir.BIN_SHR {
+        $sh := 0
+        if !opt_peeled_const_val(f, ndef, def_ii, qins.d, $&sh) || sh < 0 || sh >= 63 { << false }
+        m_op := opt_peel_copy(f, ndef, def_ii, qins.c)
+        if m_op < 0 || m_op >= ndef.len || ndef[m_op] != 1 || def_ii[m_op] < 0 { << false }
+        _mii := def_ii[m_op]
+        mins := &f.instrs[_mii]
+        if mins.kind != mir.MI_BIN { << false }
+        $mg := 0
+        $lhs_x := -1
+        if opt_peeled_const_val(f, ndef, def_ii, mins.d, $&mg) {
+            lhs_x = opt_peel_copy(f, ndef, def_ii, mins.c)
+        } else if opt_peeled_const_val(f, ndef, def_ii, mins.c, $&mg) {
+            lhs_x = opt_peel_copy(f, ndef, def_ii, mins.d)
+        }
+        if lhs_x != x_canon { << false }
+        if mins.b == mir.BIN_MULH_U && mod_m >= 3 {
+            $mru := [0, -1]
+            dc_magic_u(mod_m, $&mru)
+            if mru[1] == sh && mru[0] == mg { << true }
+        }
+        if mins.b == mir.BIN_MUL && mod_m > 0 && mg > 0 && mg <= 2147483647 && x_hi <= 2147483647 && mod_m <= 2147483647 && sh > 0 && sh <= 61 {
+            max_i := fbvrp_max()
+            mm := mg * mod_m
+            two_sh := 1 << sh
+            if mm >= two_sh {
+                err := mm - two_sh
+                if err <= 2147483647 {
+                    k_max := x_hi / mod_m
+                    r_hi := x_hi % mod_m
+                    $ok1 := true
+                    ke1 := k_max * err
+                    rm1 := r_hi * mg
+                    if ke1 > max_i - rm1 || (ke1 + rm1) >= two_sh { ok1 = false }
+                    if ok1 && k_max > 0 {
+                        km1 := k_max - 1
+                        rm2 := (mod_m - 1) * mg
+                        ke2 := km1 * err
+                        if ke2 > max_i - rm2 || (ke2 + rm2) >= two_sh { ok1 = false }
+                    }
+                    if ok1 { << true }
+                }
+            }
+        }
+        << false
+    }
+
+    // Case 3: signed dc_magic: q = sub(s1, shr(s1, 63)) where s1 = shr(a1, sh) (or a1) and a1 = mulh(x, m) [+ x].
+    if qins.b == mir.BIN_SUB && mod_m >= 3 {
+        s1 := opt_peel_copy(f, ndef, def_ii, qins.c)
+        s_sign := opt_peel_copy(f, ndef, def_ii, qins.d)
+        if s_sign < 0 || s_sign >= ndef.len || ndef[s_sign] != 1 || def_ii[s_sign] < 0 { << false }
+        _ssii := def_ii[s_sign]
+        ss_ins := &f.instrs[_ssii]
+        $c63 := 0
+        if ss_ins.kind != mir.MI_BIN || ss_ins.b != mir.BIN_SHR ||
+           opt_peel_copy(f, ndef, def_ii, ss_ins.c) != s1 ||
+           !opt_peeled_const_val(f, ndef, def_ii, ss_ins.d, $&c63) || c63 != 63 {
+            << false
+        }
+        $sh2 := 0
+        $a1 := s1
+        if s1 >= 0 && s1 < ndef.len && ndef[s1] == 1 && def_ii[s1] >= 0 {
+            _s1ii := def_ii[s1]
+            s1_ins := &f.instrs[_s1ii]
+            if s1_ins.kind == mir.MI_BIN && s1_ins.b == mir.BIN_SHR && opt_peeled_const_val(f, ndef, def_ii, s1_ins.d, $&sh2) {
+                a1 = opt_peel_copy(f, ndef, def_ii, s1_ins.c)
+            }
+        }
+        $mh_t := a1
+        $added_x := false
+        if a1 >= 0 && a1 < ndef.len && ndef[a1] == 1 && def_ii[a1] >= 0 {
+            _a1ii := def_ii[a1]
+            a1_ins := &f.instrs[_a1ii]
+            if a1_ins.kind == mir.MI_BIN && a1_ins.b == mir.BIN_ADD {
+                if opt_peel_copy(f, ndef, def_ii, a1_ins.d) == x_canon {
+                    mh_t = opt_peel_copy(f, ndef, def_ii, a1_ins.c)
+                    added_x = true
+                } else if opt_peel_copy(f, ndef, def_ii, a1_ins.c) == x_canon {
+                    mh_t = opt_peel_copy(f, ndef, def_ii, a1_ins.d)
+                    added_x = true
+                }
+            }
+        }
+        if mh_t >= 0 && mh_t < ndef.len && ndef[mh_t] == 1 && def_ii[mh_t] >= 0 {
+            _mhii := def_ii[mh_t]
+            mh_ins := &f.instrs[_mhii]
+            $ms := 0
+            $mx := -1
+            if mh_ins.kind == mir.MI_BIN && mh_ins.b == mir.BIN_MULH {
+                if opt_peeled_const_val(f, ndef, def_ii, mh_ins.d, $&ms) {
+                    mx = opt_peel_copy(f, ndef, def_ii, mh_ins.c)
+                } else if opt_peeled_const_val(f, ndef, def_ii, mh_ins.c, $&ms) {
+                    mx = opt_peel_copy(f, ndef, def_ii, mh_ins.d)
+                }
+            }
+            if mx == x_canon {
+                $mrs := [0, -1]
+                dc_magic(mod_m, $&mrs)
+                if mrs[1] == sh2 && mrs[0] == ms && ((ms < 0) == added_x) {
+                    << true
+                }
+            }
+        }
+    }
+    << false
+}
+
+fn lsvrp_lookup_t(
+    op_raw int,
+    f &mir.MFn,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    t_st &[]int,
+    t_lo &[]int,
+    t_hi &[]int,
+    t_hex &[]bool,
+    t_ex &[]int,
+    rt_id &[]int,
+    rt_lo &[]int,
+    rt_hi &[]int,
+    rt_hex &[]bool,
+    rt_ex &[]int,
+    rt_off int,
+    rt_n int,
+    ost $&int,
+    olo $&int,
+    ohi $&int,
+    ohex $&bool,
+    oex $&int
+) {
+    $cv := 0
+    if opt_peeled_const_val(f, ndef, def_ii, op_raw, $&cv) {
+        *ost = 1
+        *olo = cv
+        *ohi = cv
+        *ohex = false
+        *oex = 0
+        <<
+    }
+    op := opt_peel_copy(f, ndef, def_ii, op_raw)
+    if op >= 0 && op < nt && ndef[op] == 1 {
+        for k in 0:rt_n {
+            if rt_id[rt_off + k] == op {
+                *ost = 1
+                *olo = rt_lo[rt_off + k]
+                *ohi = rt_hi[rt_off + k]
+                *ohex = rt_hex[rt_off + k]
+                *oex = rt_ex[rt_off + k]
+                if !*ohex && *olo <= fbvrp_min() && *ohi >= fbvrp_max() {
+                    *ost = 2
+                }
+                <<
+            }
+        }
+        bst := t_st[op]
+        if bst == 0 {
+            *ost = 0
+            *olo = 0
+            *ohi = 0
+            *ohex = false
+            *oex = 0
+            <<
+        }
+        if bst == 2 {
+            *ost = 2
+            *olo = fbvrp_min()
+            *ohi = fbvrp_max()
+            *ohex = false
+            *oex = 0
+            <<
+        }
+        *ost = 1
+        *olo = t_lo[op]
+        *ohi = t_hi[op]
+        *ohex = t_hex[op]
+        *oex = t_ex[op]
+        <<
+    }
+    *ost = 2
+    *olo = fbvrp_min()
+    *ohi = fbvrp_max()
+    *ohex = false
+    *oex = 0
+}
+
+fn lsvrp_decide_cmp_2p(
+    f &mir.MFn,
+    ins &mir.MInstr,
+    pc int,
+    pd int,
+    ptr_nonnull &[]bool,
+    st1 int, lo1 int, hi1 int, hex1 bool, ex1 int,
+    st2 int, lo2 int, hi2 int, hex2 bool, ex2 int
+) int {
+    if ins.kind != mir.MI_BIN || ins.b < mir.BIN_EQ || ins.b > mir.BIN_GE { << -1 }
+    // Non-null allocated buffer pointer vs 0 equality fold.
+    if (ins.b == mir.BIN_EQ || ins.b == mir.BIN_NE) && st1 != 0 && st2 != 0 {
+        if pc >= 0 && pc < ptr_nonnull.len && ptr_nonnull[pc] && st2 == 1 && !hex2 && lo2 == 0 && hi2 == 0 {
+            if ins.b == mir.BIN_EQ { << 0 } else { << 1 }
+        }
+        if pd >= 0 && pd < ptr_nonnull.len && ptr_nonnull[pd] && st1 == 1 && !hex1 && lo1 == 0 && hi1 == 0 {
+            if ins.b == mir.BIN_EQ { << 0 } else { << 1 }
+        }
+    }
+    if st1 == 0 || st2 == 0 { << -1 }
+    // Exact check for EQ / NE when one side is constant and the other has an outlier singleton.
+    if (ins.b == mir.BIN_EQ || ins.b == mir.BIN_NE) && st1 == 1 && st2 == 1 {
+        if !hex2 && lo2 == hi2 && hex1 {
+            kv := lo2
+            if (kv < lo1 || kv > hi1) && kv != ex1 {
+                if ins.b == mir.BIN_EQ { << 0 } else { << 1 }
+            }
+        }
+        if !hex1 && lo1 == hi1 && hex2 {
+            kv := lo1
+            if (kv < lo2 || kv > hi2) && kv != ex2 {
+                if ins.b == mir.BIN_EQ { << 0 } else { << 1 }
+            }
+        }
+    }
+    $hlo1 := 0
+    $hhi1 := 0
+    $hlo2 := 0
+    $hhi2 := 0
+    lsvrp_hull(st1, lo1, hi1, hex1, ex1, $&hlo1, $&hhi1)
+    lsvrp_hull(st2, lo2, hi2, hex2, ex2, $&hlo2, $&hhi2)
+    $hst1 := st1
+    $hst2 := st2
+    if hst1 == 1 && hlo1 <= fbvrp_min() && hhi1 >= fbvrp_max() { hst1 = 2 }
+    if hst2 == 1 && hlo2 <= fbvrp_min() && hhi2 >= fbvrp_max() { hst2 = 2 }
+    << fbvrp_decide_cmp(f, ins, hst1, hlo1, hhi1, hst2, hlo2, hhi2)
+}
+
+fn lsvrp_set_ert_2p(
+    tid int,
+    rst int, rlo int, rhi int, rhex bool, rex int,
+    ert_id $&[]int, ert_lo $&[]int, ert_hi $&[]int, ert_hex $&[]bool, ert_ex $&[]int, ert_n $&int,
+    dead $&bool
+) {
+    if *dead || tid < 0 { << }
+    if rst == 0 {
+        *dead = true
+        <<
+    }
+    if rst == 2 { << }
+    for k in 0:(*ert_n) {
+        if ert_id[k] == tid {
+            ert_lo[k] = rlo
+            ert_hi[k] = rhi
+            ert_hex[k] = rhex
+            ert_ex[k] = rex
+            <<
+        }
+    }
+    if *ert_n < 24 {
+        ert_id[*ert_n] = tid
+        ert_lo[*ert_n] = rlo
+        ert_hi[*ert_n] = rhi
+        ert_hex[*ert_n] = rhex
+        ert_ex[*ert_n] = rex
+        *ert_n = *ert_n + 1
+    }
+}
+
+fn lsvrp_apply_ref_2p(
+    f &mir.MFn,
+    p int,
+    ncl int,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    def_blk &[]int,
+    loc_to_cl &[]int,
+    out_eq &[]int,
+    out_st_t &[]int,
+    out_ld_t &[]int,
+    tx_raw int,
+    op_cmp int,
+    take_true bool,
+    is_u bool,
+    cval int,
+    t_st &[]int, t_lo &[]int, t_hi &[]int, t_hex &[]bool, t_ex &[]int,
+    el_st $&[]int, el_lo $&[]int, el_hi $&[]int, el_hex $&[]bool, el_ex $&[]int,
+    ert_id $&[]int, ert_lo $&[]int, ert_hi $&[]int, ert_hex $&[]bool, ert_ex $&[]int, ert_n $&int,
+    dead $&bool
+) {
+    if *dead { << }
+    tx := opt_peel_copy(f, ndef, def_ii, tx_raw)
+    if tx < 0 || tx >= nt || ndef[tx] != 1 { << }
+
+    $cur_ts := 0
+    $cur_tlo := 0
+    $cur_thi := 0
+    $cur_thex := false
+    $cur_tex := 0
+    lsvrp_lookup_t(tx, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, 0, *ert_n, $&cur_ts, $&cur_tlo, $&cur_thi, $&cur_thex, $&cur_tex)
+    $nts := 0
+    $ntlo := 0
+    $nthi := 0
+    $nthex := false
+    $ntex := 0
+    lsvrp_refine_2p_cmp_c(op_cmp, take_true, is_u, cval, cur_ts, cur_tlo, cur_thi, cur_thex, cur_tex, $&nts, $&ntlo, $&nthi, $&nthex, $&ntex)
+    if nts == 0 {
+        *dead = true
+        <<
+    }
+    lsvrp_set_ert_2p(tx, nts, ntlo, nthi, nthex, ntex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+    if *dead { << }
+    if ncl == 0 { << }
+
+    $direct_cl := -1
+    dii := def_ii[tx]
+    if dii >= 0 && def_blk[tx] == p {
+        dins := &f.instrs[dii]
+        if dins.kind == mir.MI_LOAD_LOCAL && dins.c == 0 && dins.b >= 0 && dins.b < loc_to_cl.len && loc_to_cl[dins.b] >= 0 {
+            if fbvrp_no_store_after(f, dii, dins.b) {
+                direct_cl = loc_to_cl[dins.b]
+            }
+        }
+    }
+
+    base_p := p * ncl
+    $root_hit := []bool{}
+    for _ in 0:ncl { root_hit.push(false) }
+    for cli in 0:ncl {
+        if cli == direct_cl || out_st_t[base_p + cli] == tx || out_ld_t[base_p + cli] == tx {
+            $r := cli
+            if out_eq[base_p + cli] >= 0 { r = out_eq[base_p + cli] }
+            root_hit[r] = true
+            root_hit[cli] = true
+        }
+    }
+    for cli in 0:ncl {
+        $r := cli
+        if out_eq[base_p + cli] >= 0 { r = out_eq[base_p + cli] }
+        if root_hit[cli] || root_hit[r] {
+            $nls := 0
+            $nllo := 0
+            $nlhi := 0
+            $nlhex := false
+            $nlex := 0
+            lsvrp_refine_2p_cmp_c(op_cmp, take_true, is_u, cval, el_st[cli], el_lo[cli], el_hi[cli], el_hex[cli], el_ex[cli], $&nls, $&nllo, $&nlhi, $&nlhex, $&nlex)
+            if nls == 0 {
+                *dead = true
+                <<
+            }
+            el_st[cli] = nls
+            el_lo[cli] = nllo
+            el_hi[cli] = nlhi
+            el_hex[cli] = nlhex
+            el_ex[cli] = nlex
+            if nls == 1 {
+                ts := out_st_t[base_p + cli]
+                if ts >= 0 && ts < nt && ndef[ts] == 1 {
+                    lsvrp_set_ert_2p(ts, nls, nllo, nlhi, nlhex, nlex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                    if *dead { << }
+                }
+                tl := out_ld_t[base_p + cli]
+                if tl >= 0 && tl < nt && ndef[tl] == 1 {
+                    lsvrp_set_ert_2p(tl, nls, nllo, nlhi, nlhex, nlex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                    if *dead { << }
+                }
+            }
+        }
+    }
+}
+
+fn lsvrp_refine_cond_2p(
+    f &mir.MFn,
+    p int,
+    ncl int,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    def_blk &[]int,
+    loc_to_cl &[]int,
+    ptr_nonnull &[]bool,
+    t_st &[]int, t_lo &[]int, t_hi &[]int, t_hex &[]bool, t_ex &[]int,
+    out_eq &[]int, out_st_t &[]int, out_ld_t &[]int,
+    cond_raw int,
+    take_true bool,
+    depth int,
+    el_st $&[]int, el_lo $&[]int, el_hi $&[]int, el_hex $&[]bool, el_ex $&[]int,
+    ert_id $&[]int, ert_lo $&[]int, ert_hi $&[]int, ert_hex $&[]bool, ert_ex $&[]int, ert_n $&int,
+    dead $&bool
+) {
+    if *dead || depth > 5 { << }
+    $ccv := 0
+    if opt_peeled_const_val(f, ndef, def_ii, cond_raw, $&ccv) {
+        if (take_true && ccv == 0) || (!take_true && ccv != 0) {
+            *dead = true
+        }
+        <<
+    }
+    ct := opt_peel_copy(f, ndef, def_ii, cond_raw)
+    if ct < 0 || ct >= nt || ndef[ct] != 1 || def_ii[ct] < 0 { << }
+
+    $cst := 0
+    $clo := 0
+    $chi := 0
+    $chex := false
+    $cex := 0
+    lsvrp_lookup_t(ct, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, 0, *ert_n, $&cst, $&clo, $&chi, $&chex, $&cex)
+    if cst == 0 {
+        *dead = true
+        <<
+    }
+    if cst == 1 && !chex {
+        if take_true && clo == 0 && chi == 0 {
+            *dead = true
+            <<
+        }
+        if !take_true && (clo > 0 || chi < 0) {
+            *dead = true
+            <<
+        }
+    }
+
+    _cii := def_ii[ct]
+    cins := &f.instrs[_cii]
+    if cins.kind == mir.MI_BIN {
+        op := cins.b
+        if op == mir.BIN_OR && !take_true {
+            lsvrp_refine_cond_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, ptr_nonnull, t_st, t_lo, t_hi, t_hex, t_ex, out_eq, out_st_t, out_ld_t, cins.c, false, depth + 1, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+            lsvrp_refine_cond_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, ptr_nonnull, t_st, t_lo, t_hi, t_hex, t_ex, out_eq, out_st_t, out_ld_t, cins.d, false, depth + 1, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+            <<
+        }
+        if op == mir.BIN_AND && take_true && mir.mfn_sval_len(f, cins.sym) == 0 {
+            c1 := opt_peel_copy(f, ndef, def_ii, cins.c)
+            c2 := opt_peel_copy(f, ndef, def_ii, cins.d)
+            if c1 >= 0 && c1 < nt && ndef[c1] == 1 && def_ii[c1] >= 0 && c2 >= 0 && c2 < nt && ndef[c2] == 1 && def_ii[c2] >= 0 {
+                d1 := def_ii[c1]
+                d2 := def_ii[c2]
+                b1 := f.instrs[d1].b
+                b2 := f.instrs[d2].b
+                if f.instrs[d1].kind == mir.MI_BIN && f.instrs[d2].kind == mir.MI_BIN &&
+                   ((b1 >= mir.BIN_EQ && b1 <= mir.BIN_GE) || b1 == mir.BIN_OR || b1 == mir.BIN_AND) &&
+                   ((b2 >= mir.BIN_EQ && b2 <= mir.BIN_GE) || b2 == mir.BIN_OR || b2 == mir.BIN_AND) {
+                    lsvrp_refine_cond_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, ptr_nonnull, t_st, t_lo, t_hi, t_hex, t_ex, out_eq, out_st_t, out_ld_t, c1, true, depth + 1, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                    lsvrp_refine_cond_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, ptr_nonnull, t_st, t_lo, t_hi, t_hex, t_ex, out_eq, out_st_t, out_ld_t, c2, true, depth + 1, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                    <<
+                }
+            }
+        }
+        if op >= mir.BIN_EQ && op <= mir.BIN_GE {
+            sym_len := mir.mfn_sval_len(f, cins.sym)
+            is_u := mir.mfn_sval_eq(f, cins.sym, "u")
+            is_b := mir.mfn_sval_eq(f, cins.sym, "bounds")
+            if sym_len != 0 && !is_u && !is_b { << }
+            pc := opt_peel_copy(f, ndef, def_ii, cins.c)
+            pd := opt_peel_copy(f, ndef, def_ii, cins.d)
+            $pd_cv := 0
+            if (op == mir.BIN_EQ || op == mir.BIN_NE) && opt_peeled_const_val(f, ndef, def_ii, pd, $&pd_cv) && pd_cv == 0 &&
+               pc >= 0 && pc < nt && ndef[pc] == 1 && def_ii[pc] >= 0 {
+                _sii := def_ii[pc]
+                sins := &f.instrs[_sii]
+                if sins.kind == mir.MI_BIN && ((sins.b >= mir.BIN_EQ && sins.b <= mir.BIN_GE) || sins.b == mir.BIN_OR) {
+                    want_nz := (op == mir.BIN_NE && take_true) || (op == mir.BIN_EQ && !take_true)
+                    lsvrp_refine_cond_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, ptr_nonnull, t_st, t_lo, t_hi, t_hex, t_ex, out_eq, out_st_t, out_ld_t, pc, want_nz, depth + 1, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                    <<
+                }
+            }
+
+            $st1 := 0
+            $lo1 := 0
+            $hi1 := 0
+            $hex1 := false
+            $ex1 := 0
+            $st2 := 0
+            $lo2 := 0
+            $hi2 := 0
+            $hex2 := false
+            $ex2 := 0
+            lsvrp_lookup_t(pc, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, 0, *ert_n, $&st1, $&lo1, $&hi1, $&hex1, $&ex1)
+            lsvrp_lookup_t(pd, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, 0, *ert_n, $&st2, $&lo2, $&hi2, $&hex2, $&ex2)
+            dec := lsvrp_decide_cmp_2p(f, cins, pc, pd, ptr_nonnull, st1, lo1, hi1, hex1, ex1, st2, lo2, hi2, hex2, ex2)
+            if (take_true && dec == 0) || (!take_true && dec == 1) {
+                *dead = true
+                <<
+            }
+
+            if pc >= 0 && st2 == 1 && !hex2 && lo2 == hi2 {
+                lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, op, take_true, is_u, lo2, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                <<
+            }
+            if pd >= 0 && st1 == 1 && !hex1 && lo1 == hi1 {
+                lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, opt_flip_cmp(op), take_true, is_u, lo1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                <<
+            }
+            if pc >= 0 && pd >= 0 && st1 != 0 && st2 != 0 {
+                $eff_op := op
+                if !take_true { eff_op = fbvrp_flip_neg_cmp(eff_op) }
+                $a_lo := 0
+                $a_hi := 0
+                $b_lo := 0
+                $b_hi := 0
+                lsvrp_hull(st1, lo1, hi1, hex1, ex1, $&a_lo, $&a_hi)
+                lsvrp_hull(st2, lo2, hi2, hex2, ex2, $&b_lo, $&b_hi)
+                if !is_u {
+                    if eff_op == mir.BIN_LT {
+                        if b_hi == fbvrp_min() || a_lo == fbvrp_max() {
+                            *dead = true
+                            <<
+                        }
+                        if b_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_LE, true, false, b_hi - 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_lo > fbvrp_min() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, a_lo + 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_LE {
+                        if b_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_LE, true, false, b_hi, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_lo > fbvrp_min() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, a_lo, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_GT {
+                        if a_hi == fbvrp_min() || b_lo == fbvrp_max() {
+                            *dead = true
+                            <<
+                        }
+                        if b_lo > fbvrp_min() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, b_lo + 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_LE, true, false, a_hi - 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_GE {
+                        if b_lo > fbvrp_min() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, b_lo, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_LE, true, false, a_hi, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    }
+                } else {
+                    if eff_op == mir.BIN_LT && b_lo >= 0 {
+                        if b_hi <= 0 {
+                            *dead = true
+                            <<
+                        }
+                        lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, 0, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        if b_hi <= fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_LE, true, false, b_hi - 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_lo >= 0 && a_lo < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, a_lo + 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_LE && b_lo >= 0 {
+                        lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, 0, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        if b_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_LE, true, false, b_hi, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if a_lo > 0 {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, a_lo, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_GT && a_lo >= 0 {
+                        if a_hi <= 0 {
+                            *dead = true
+                            <<
+                        }
+                        lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, 0, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        if a_hi <= fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_LE, true, false, a_hi - 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if b_lo >= 0 && b_lo < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, b_lo + 1, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    } else if eff_op == mir.BIN_GE && a_lo >= 0 {
+                        lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_GE, true, false, 0, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        if a_hi < fbvrp_max() {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pd, mir.BIN_LE, true, false, a_hi, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                        if b_lo > 0 {
+                            lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, pc, mir.BIN_GE, true, false, b_lo, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+                        }
+                    }
+                }
+            }
+            <<
+        }
+    }
+
+    lsvrp_apply_ref_2p(f, p, ncl, nt, ndef, def_ii, def_blk, loc_to_cl, out_eq, out_st_t, out_ld_t, ct, mir.BIN_NE, take_true, false, 0, t_st, t_lo, t_hi, t_hex, t_ex, el_st, el_lo, el_hi, el_hex, el_ex, ert_id, ert_lo, ert_hi, ert_hex, ert_ex, ert_n, dead)
+}
+
+fn lsvrp_refine_select_arm(
+    f &mir.MFn,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    t_st &[]int, t_lo &[]int, t_hi &[]int, t_hex &[]bool, t_ex &[]int,
+    rt_id &[]int, rt_lo &[]int, rt_hi &[]int, rt_hex &[]bool, rt_ex &[]int, rt_n int,
+    cond_raw int,
+    take_true bool,
+    arm_raw int,
+    in_st int, in_lo int, in_hi int, in_hex bool, in_ex int,
+    ost $&int, olo $&int, ohi $&int, ohex $&bool, oex $&int
+) {
+    lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, cond_raw, take_true, arm_raw, in_st, in_lo, in_hi, in_hex, in_ex, 0, ost, olo, ohi, ohex, oex)
+}
+
+fn lsvrp_refine_select_arm_rec(
+    f &mir.MFn,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    t_st &[]int, t_lo &[]int, t_hi &[]int, t_hex &[]bool, t_ex &[]int,
+    rt_id &[]int, rt_lo &[]int, rt_hi &[]int, rt_hex &[]bool, rt_ex &[]int, rt_n int,
+    cond_raw int,
+    take_true bool,
+    arm_raw int,
+    in_st int, in_lo int, in_hi int, in_hex bool, in_ex int,
+    depth int,
+    ost $&int, olo $&int, ohi $&int, ohex $&bool, oex $&int
+) {
+    *ost = in_st
+    *olo = in_lo
+    *ohi = in_hi
+    *ohex = in_hex
+    *oex = in_ex
+    if in_st == 0 || depth > 3 { << }
+    arm_t := opt_peel_copy(f, ndef, def_ii, arm_raw)
+    if arm_t < 0 || arm_t >= nt { << }
+    ct := opt_peel_copy(f, ndef, def_ii, cond_raw)
+    if ct < 0 || ct >= nt || ndef[ct] != 1 || def_ii[ct] < 0 { << }
+    _cii := def_ii[ct]
+    cins := &f.instrs[_cii]
+    if cins.kind == mir.MI_BIN && ((take_true && cins.b == mir.BIN_AND) || (!take_true && cins.b == mir.BIN_OR)) {
+        $ms_a := 0
+        $mlo_a := 0
+        $mhi_a := 0
+        $mhex_a := false
+        $mex_a := 0
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, cins.c, take_true, arm_raw, in_st, in_lo, in_hi, in_hex, in_ex, depth + 1, $&ms_a, $&mlo_a, $&mhi_a, $&mhex_a, $&mex_a)
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, cins.d, take_true, arm_raw, ms_a, mlo_a, mhi_a, mhex_a, mex_a, depth + 1, ost, olo, ohi, ohex, oex)
+        <<
+    }
+    if depth < 2 && arm_t >= 0 && arm_t < nt && ndef[arm_t] == 1 && def_ii[arm_t] >= 0 && f.instrs[def_ii[arm_t]].kind == mir.MI_SELECT {
+        _asii := def_ii[arm_t]
+        asins := &f.instrs[_asii]
+        $st_c := 0  $lo_c := 0  $hi_c := 0  $hex_c := false  $ex_c := 0
+        $st_d := 0  $lo_d := 0  $hi_d := 0  $hex_d := false  $ex_d := 0
+        lsvrp_lookup_t(asins.c, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, 0, rt_n, $&st_c, $&lo_c, $&hi_c, $&hex_c, $&ex_c)
+        lsvrp_lookup_t(asins.d, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, 0, rt_n, $&st_d, $&lo_d, $&hi_d, $&hex_d, $&ex_d)
+        $mc_s := 0  $mc_l := 0  $mc_h := 0  $mc_x := false  $mc_e := 0
+        $rc_s := 0  $rc_l := 0  $rc_h := 0  $rc_x := false  $rc_e := 0
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, cond_raw, take_true, asins.c, st_c, lo_c, hi_c, hex_c, ex_c, depth + 1, $&mc_s, $&mc_l, $&mc_h, $&mc_x, $&mc_e)
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, asins.b, true, asins.c, mc_s, mc_l, mc_h, mc_x, mc_e, depth + 1, $&rc_s, $&rc_l, $&rc_h, $&rc_x, $&rc_e)
+        $md_s := 0  $md_l := 0  $md_h := 0  $md_x := false  $md_e := 0
+        $rd_s := 0  $rd_l := 0  $rd_h := 0  $rd_x := false  $rd_e := 0
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, cond_raw, take_true, asins.d, st_d, lo_d, hi_d, hex_d, ex_d, depth + 1, $&md_s, $&md_l, $&md_h, $&md_x, $&md_e)
+        lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, asins.b, false, asins.d, md_s, md_l, md_h, md_x, md_e, depth + 1, $&rd_s, $&rd_l, $&rd_h, $&rd_x, $&rd_e)
+        $js := 0  $jl := 0  $jh := 0  $jx := false  $je := 0  $jg := 0
+        _ := lsvrp_join_2p($&js, $&jl, $&jh, $&jx, $&je, $&jg, rc_s, rc_l, rc_h, rc_x, rc_e, false)
+        _ := lsvrp_join_2p($&js, $&jl, $&jh, $&jx, $&je, $&jg, rd_s, rd_l, rd_h, rd_x, rd_e, false)
+        if js != 0 {
+            *ost = js
+            *olo = jl
+            *ohi = jh
+            *ohex = jx
+            *oex = je
+            <<
+        }
+    }
+    if cins.kind != mir.MI_BIN || cins.b < mir.BIN_EQ || cins.b > mir.BIN_GE { << }
+    is_u := mir.mfn_sval_eq(f, cins.sym, "u")
+    is_b := mir.mfn_sval_eq(f, cins.sym, "bounds")
+    if mir.mfn_sval_len(f, cins.sym) != 0 && !is_u && !is_b { << }
+
+    pc := opt_peel_copy(f, ndef, def_ii, cins.c)
+    pd := opt_peel_copy(f, ndef, def_ii, cins.d)
+    $kv := 0
+    if pc == arm_t && opt_peeled_const_val(f, ndef, def_ii, pd, $&kv) {
+        lsvrp_refine_2p_cmp_c(cins.b, take_true, is_u, kv, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+        <<
+    }
+    if pd == arm_t && opt_peeled_const_val(f, ndef, def_ii, pc, $&kv) {
+        lsvrp_refine_2p_cmp_c(opt_flip_cmp(cins.b), take_true, is_u, kv, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+        <<
+    }
+    if (pc == arm_t && pd >= 0) || (pd == arm_t && pc >= 0) {
+        $other_t := pd
+        $eff_op := cins.b
+        if pd == arm_t {
+            other_t = pc
+            eff_op = opt_flip_cmp(cins.b)
+        }
+        if !take_true { eff_op = fbvrp_flip_neg_cmp(eff_op) }
+        $ost2 := 0
+        $olo2 := 0
+        $ohi2 := 0
+        $ohex2 := false
+        $oex2 := 0
+        lsvrp_lookup_t(other_t, f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, 0, rt_n, $&ost2, $&olo2, $&ohi2, $&ohex2, $&oex2)
+        if ost2 == 1 {
+            $bh_lo := 0
+            $bh_hi := 0
+            lsvrp_hull(ost2, olo2, ohi2, ohex2, oex2, $&bh_lo, $&bh_hi)
+            if !is_u {
+                if eff_op == mir.BIN_LT {
+                    if bh_hi == fbvrp_min() {
+                        *ost = 0
+                        <<
+                    }
+                    if bh_hi < fbvrp_max() {
+                        lsvrp_refine_2p_cmp_c(mir.BIN_LE, true, false, bh_hi - 1, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+                    }
+                    <<
+                }
+                if eff_op == mir.BIN_LE {
+                    if bh_hi < fbvrp_max() {
+                        lsvrp_refine_2p_cmp_c(mir.BIN_LE, true, false, bh_hi, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+                    }
+                    <<
+                }
+                if eff_op == mir.BIN_GT {
+                    if bh_lo == fbvrp_max() {
+                        *ost = 0
+                        <<
+                    }
+                    if bh_lo > fbvrp_min() {
+                        lsvrp_refine_2p_cmp_c(mir.BIN_GE, true, false, bh_lo + 1, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+                    }
+                    <<
+                }
+                if eff_op == mir.BIN_GE {
+                    if bh_lo > fbvrp_min() {
+                        lsvrp_refine_2p_cmp_c(mir.BIN_GE, true, false, bh_lo, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+                    }
+                    <<
+                }
+            } else if bh_lo >= 0 {
+                if eff_op == mir.BIN_LT {
+                    if bh_hi <= 0 {
+                        *ost = 0
+                        <<
+                    }
+                    $ms := 0
+                    $mlo := 0
+                    $mhi := 0
+                    $mhex := false
+                    $mex := 0
+                    lsvrp_refine_2p_cmp_c(mir.BIN_GE, true, false, 0, in_st, in_lo, in_hi, in_hex, in_ex, $&ms, $&mlo, $&mhi, $&mhex, $&mex)
+                    lsvrp_refine_2p_cmp_c(mir.BIN_LE, true, false, bh_hi - 1, ms, mlo, mhi, mhex, mex, ost, olo, ohi, ohex, oex)
+                    <<
+                }
+                if eff_op == mir.BIN_LE {
+                    if bh_hi < fbvrp_max() {
+                        $ms := 0
+                        $mlo := 0
+                        $mhi := 0
+                        $mhex := false
+                        $mex := 0
+                        lsvrp_refine_2p_cmp_c(mir.BIN_GE, true, false, 0, in_st, in_lo, in_hi, in_hex, in_ex, $&ms, $&mlo, $&mhi, $&mhex, $&mex)
+                        lsvrp_refine_2p_cmp_c(mir.BIN_LE, true, false, bh_hi, ms, mlo, mhi, mhex, mex, ost, olo, ohi, ohex, oex)
+                    } else {
+                        lsvrp_refine_2p_cmp_c(mir.BIN_GE, true, false, 0, in_st, in_lo, in_hi, in_hex, in_ex, ost, olo, ohi, ohex, oex)
+                    }
+                    <<
+                }
+            }
+        }
+    }
+    // Chained `cond = lt/gt/ne(select(c_inner, x, y), y)`: when cond is TRUE, c_inner MUST be TRUE!
+    if take_true && (cins.b == mir.BIN_LT || cins.b == mir.BIN_GT || cins.b == mir.BIN_NE) {
+        if pc >= 0 && pc < nt && ndef[pc] == 1 && def_ii[pc] >= 0 {
+            _sii := def_ii[pc]
+            sins := &f.instrs[_sii]
+            if sins.kind == mir.MI_SELECT {
+                sc_f := opt_peel_copy(f, ndef, def_ii, sins.d)
+                sc_t := opt_peel_copy(f, ndef, def_ii, sins.c)
+                if sc_f == pd {
+                    lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, sins.b, true, arm_t, in_st, in_lo, in_hi, in_hex, in_ex, depth + 1, ost, olo, ohi, ohex, oex)
+                    <<
+                }
+                if sc_t == pd {
+                    lsvrp_refine_select_arm_rec(f, nt, ndef, def_ii, t_st, t_lo, t_hi, t_hex, t_ex, rt_id, rt_lo, rt_hi, rt_hex, rt_ex, rt_n, sins.b, false, arm_t, in_st, in_lo, in_hi, in_hex, in_ex, depth + 1, ost, olo, ohi, ohex, oex)
+                    <<
+                }
+            }
+        }
+    }
+}
+
+fn lsvrp_vpack_const_range(f &mir.MFn, ndef &[]int, def_ii &[]int, vb int, sw int, out_lo $&int, out_hi $&int) bool {
+    if vb < 0 || vb >= ndef.len || ndef[vb] != 1 || def_ii[vb] < 0 { << false }
+    _pii := def_ii[vb]
+    pins := &f.instrs[_pii]
+    if pins.kind != mir.MI_VPACK128 { << false }
+    $c0 := 0
+    if !opt_peeled_const_val(f, ndef, def_ii, pins.b, $&c0) { << false }
+    if pins.d == 0 && pins.c == -1 {
+        if c0 == 0 || sw == 8 {
+            *out_lo = c0
+            *out_hi = c0
+            << true
+        }
+        << false
+    }
+    $c1 := 0
+    if !opt_peeled_const_val(f, ndef, def_ii, pins.c, $&c1) { << false }
+    if c0 == 0 && c1 == 0 {
+        *out_lo = 0
+        *out_hi = 0
+        << true
+    }
+    if pins.d == 1 && sw == 8 {
+        if c0 <= c1 {
+            *out_lo = c0
+            *out_hi = c1
+        } else {
+            *out_lo = c1
+            *out_hi = c0
+        }
+        << true
+    }
+    if pins.d == 2 && (sw == 4 || sw == -4 || sw == 0) && c0 == c1 {
+        $ew := sw
+        if ew == 0 { ew = -4 }
+        $cst := 0
+        $clo := 0
+        $chi := 0
+        lsvrp_clamp_width(ew, 1, c0, c0, $&cst, $&clo, $&chi)
+        if cst == 1 {
+            *out_lo = clo
+            *out_hi = chi
+            << true
+        }
+    }
+    << false
+}
+
+fn lsvrp_add_tdep(
+    f &mir.MFn,
+    nt int,
+    ndef &[]int,
+    def_ii &[]int,
+    raw int,
+    bi int,
+    depth int,
+    dep_seen $&[]int,
+    t_dep_head $&[]int,
+    t_dep_blk $&[]int,
+    t_dep_next $&[]int
+) {
+    v := opt_peel_copy(f, ndef, def_ii, raw)
+    if v < 0 || v >= nt || ndef[v] != 1 { << }
+    if dep_seen[v] == bi + 1 { << }
+    dep_seen[v] = bi + 1
+    t_dep_next.push(t_dep_head[v])
+    t_dep_blk.push(bi)
+    t_dep_head[v] = t_dep_blk.len - 1
+    if depth >= 6 { << }
+    dii := def_ii[v]
+    if dii < 0 { << }
+    ins := &f.instrs[dii]
+    k := ins.kind
+    if k == mir.MI_COPY {
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.b, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+    } else if k == mir.MI_BIN {
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.c, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.d, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+    } else if k == mir.MI_SELECT {
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.b, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.c, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+        lsvrp_add_tdep(f, nt, ndef, def_ii, ins.d, bi, depth + 1, dep_seen, t_dep_head, t_dep_blk, t_dep_next)
+    }
+}

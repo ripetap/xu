@@ -826,6 +826,102 @@ fn slp_mark_i32_chain(terms &[]SlpI32Term, t_start int, t_end int, adds &[]int, 
     }
 }
 
+fn slp_i32_term_before_pos(pos_of &[]int, tm &SlpI32Term, max_p int) bool {
+    if pos_of[tm.ld0_ii] >= max_p { << false }
+    if tm.ld1_ii >= 0 && pos_of[tm.ld1_ii] >= max_p { << false }
+    if tm.op1_ii >= 0 && pos_of[tm.op1_ii] >= max_p { << false }
+    if tm.mul_ii >= 0 && pos_of[tm.mul_ii] >= max_p { << false }
+    << true
+}
+
+fn slp_collect_i32_red_tree(
+    f &mir.MFn,
+    bi int,
+    seg_lo int,
+    seg_hi int,
+    def_cnt &[]int,
+    def_blk &[]int,
+    def_ii &[]int,
+    use_cnt &[]int,
+    pos_of &[]int,
+    consumed &[]bool,
+    root_ii int,
+    out_terms $&[]SlpI32Term,
+    out_adds $&[]int,
+    out_acc $&int,
+    out_has_acc $&bool
+) bool {
+    nt := def_cnt.len
+    rins := &f.instrs[root_ii]
+    out_adds.push(root_ii)
+    $work_v := []int{}
+    $work_p := []int{}
+    rp := pos_of[root_ii]
+    work_v.push(rins.d)
+    work_p.push(rp)
+    work_v.push(rins.c)
+    work_p.push(rp)
+    $acc_in := -1
+    $has_acc := false
+    $wi := 0
+    while wi < work_v.len {
+        v := work_v[wi]
+        max_p := work_p[wi]
+        wi += 1
+        tm := slp_match_i32_term(f, bi, seg_lo, seg_hi, def_cnt, def_blk, def_ii, use_cnt, pos_of, consumed, v)
+        if tm.kind != 0 &&
+           slp_i32_term_before_pos(pos_of, &tm, max_p) &&
+           (out_terms.len == 0 || slp_i32_term_compat(&out_terms[0], &tm)) &&
+           slp_i32_term_disjoint(out_terms, &tm) {
+            out_terms.push(tm)
+            ->
+        }
+        if v >= 0 && v < nt && def_cnt[v] == 1 && def_blk[v] == bi && use_cnt[v] == 1 {
+            oii := def_ii[v]
+            if oii >= 0 && !consumed[oii] && pos_of[oii] >= seg_lo && pos_of[oii] < max_p &&
+               f.instrs[oii].kind == mir.MI_BIN && f.instrs[oii].b == mir.BIN_ADD &&
+               !slp_in_int_list(out_adds, oii) && out_adds.len < 64 {
+                out_adds.push(oii)
+                op := pos_of[oii]
+                work_v.push(f.instrs[oii].d)
+                work_p.push(op)
+                work_v.push(f.instrs[oii].c)
+                work_p.push(op)
+                ->
+            }
+        }
+        if !has_acc {
+            has_acc = true
+            acc_in = v
+        } else {
+            << false
+        }
+    }
+    if out_terms.len < 4 || (out_terms.len % 4) != 0 {
+        << false
+    }
+    if out_terms[0].kind == 1 && out_terms.len < 8 {
+        << false
+    }
+    // Insertion-sort terms by (base0, off0) (2's-complement BIN_ADD is associative & commutative).
+    for i in 1:out_terms.len {
+        key := ~out_terms[i]
+        $j := i - 1
+        while j >= 0 {
+            ej := &out_terms[j]
+            if ej.base0 < key.base0 || (ej.base0 == key.base0 && ej.off0 <= key.off0) {
+                <-
+            }
+            out_terms[j + 1] = ~out_terms[j]
+            j -= 1
+        }
+        out_terms[j + 1] = key
+    }
+    *out_acc = acc_in
+    *out_has_acc = has_acc
+    << true
+}
+
 fn slp_vec_i32_red_segment(
     f $&mir.MFn,
     bi int,
@@ -909,36 +1005,41 @@ fn slp_vec_i32_red_segment(
             <-
         }
 
-        n_all := rev_terms.len
-        if n_all < 4 { -> }
-        if n_all < 8 && rev_terms[0].kind == 1 { -> }
-
         $terms := []SlpI32Term{}
-        for ti in 0:n_all {
-            terms.push(~rev_terms[n_all - 1 - ti])
-        }
-        n_adds := rev_adds.len
         $adds := []int{}
-        for ai in 0:n_adds {
-            adds.push(rev_adds[n_adds - 1 - ai])
-        }
-
+        $n_all := rev_terms.len
+        $n_adds := rev_adds.len
         $t_start := 0
         $a_start := 0
-        rem := n_all % 4
-        if rem != 0 {
-            $peel := rem
-            if !has_acc && peel == 1 { peel = 5 }
-            if n_all - peel < 8 { -> }
-            if has_acc {
-                acc_in = f.instrs[adds[peel - 1]].a
-                a_start = peel
-            } else {
-                acc_in = f.instrs[adds[peel - 2]].a
-                a_start = peel - 1
-                has_acc = true
+        if n_all >= 4 {
+            if n_all < 8 && rev_terms[0].kind == 1 { -> }
+            for ti in 0:n_all {
+                terms.push(~rev_terms[n_all - 1 - ti])
             }
-            t_start = peel
+            for ai in 0:n_adds {
+                adds.push(rev_adds[n_adds - 1 - ai])
+            }
+            rem := n_all % 4
+            if rem != 0 {
+                $peel := rem
+                if !has_acc && peel == 1 { peel = 5 }
+                if n_all - peel < 8 { -> }
+                if has_acc {
+                    acc_in = f.instrs[adds[peel - 1]].a
+                    a_start = peel
+                } else {
+                    acc_in = f.instrs[adds[peel - 2]].a
+                    a_start = peel - 1
+                    has_acc = true
+                }
+                t_start = peel
+            }
+        } else {
+            if !slp_collect_i32_red_tree(f, bi, seg_lo, seg_hi, def_cnt, def_blk, def_ii, use_cnt, pos_of, consumed, root_ii, $&terms, $&adds, $&acc_in, $&has_acc) {
+                ->
+            }
+            n_all = terms.len
+            n_adds = adds.len
         }
 
         k_terms := n_all - t_start

@@ -17,7 +17,7 @@ const XUFC_MAGIC_0 = 88
 const XUFC_MAGIC_1 = 85
 const XUFC_MAGIC_2 = 70
 const XUFC_MAGIC_3 = 67
-const XUFC_FORMAT_VERSION = 14
+const XUFC_FORMAT_VERSION = 20
 const FN_CACHE_MAX_DIRS = 16
 const FN_CACHE_MAX_ENTRIES = 4096
 const FN_CACHE_MIN_INSTRS = 32
@@ -587,7 +587,10 @@ fn fn_is_rt_specialized_hook(label &string) bool {
        tail == "slab_enabled" ||
        tail == "slab_is_valid" ||
        tail == "slab_free_slow" ||
-       tail == "slab_alloc_slow"
+       tail == "slab_alloc_slow" ||
+       tail == "medium_enabled" ||
+       tail == "medium_try_alloc" ||
+       tail == "medium_cache_put"
 }
 
 fn fn_is_slab_specialized_hook(label &string) bool {
@@ -596,7 +599,10 @@ fn fn_is_slab_specialized_hook(label &string) bool {
     << tail == "slab_enabled" ||
        tail == "slab_is_valid" ||
        tail == "slab_free_slow" ||
-       tail == "slab_alloc_slow"
+       tail == "slab_alloc_slow" ||
+       tail == "medium_enabled" ||
+       tail == "medium_try_alloc" ||
+       tail == "medium_cache_put"
 }
 
 fn fn_calls_rt_specialized_hook(mf &mir.MFn) bool {

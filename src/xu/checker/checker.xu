@@ -230,6 +230,16 @@ pub struct Checker {
     ct_loop_depth int
     ct_rt_loop_depth int
     ct_saw_param bool
+    cur_reg_fn_decl int
+    def_sc_caller_mod string
+    def_sc_ti []int
+    def_sc_arg []int
+    def_sc_cname []string
+    def_sc_at []int
+    def_sc_fndecl []int
+    def_sc_mod []string
+    def_sc_file []int
+    noalloc_tpl_failed []int
     want_pkg_ifaces bool
     pkg_ifaces []PkgIfaceSummary
     want_typed_ir_json bool
@@ -315,6 +325,8 @@ fn (c $&Checker) finish_check_keep_env(p $&ast.Program, target_code int, test_mo
     c.move_err_n = -1
     c.env.attr = -1
     c.cur_while = 0 - 1
+    c.cur_reg_fn_decl = -1
+    c.def_sc_caller_mod = ""
     c.env.errors_iface = -1
     c.env.test_count = 1
     c.env.opt_level = 1
@@ -508,6 +520,14 @@ pub fn (c $&Checker) release_after_check() {
     c.lname_id = []int{}
     c.lhead = []int{}
     c.lprev = []int{}
+    c.def_sc_ti = []int{}
+    c.def_sc_arg = []int{}
+    c.def_sc_cname = []string{}
+    c.def_sc_at = []int{}
+    c.def_sc_fndecl = []int{}
+    c.def_sc_mod = []string{}
+    c.def_sc_file = []int{}
+    c.noalloc_tpl_failed = []int{}
     c.lfcons = []int{}
     c.lfpath = []int{}
     c.ldecl = []int{}
@@ -810,6 +830,9 @@ fn lc_host_builtin_core_name(code int) string {
     if code == -180 { << "intrin_simd_rgba32_to_rgb24" }
     if code == -181 { << "intrin_simd_u8_to_f32_norm" }
     if code == -182 { << "intrin_simd_lut_u8" }
+    if code == types.NCALL_STR_INT { << "intrin_str_int" }
+    if code == types.NCALL_STR_U64 { << "intrin_str_u64" }
+    if code == types.NCALL_STR_F64 { << "intrin_str_f64" }
     << ""
 }
 
@@ -839,7 +862,7 @@ fn lc_is_always_needed_core_fn(nm &string, test_mode int) bool {
     if *nm == "intrin_count_byte" || *nm == "intrin_find_byte" || *nm == "intrin_make_string" ||
        *nm == "intrin_make_ints" || *nm == "intrin_make_bytes" || *nm == "intrin_make_f32s" ||
        *nm == "intrin_make_f64s" || *nm == "intrin_split_byte" || *nm == "intrin_join_strings" ||
-       *nm == "intrin_str_bool" || *nm == "intrin_trailing_zeros" || *nm == "intrin_atomic_add" || *nm == "intrin_atomic_cas" ||
+       *nm == "intrin_str_bool" || *nm == "intrin_str_int" || *nm == "intrin_str_u64" || *nm == "intrin_str_f64" || *nm == "fmt_f64_buf" || *nm == "intrin_trailing_zeros" || *nm == "intrin_atomic_add" || *nm == "intrin_atomic_cas" ||
        *nm == "intrin_atomic_load" || *nm == "intrin_atomic_store" {
         << true
     }
@@ -993,6 +1016,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
             c.register_fn(&*p, d)
         }
     }
+    c.verify_deferred_struct_constraints(&*p)
     c.collect_obligation_dischargers()
     c.setup_throw_metadata(&*p)
     c.validate_resource_drops(&*p)
@@ -1019,6 +1043,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
             c.check_fn(&*p, dcl, i)
             c.lazy.fn_checked[i] = true
             if c.env.error_count == err0 {
+                c.check_noalloc_template_def(&*p, i, dcl)
                 if mod_needs_borrow_check(c.env.fns[i].mod_id) {
                     c.borrow_check_fn(&*p, dcl)
                 }
@@ -1043,7 +1068,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
             }
             if !seed && i < c.env.fndecl.len && c.env.fndecl[i] >= 0 {
                 dcl := c.env.fndecl[i]
-                if types.ffi_export_symbol(&*p, dcl).len > 0 || types.ffi_decl_has(&*p, dcl, ast.FFI_PANIC_HANDLER | ast.FFI_USED | ast.FFI_INTERRUPT | ast.FFI_PCC | ast.FFI_KERNEL | ast.FFI_GRAD | ast.FFI_CUSTOM_VJP) || types.ffi_decl_section(&*p, dcl).len > 0 {
+                if types.ffi_export_symbol(&*p, dcl).len > 0 || types.ffi_decl_has(&*p, dcl, ast.FFI_PANIC_HANDLER | ast.FFI_USED | ast.FFI_INTERRUPT | ast.FFI_PCC | ast.FFI_KERNEL | ast.FFI_GRAD | ast.FFI_CUSTOM_VJP | ast.FFI_NOALLOC) || types.ffi_decl_section(&*p, dcl).len > 0 {
                     seed = true
                 }
             }
@@ -1186,6 +1211,7 @@ fn (c $&Checker) check_program(p $&ast.Program) {
                     c.check_fn(&*p, dcl, ci)
                     c.lazy.fn_checked[ci] = true
                     if c.env.error_count == err0 {
+                        c.check_noalloc_template_def(&*p, ci, dcl)
                         if mod_needs_borrow_check(c.env.fns[ci].mod_id) {
                             c.borrow_check_fn(&*p, dcl)
                         }
@@ -1249,6 +1275,8 @@ fn (c $&Checker) check_program(p $&ast.Program) {
             c.fail_at(1, 1, "fixed arrays containing resource owners are not supported")
         }
     }
+    if c.env.error_count > 0 { << }
+    c.check_noalloc_contracts(&*p)
     if c.env.error_count > 0 { << }
     c.analyze_call_graph(&*p)
     // A struct field can intern chan T before T's payload layout is complete.

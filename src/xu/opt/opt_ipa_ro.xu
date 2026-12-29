@@ -50,11 +50,7 @@ fn sr_const_val(f &mir.MFn, v int, ok $&bool) int {
 }
 
 fn sr_wbytes(d int) int {
-    if d == 1 || d == 2 || d == 4 || d == 8 { << d }
-    if d == -1 { << 1 }
-    if d == -2 { << 2 }
-    if d == -4 { << 4 }
-    << 8
+    << opt_width_bytes(d)
 }
 
 fn sr_get_args(f &mir.MFn, head int) []int {

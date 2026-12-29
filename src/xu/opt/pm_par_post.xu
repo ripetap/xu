@@ -224,6 +224,12 @@ fn pm_mid_full_unroll_fn(
     licm_w $&LicmWork, ps $&PmPassStats
 ) bool {
     $fu_any := false
+    if cfg.do_push_coalesce && pm_ps_b(ps, PS_PUSH_COALESCE, opt_scalarize_single_elem_slice(f)) {
+        fu_any = true
+        if cfg.do_locals { _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f)) }
+        pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
+        simplify_cfg(f)
+    }
     $has_be := pm_fn_has_backedge(f)
     if has_be {
         for _ in 0:2 {
@@ -316,6 +322,21 @@ fn pm_mid_full_unroll_fn(
                 if pm_ps_b(ps, PS_LOOP_PROMOTE, opt_loop_promote_with_calls(f, licm_w, cfg.is_arm64, true, gvn_w)) {
                     opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
                 }
+            }
+        }
+    }
+    if pm_fn_has_backedge(f) && pm_ps_b(ps, PS_UNROLL_EX, opt_unroll_jam_outer(f, cfg.is_x64)) {
+        fu_any = true
+        if cfg.do_locals { _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f)) }
+        _ := pm_ps_b(ps, PS_DSE_BLOCK_STORES, opt_dse_block_stores(f))
+        pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
+        if cfg.do_licm && pm_fn_has_backedge(f) {
+            if pm_ps_b(ps, PS_LICM, opt_licm_typed_with_calls(f, licm_w, gvn_w)) {
+                opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
+            }
+            pm_par_fold_ptr_offs(cfg, f, ps)
+            if pm_ps_b(ps, PS_LOOP_PROMOTE, opt_loop_promote_with_calls(f, licm_w, cfg.is_arm64, true, gvn_w)) {
+                opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
             }
         }
     }

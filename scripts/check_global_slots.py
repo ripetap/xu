@@ -134,6 +134,7 @@ def check_runtime_layout(errors: list[str]) -> set[str]:
         ('G_MEDIUM_FREE', 'all'), ('G_MEDIUM_COUNT', 'all'),
         ('G_FD_TIMEO_CAP', 'all'), ('G_FD_TIMEO', 'all'),
         ('G_IO_SCRATCH', 'all'),
+        ('G_ALLOC_TRACK', 'all'), ('G_ALLOC_COUNT', 'all'), ('G_ALLOC_BYTES', 'all'),
         ('G_SIGNAL_STATE', 'all'), ('G_SIGNAL_PENDING', 'all'), ('G_SIGNAL_EVENT', 'all'),
         ('G_SIGNAL_LOCK', 'all'), ('G_SIGNAL_INTEREST', 'all'), ('G_SIGNAL_ACTIVE_MASK', 'all'),
         ('G_MT_ACTIVE', 'all'), ('G_HASH_SEED', 'all'), ('G_PAGESIZE', 'all'),

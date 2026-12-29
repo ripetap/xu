@@ -128,13 +128,7 @@ fn licm_fill_bool(a $&[]bool, n int, v bool) {
 }
 
 fn licm_wbytes(d int) int {
-    if d == 1 || d == 2 || d == 4 || d == 8 {
-        << d
-    }
-    if d == -1 { << 1 }
-    if d == -2 { << 2 }
-    if d == -4 { << 4 }
-    << 8
+    << opt_width_bytes(d)
 }
 
 fn licm_is_safe_bin(f &mir.MFn, op int, d int) bool {

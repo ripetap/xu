@@ -34,21 +34,6 @@ const DWARF_SCALAR_CODES [15]int = [15]int{
     obj.DWARF_TY_F32
 }
 
-pub struct PassConfig {
-    pub const_fold bool
-    pub regalloc bool
-    pub dce bool
-    pub chip_features bool
-    pub chip_fusion bool
-    pub licm bool
-    pub inlining bool
-    pub sroa bool
-    pub cfg bool
-    pub cse bool
-    pub is_debug bool
-    pub print_passes bool
-}
-
 fn verify_mir_stage(unit &mir.Mir, phase string) bool {
     if !env_flag("XU_VERIFY_MIR") {
         << true
@@ -313,7 +298,8 @@ pub fn print_help() {
     println("  get            add or update a pinned dependency")
     println("  install        install pinned dependencies into vendor/")
     println("  targets        list all supported targets, aliases, and CPU/chip profiles")
-    println("  std            list built-in standard library packages")
+    println("  std            list built-in standard library packages (--sig for signatures)")
+    println("  guide          print offline quick-reference cards and agent SKILL.md")
     println("  env            print Xu toolchain and environment variables")
     println("")
     println("Development and diagnostic tools:")
@@ -346,6 +332,7 @@ pub fn print_help() {
     println("  -s, --strip          omit symbol tables (and Wasm name/producers + cold panic strings)")
     println("  --fast               fast dev build (single-pass RA, minimal MIR opts)")
     println("  --ic                 enable user-package incremental MIR/codegen cache (XU_IC=1)")
+    println("  --no-cache           bypass parsed AST, stdlib, and function caches for this build")
     println("  --size               optimize for smaller binary size (keeps backtrace; --size-aggressive also strips backtrace)")
     println("  --plugin PATH        run post-typecheck compiler plugin executable (repeatable; or XU_PLUGIN)")
     println("  --no-opt             disable optimization")
@@ -393,6 +380,7 @@ pub fn print_build_help() {
     println("Optimization, PGO, and codegen:")
     println("  --fast                     fast dev profile (single-pass RA, minimal MIR opts; XU_FAST_DEV=1)")
     println("  --ic                       enable user-package incremental MIR/codegen cache (XU_IC=1)")
+    println("  --no-cache                 bypass parsed AST, stdlib, and function caches")
     println("  --size, --size-aggressive, --opt-size=s|z  optimize for smaller binary size (s = balanced, keeps backtrace; z/--size-aggressive = aggressive + strip backtrace)")
     println("  --size-report[=N|all]      print top N (default 20) kept functions + why-kept chains (alias --trim-report)")
     println("  --max-size=BYTES           fail the build if output size exceeds BYTES (supports B/K/M/G suffixes)")
@@ -467,6 +455,7 @@ pub fn print_run_help() {
     println("  -g, --debug                emit DWARF debug info")
     println("  --fast                     fast dev profile (single-pass RA, minimal MIR opts)")
     println("  --ic                       enable user-package incremental MIR/codegen cache (XU_IC=1)")
+    println("  --no-cache                 bypass parsed AST, stdlib, and function caches")
     println("  --size, --size-aggressive, --opt-size=s|z")
     println("                             optimize for smaller binary size")
     println("  --no-opt                   disable optimization")
@@ -496,11 +485,16 @@ pub fn print_test_help() {
     println("  -list                      list discovered test_* functions without running them")
     println("  -short                     enable short test mode (testing.short() returns true)")
     println("  -failfast                  stop after the first test failure")
+    println("  --cached                   skip pure unchanged tests via call-graph fingerprint")
+    println("  --failed                   rerun only tests that failed in the previous run")
+    println("  --slowest N                print top N slowest executed tests with timings")
+    println("  --replay TOKEN             replay a shrunk testing.Tape failure (xut1_...)")
     println("  -bench                     accepted for compatibility")
     println("  --target TARGET            target platform (must match host OS/arch unless -o is given)")
     println("  --cfg NAME                 define conditional compilation flag (repeatable; also --cfg=NAME)")
     println("  --fast                     fast dev profile (single-pass RA, minimal MIR opts)")
     println("  --ic                       enable user-package incremental MIR/codegen cache (XU_IC=1)")
+    println("  --no-cache                 bypass parsed AST, stdlib, and function caches")
     println("  --no-opt                   disable optimization")
     println("  --tensor-fusion            enable MIR SIMD tensor loop fusion")
     println("  --tensor-fast-math         enable reassociated fast-math tensor kernels (implies --tensor-fusion)")
@@ -519,8 +513,10 @@ pub fn print_check_help() {
     println("  --target TARGET            target platform to check against (run 'xu targets')")
     println("  --cfg NAME                 define conditional compilation flag (repeatable; also --cfg=NAME)")
     println("  --deny-cap CAPS            reject code using denied capabilities (run 'xu help caps')")
+    println("  --report-caps              print per-module capability surface report (text or JSON)")
     println("  --plugin PATH              run post-typecheck compiler plugin executable (repeatable; or XU_PLUGIN)")
     println("  --diag-format=FMT          diagnostic format: text (default) or json")
+    println("  --no-cache                 bypass parsed AST and stdlib caches")
     println("  --offline                  resolve dependencies from local sources, vendor, and cache")
     println("  --frozen                   use locked dependencies without writes or downloads")
     println("  -h, --help                 show this help message")
@@ -556,6 +552,7 @@ pub fn print_lint_help() {
     println("  --deny-warnings            exit non-zero when lint or compiler warnings are emitted")
     println("  --list-rules               list built-in lint rules (XL001-XL010) and exit")
     println("  --diag-format=FMT          diagnostic format: text (default) or json")
+    println("  --no-cache                 bypass parsed AST and stdlib caches")
     println("  --offline                  resolve dependencies from local sources, vendor, and cache")
     println("  --frozen                   use locked dependencies without writes or downloads")
     println("  -h, --help                 show this help message")
@@ -563,11 +560,17 @@ pub fn print_lint_help() {
 
 pub fn print_cbind_help() {
     println("usage: xu cbind [options] <input.xu or dir>...")
+    println("       xu cbind --from-c [options] <header.h>...")
     println("")
-    println("Emit C header declarations and static layout assertions from a Xu module's FFI surface.")
+    println("Emit C header declarations and static layout assertions from a Xu module's FFI surface,")
+    println("or import C99/C11 header declarations into pure Xu extern \"C\" bindings (--from-c, or auto when all inputs end with .h).")
     println("")
     println("Options:")
-    println("  -o, --out, --output FILE.h write C header to FILE.h instead of stdout")
+    println("  -o, --out, --output FILE   write output to FILE instead of stdout")
+    println("  --from-c, --import         import C header declarations (.h) into Xu bindings (zero-Clang)")
+    println("  --pkg NAME                 target Xu package name for --from-c (default: ffi)")
+    println("  --link LIB                 add link \"LIB\" to generated extern \"C\" block (repeatable)")
+    println("  --strip-prefix PRE         strip PRE from imported function names (keeps = \"c_symbol\")")
     println("  --target TARGET            target ABI/layout to emit declarations for (run 'xu targets')")
     println("  --guard MACRO              override C include guard macro (default derived from output filename)")
     println("  --offline                  resolve dependencies from local sources, vendor, and cache")
@@ -636,6 +639,13 @@ pub fn print_caps_help() {
     println("")
     println("Example:")
     println("  xu check --deny-cap ffi,asm,io/net main.xu")
+    println("  xu check --report-caps --diag-format=json main.xu")
+    println("")
+    println("Root xu.xun supply-chain policy:")
+    println("  deny_caps: \"asm,raw-ptr\"                   project-wide ceiling")
+    println("  dep_deny_caps: \"ffi,asm,raw-ptr,io/net\"    default ceiling for non-root dependencies")
+    println("  allow_caps:                                explicit carve-out ceiling per dependency")
+    println("      dep_pkg: \"io/net\"")
 }
 
 pub fn print_manifest_help() {
@@ -650,7 +660,8 @@ pub fn print_manifest_help() {
     println("     require:                   dependency map (\"mod\": \"!ver vX.Y.Z\" or \"file:../rel\")")
     println("     native:                    native C/archive map (\"pkg\": \"file:native.xun\" or .xulib/.a)")
     println("     deny_caps: \"ffi,io/net\"    project-wide denied capabilities (see 'xu help caps')")
-    println("     allow_caps:                per-module capability allowlist map (\"mod\": \"ffi\")")
+    println("     dep_deny_caps: \"ffi,asm,raw-ptr\"  denied capabilities for non-root dependencies")
+    println("     allow_caps:                per-module capability allowlist carve-out (\"mod\": \"io/net\")")
     println("")
     println("2. native.xun (standard native C module descriptor):")
     println("   Accepted keys (exactly 2):")
@@ -709,6 +720,7 @@ pub fn print_std_help() {
     println("  [filter]    optional substring/prefix filter (e.g. crypto, core, net)")
     println("")
     println("Options:")
+    println("  --sig       emit compact 1-line public declaration signatures for matched packages")
     println("  --json      emit machine-readable JSON {\"stdlib_root\":...,\"packages\":[...]}")
     println("  -h, --help  show this help message")
 }
@@ -720,12 +732,15 @@ pub fn run_std(args &[]string) int {
         << 0
     }
     $json_mode := false
+    $sig_mode := false
     $filter := ""
     $has_filter := false
     for i in 2:args.len {
         arg := ~args[i]
         if arg == "--json" {
             json_mode = true
+        } else if arg == "--sig" {
+            sig_mode = true
         } else if arg.len > 0 && arg[0] == 45 {
             eprintln("xu std: unknown option '" + arg + "'")
             << 1
@@ -736,6 +751,10 @@ pub fn run_std(args &[]string) int {
             filter = arg
             has_filter = true
         }
+    }
+    if sig_mode && json_mode {
+        eprintln("xu std: --sig cannot be combined with --json")
+        << 1
     }
 
     root := stdlib_root()
@@ -772,6 +791,32 @@ pub fn run_std(args &[]string) int {
         }
     }
     sort.strings($&pkgs)
+
+    if sig_mode {
+        if !has_filter {
+            eprintln("xu std: --sig requires a package filter (e.g. xu std --sig strings)")
+            << 1
+        }
+        $out := ""
+        $emitted := 0
+        for pi in 0:pkgs.len {
+            pkg_rel := &pkgs[pi]
+            pkg_dir := root + "/" + *pkg_rel
+            if emit_pkg_signatures(pkg_rel, &pkg_dir, true, $&out) {
+                emitted += 1
+                if pi + 1 < pkgs.len { out.push_str("\n") }
+            }
+        }
+        if emitted == 0 {
+            eprintln("xu std: no public signatures found for filter '" + filter + "'")
+            << 1
+        }
+        while out.len > 0 && out[out.len - 1] == 10 {
+            out = out[0:out.len - 1]
+        }
+        println(out)
+        << 0
+    }
 
     if json_mode {
         $out := "{\"stdlib_root\":\"" + json_escape(&root) + "\",\"packages\":["
@@ -1265,7 +1310,7 @@ pub fn run_completion(args &[]string) int {
         << 1
     }
 
-    cmds := "build run debug test check lint cbind introspect init new get install targets std env fmt doc map doctor desktop phone native xacp lsp setup up update completion version help"
+    cmds := "build run debug test check lint cbind introspect init new get install targets std guide env fmt doc map doctor desktop phone native xacp lsp setup up update completion version help"
     topics := "targets chips env caps manifest tags pgo completion debug-env"
     caps := "ffi asm raw-ptr io/fs io/proc io/net io concurrency all none"
 
@@ -1323,7 +1368,7 @@ pub fn run_completion(args &[]string) int {
         println("            ;;")
         println("    esac")
         println("    if [[ \"\$cur\" == -* ]]; then")
-        println("        COMPREPLY=( \$(compgen -W \"-o --output -j --jobs --target --chip --cfg --plugin --release --debug-build -g --debug -s --strip --fast --ic --size --size-aggressive --size-report --trim-report --max-size --opt-size=s --opt-size=z --no-opt --emit-obj --no-pcc --emit-pcc --emit-msl --emit-spirv --wasm-export --pgo --tensor-fusion --tensor-fast-math --desktop --phone --xacp --offline --frozen --deny-cap --timings -v --verbose -h --help\" -- \"\$cur\") )")
+        println("        COMPREPLY=( \$(compgen -W \"-o --output -j --jobs --target --chip --cfg --plugin --release --debug-build -g --debug -s --strip --fast --ic --no-cache --size --size-aggressive --size-report --trim-report --max-size --opt-size=s --opt-size=z --no-opt --emit-obj --no-pcc --emit-pcc --emit-msl --emit-spirv --wasm-export --pgo --tensor-fusion --tensor-fast-math --desktop --phone --xacp --offline --frozen --deny-cap --report-caps --cached --failed --slowest --replay --timings -v --verbose -h --help\" -- \"\$cur\") )")
         println("        return 0")
         println("    fi")
         println("    COMPREPLY=( \$(compgen -f -- \"\$cur\") )")
@@ -1378,7 +1423,7 @@ pub fn run_completion(args &[]string) int {
         println("")
         println("    if [[ \"\${words[CURRENT]}\" == -* ]]; then")
         println("        local -a opts")
-        println("        opts=(-o --output -j --jobs --target --chip --cfg --plugin --release --debug-build -g --debug -s --strip --fast --ic --size --size-aggressive --size-report --trim-report --max-size --opt-size=s --opt-size=z --no-opt --emit-obj --no-pcc --emit-pcc --emit-msl --emit-spirv --wasm-export --pgo --tensor-fusion --tensor-fast-math --desktop --phone --xacp --offline --frozen --deny-cap --timings -v --verbose -h --help)")
+        println("        opts=(-o --output -j --jobs --target --chip --cfg --plugin --release --debug-build -g --debug -s --strip --fast --ic --no-cache --size --size-aggressive --size-report --trim-report --max-size --opt-size=s --opt-size=z --no-opt --emit-obj --no-pcc --emit-pcc --emit-msl --emit-spirv --wasm-export --pgo --tensor-fusion --tensor-fast-math --desktop --phone --xacp --offline --frozen --deny-cap --report-caps --cached --failed --slowest --replay --timings -v --verbose -h --help)")
         println("        _describe 'option' opts")
         println("        return")
         println("    fi")
@@ -1406,6 +1451,7 @@ pub fn run_completion(args &[]string) int {
     println("complete -c xu -s s -l strip")
     println("complete -c xu -l fast")
     println("complete -c xu -l ic")
+    println("complete -c xu -l no-cache")
     println("complete -c xu -l size")
     println("complete -c xu -l size-aggressive")
     println("complete -c xu -l size-report")

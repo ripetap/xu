@@ -1,0 +1,173 @@
+@xu/driver
+
+// Fuzzy command/flag suggestions and cross-subcommand CLI guidance.
+
+fn cli_min3(a int, b int, c int) int {
+    $m := a
+    if b < m { m = b }
+    if c < m { m = c }
+    << m
+}
+
+fn cli_ascii_lower(ch int) int {
+    if ch >= 65 && ch <= 90 { << ch + 32 }
+    << ch
+}
+
+fn cli_edit_distance(a &string, b &string) int {
+    n := a.len
+    m := b.len
+    if n == 0 { << m }
+    if m == 0 { << n }
+    if n > 64 || m > 64 { << 99 }
+    $prev := []int{}
+    $curr := []int{}
+    for j in 0:(m + 1) {
+        prev.push(j)
+        curr.push(0)
+    }
+    for i in 0:n {
+        curr[0] = i + 1
+        ca := cli_ascii_lower((*a)[i] & 255)
+        for j in 0:m {
+            cb := cli_ascii_lower((*b)[j] & 255)
+            $cost := 1
+            if ca == cb { cost = 0 }
+            curr[j + 1] = cli_min3(prev[j + 1] + 1, curr[j] + 1, prev[j] + cost)
+        }
+        for j in 0:(m + 1) {
+            prev[j] = curr[j]
+        }
+    }
+    << prev[m]
+}
+
+fn suggest_closest_token(input &string, candidates &[]string, max_dist int) string {
+    if input.len == 0 || max_dist <= 0 { << "" }
+    $best := ""
+    $best_d := max_dist + 1
+    for i in 0:candidates.len {
+        cand := &candidates[i]
+        d := cli_edit_distance(input, cand)
+        if d > 0 && d < best_d {
+            best_d = d
+            best = *cand + ""
+        }
+    }
+    << best
+}
+
+fn cli_lower_str(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        out.push_byte(cli_ascii_lower((*s)[i] & 255))
+    }
+    << out
+}
+
+fn suggest_subcommand(sub &string) string {
+    low := cli_lower_str(sub)
+    if low == "format" { << "fmt" }
+    if low == "compile" || low == "make" { << "build" }
+    if low == "upgrade" { << "update" }
+    if low == "verify" || low == "typecheck" { << "check" }
+    if low == "exec" || low == "repl" { << "run" }
+    if low == "tests" { << "test" }
+    if low == "docs" { << "doc" }
+    if low == "clean" { << "" }
+    cmds := [
+        "build", "run", "test", "check", "lint", "debug", "fmt", "doc",
+        "doctor", "env", "init", "new", "get", "install", "targets", "std",
+        "guide", "cbind", "introspect", "map", "lsp", "desktop", "phone",
+        "native", "setup", "update", "completion", "version", "help"
+    ]
+    $max_d := 2
+    if low.len <= 3 { max_d = 1 }
+    << suggest_closest_token(&low, &cmds, max_d)
+}
+
+fn suggest_help_topic(topic &string) string {
+    low := cli_lower_str(topic)
+    topics := [
+        "build", "run", "test", "check", "lint", "debug", "fmt", "doc",
+        "doctor", "env", "init", "new", "get", "install", "targets", "chips",
+        "caps", "manifest", "tags", "pgo", "std", "guide", "completion",
+        "debug-env", "version", "cbind", "introspect", "map", "lsp",
+        "desktop", "phone", "native", "setup", "update", "xacp", "help"
+    ]
+    $max_d := 2
+    if low.len <= 3 { max_d = 1 }
+    << suggest_closest_token(&low, &topics, max_d)
+}
+
+fn strip_flag_value_suffix(arg &string) string {
+    for i in 0:arg.len {
+        if (*arg)[i] == 61 {
+            << (*arg)[0:i] + ""
+        }
+    }
+    << *arg + ""
+}
+
+fn format_unknown_flag_diag(cmd_label string, arg &string, valid_flags &[]string) string {
+    base := cmd_label + ": unsupported or incomplete option '" + *arg + "'"
+    flag_name := strip_flag_value_suffix(arg)
+    if cmd_label == "xu run" && (flag_name == "-o" || flag_name == "--output") {
+        << base + " (to write an executable to disk, use 'xu build -o <path> ...')"
+    }
+    if (cmd_label == "xu build" || cmd_label == "xu run") && (flag_name == "--lint" || flag_name == "--deny-warnings") {
+        << base + " (use 'xu lint' to run static lint checks)"
+    }
+    if (cmd_label == "xu build" || cmd_label == "xu run") &&
+       (flag_name == "--cached" || flag_name == "--failed" || flag_name == "--failfast") {
+        << base + " (test selection flags belong to 'xu test')"
+    }
+    if flag_name.len >= 3 {
+        sug := suggest_closest_token(&flag_name, valid_flags, 2)
+        if sug.len > 0 {
+            << base + " — did you mean '" + sug + "'?"
+        }
+    }
+    << base
+}
+
+fn common_cli_flags_for(cmd_label string) []string {
+    if cmd_label == "xu run" {
+        << [
+            "--target", "--chip", "--cpu", "--release", "--debug-build", "--debug",
+            "--fast", "--ic", "--no-cache", "--size", "--size-aggressive", "--opt-size",
+            "--no-opt", "--cfg", "--plugin", "--no-omit-frame-pointer", "--tensor-fusion",
+            "--tensor-fast-math", "--xacp", "--xacp-port", "--timings", "--offline",
+            "--frozen", "--verbose", "--help"
+        ]
+    }
+    if cmd_label == "xu build" {
+        << [
+            "--output", "--target", "--chip", "--cpu", "--release", "--debug-build",
+            "--debug", "--strip", "--fast", "--ic", "--no-cache", "--size",
+            "--size-aggressive", "--opt-size", "--size-report", "--max-size", "--no-opt",
+            "--cfg", "--plugin", "--jobs", "--timings", "--verbose", "--emit-obj",
+            "--desktop", "--phone", "--pgo", "--deny-cap", "--offline", "--frozen",
+            "--tensor-fusion", "--tensor-fast-math", "--no-omit-frame-pointer", "--xacp",
+            "--xacp-port", "--list-targets", "--help"
+        ]
+    }
+    if cmd_label == "xu test" {
+        << [
+            "--output", "--verbose", "--run", "--list", "--short", "--failfast",
+            "--cached", "--failed", "--slowest", "--replay", "--bench", "--target",
+            "--cfg", "--fast", "--ic", "--no-cache", "--no-opt", "--tensor-fusion",
+            "--tensor-fast-math", "--offline", "--frozen", "--help"
+        ]
+    }
+    if cmd_label == "xu check" {
+        << [
+            "--lib", "--target", "--cfg", "--deny-cap", "--report-caps", "--plugin",
+            "--diag-format", "--timings", "--no-cache", "--offline", "--frozen", "--help"
+        ]
+    }
+    << [
+        "--lib", "--target", "--cfg", "--allow", "--deny", "--deny-warnings",
+        "--list-rules", "--diag-format", "--no-cache", "--offline", "--frozen", "--help"
+    ]
+}

@@ -190,7 +190,7 @@ fn a64_prepare_idx(f &mir.MFn, ra &RaInfo, uses &[]int, idx_mode $&[]int, idx_op
         while ii >= 0 {
             ins := &f.instrs[ii]
             if idx_mode[ii] == 0 && ins.kind == mir.MI_BIN &&
-               (ins.b == mir.BIN_SHL || ins.b == mir.BIN_SHR || ins.b == mir.BIN_ROTR64) &&
+               (ins.b == mir.BIN_SHL || ins.b == mir.BIN_SHR || ins.b == mir.BIN_ROTR32 || ins.b == mir.BIN_ROTR64) &&
                ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 1 && ins.c >= 0 && ins.c != ins.a && ins.d <= -2 &&
                !((tk == mir.TKIND_RETURN || tk == mir.TKIND_BRANCH || tk == mir.TKIND_SWITCH) && f.blocks[bi].ta == ins.a) &&
                !(tk == mir.TKIND_RETURN && f.blocks[bi].tb == ins.a) {
@@ -254,26 +254,26 @@ fn a64_prepare_idx(f &mir.MFn, ra &RaInfo, uses &[]int, idx_mode $&[]int, idx_op
                             } else if nins.d == ins.a && nins.c >= 0 && nins.c != ins.a {
                                 bv = nins.c
                             }
-                            if bv >= 0 {
+                            if bv >= 0 && (ins.b != mir.BIN_ROTR32 || a64_is_u32_zext(f, &def_cnt, &def_ii, bv)) {
                                 $base_op := 0x8A000000
-                                if nins.b == mir.BIN_OR { base_op = 0xAA000000 }
-                                else if nins.b == mir.BIN_XOR { base_op = 0xCA000000 }
+                                if ins.b == mir.BIN_ROTR32 { base_op = 0x0A000000 }
+                                if nins.b == mir.BIN_OR { base_op = base_op | 0x20000000 }
+                                else if nins.b == mir.BIN_XOR { base_op = base_op | 0x40000000 }
                                 $sh_bits := 0
                                 if ins.b == mir.BIN_SHR { sh_bits = 0x00800000 }
-                                else if ins.b == mir.BIN_ROTR64 { sh_bits = 0x00C00000 }
+                                else if ins.b == mir.BIN_ROTR32 || ins.b == mir.BIN_ROTR64 { sh_bits = 0x00C00000 }
                                 sh_opc = base_op | sh_bits
                             }
                         }
                         if sh_opc != 0 && bv >= 0 {
                             shl_fold_cnt[ii] = shl_fold_cnt[ii] + 1
-                            if shl_fold_cnt[ii] == uses[ins.a] {
-                                idx_mode[ii] = 1
-                            }
+                            if shl_fold_cnt[ii] == uses[ins.a] { idx_mode[ii] = 1 }
                             idx_mode[nx] = 3
                             idx_opc[nx] = sh_opc
                             idx_base[nx] = bv
                             idx_off[nx] = ins.c
-                            idx_shift[nx] = f.consts[0 - ins.d - 2] & 63
+                            if ins.b == mir.BIN_ROTR32 { idx_shift[nx] = f.consts[0 - ins.d - 2] & 31 }
+                            else { idx_shift[nx] = f.consts[0 - ins.d - 2] & 63 }
                         }
                     }
                 }

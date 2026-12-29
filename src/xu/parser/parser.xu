@@ -264,7 +264,7 @@ fn (p &Parser) p29_is_attr_decl_at1() bool {
     if n == 4 { << *s == "repr" || *s == "weak" || *s == "used" || *s == "grad" }
     if n == 5 { << *s == "align" || *s == "naked" || *s == "arith" }
     if n == 6 { << *s == "packed" || *s == "export" || *s == "layout" || *s == "kernel" }
-    if n == 7 { << *s == "section" || *s == "acquire" || *s == "release" || *s == "no_send" || *s == "no_sync" }
+    if n == 7 { << *s == "section" || *s == "acquire" || *s == "release" || *s == "no_send" || *s == "no_sync" || *s == "noalloc" }
     if n == 8 { << *s == "noreturn" || *s == "noinline" }
     if n == 9 { << *s == "no_mangle" || *s == "interrupt" }
     if n == 10 { << *s == "obligation" || *s == "custom_vjp" }
@@ -384,6 +384,15 @@ fn (p $&Parser) fail_removed_ident() {
     if w == "module" { p.fail("`module` is removed; use @name") }
     if w == "import" { p.fail("`import` is removed; use #path") }
     if w == "let" { p.fail("`let` is removed; use `name := value` (`T(value)` to convert; temp/any box at parameters and returns)") }
+    if w == "go" && p.kind_at(1) == 1 {
+        p.fail("`go` is not a Xu keyword; use `xu f(...)` to spawn a coroutine")
+    }
+    if w == "defer" && (p.kind_at(1) == 1 || p.kind_at(1) == 21) {
+        p.fail("`defer` is not a Xu keyword; use `@obligation` types or `testing.T.cleanup(...)`")
+    }
+    if w == "try" && (p.kind_at(1) == 1 || p.kind_at(1) == 21) {
+        p.fail("`try` is not a Xu keyword; use `expr >>> (err) { ... }` or postfix `expr >>>`")
+    }
 }
 
 fn (p $&Parser) expect(kind int, what string) {

@@ -118,27 +118,10 @@ fn print_phase_timings_iface(load_ns int, parse_ns int, check_ns int, mir_ns int
 }
 
 fn build_program_ex(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool) int {
-    << build_program_ex_timed(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, false)
-}
-
-fn build_program_ex_timed(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool) int {
     no_test := test_harness_disabled()
     sz := size_gate_disabled()
     no_plugins := []string{}
-    << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, &no_test, show_timings, -1, &sz, false, &no_plugins)
-}
-
-fn build_program_ex_opts(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, opt_size int) int {
-    no_test := test_harness_disabled()
-    sz := size_gate_disabled()
-    no_plugins := []string{}
-    << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, &no_test, show_timings, opt_size, &sz, false, &no_plugins)
-}
-
-fn build_program_ex_opts_size(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, opt_size int, size_cfg &SizeGateConfig) int {
-    no_test := test_harness_disabled()
-    no_plugins := []string{}
-    << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, &no_test, show_timings, opt_size, size_cfg, false, &no_plugins)
+    << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, &no_test, false, -1, &sz, false, &no_plugins)
 }
 
 fn build_program_core(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, test_cfg &TestHarnessConfig) int {
@@ -147,26 +130,10 @@ fn build_program_core(files &[]string, files_count int, out_file string, target_
     << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, test_cfg, false, -1, &sz, false, &no_plugins)
 }
 
-fn build_program_core_timed(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, test_cfg &TestHarnessConfig, show_timings bool) int {
-    sz := size_gate_disabled()
-    no_plugins := []string{}
-    << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, test_cfg, show_timings, -1, &sz, false, &no_plugins)
-}
-
-fn build_program_ex_timed_ic(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, flag_ic bool) int {
-    no_plugins := []string{}
-    << build_program_ex_timed_ic_plugins(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, show_timings, flag_ic, &no_plugins)
-}
-
 fn build_program_ex_timed_ic_plugins(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, flag_ic bool, cli_plugins &[]string) int {
     no_test := test_harness_disabled()
     sz := size_gate_disabled()
     << build_program_core_opts(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, &no_test, show_timings, -1, &sz, flag_ic, cli_plugins)
-}
-
-fn build_program_ex_opts_size_ic(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, opt_size int, size_cfg &SizeGateConfig, flag_ic bool) int {
-    no_plugins := []string{}
-    << build_program_ex_opts_size_ic_plugins(files, files_count, out_file, target_code, chip_id, is_debug, no_opt, dwarf, is_verbose, temporary, emit_object, xacp_port, phone_object, wasm_exports, pgo_arg, flag_tensor_fusion, flag_tensor_fast_math, base_addr, has_base_addr, no_sse, boot_stack_bytes, no_omit_fp, cfgs, strip_syms, jobs, deny_caps, fast_dev, show_timings, opt_size, size_cfg, flag_ic, &no_plugins)
 }
 
 fn build_program_ex_opts_size_ic_plugins(files &[]string, files_count int, out_file string, target_code int, chip_id int, is_debug bool, no_opt bool, dwarf bool, is_verbose bool, temporary bool, emit_object bool, xacp_port int, phone_object bool, wasm_exports &[]string, pgo_arg string, flag_tensor_fusion bool, flag_tensor_fast_math bool, base_addr int, has_base_addr bool, no_sse bool, boot_stack_bytes int, no_omit_fp bool, cfgs &[]string, strip_syms bool, jobs int, deny_caps int, fast_dev bool, show_timings bool, opt_size int, size_cfg &SizeGateConfig, flag_ic bool, cli_plugins &[]string) int {
@@ -195,7 +162,12 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         eprintln("xu build: DWARF with --emit-obj requires x64-none, arm64-none or riscv64-none")
         << 1
     }
-    eopts := load_env_options()
+    $eopts := load_env_options()
+    if size_cfg.no_cache {
+        eopts.no_stdlib_cache = true
+        eopts.no_user_cache = true
+        eopts.no_iface_cache = true
+    }
     want_timings := show_timings || eopts.timings || eopts.timings_detail
     want_detail := eopts.timings_detail
     $t_total0 := 0
@@ -245,32 +217,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     }
 
 
-    $passes := PassConfig{
-        const_fold: true,
-        regalloc: true,
-        dce: true,
-        chip_features: true,
-        chip_fusion: true,
-        licm: true,
-        inlining: true,
-        sroa: true,
-        cfg: true,
-        cse: true,
-        is_debug: false,
-        print_passes: false
-    }
-    if is_debug || no_opt {
-        passes.const_fold = false
-        passes.licm = false
-        passes.inlining = false
-        passes.sroa = false
-        passes.cfg = false
-        passes.cse = false
-        passes.chip_fusion = false
-        passes.is_debug = is_debug
-    }
     if is_verbose {
-        passes.print_passes = true
         feat_desc := target.format_target_features(&tgt_spec.features, tgt_arch)
         if feat_desc.len > 0 {
             println("info: target=" + target.target_name(target_code) + " chip=" + target.chip_name(tgt_spec.chip) + " features=[" + feat_desc + "]")
@@ -295,7 +242,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     if want_timings { t_stage0 = now_ns() }
     allow_force_runtime := (tgt_os != target.OS_NONE && tgt_os != target.OS_UEFI) || embedded_obj
     force_runtime := allow_force_runtime && (test_cfg.enabled || eopts.lower_all || task_poll_pre || wasm_exports.len > 0 || eopts.no_lazy_stdlib_check)
-    load_unit_cfg_ex_timed(files, files_count, target_code, true, xacp_port, cfgs, force_runtime, $&p, $&native, $&stdlib_mods, $&t_parse_ns) >>> (err) {
+    load_unit_cfg_ex_timed_nc(files, files_count, target_code, true, xacp_port, cfgs, force_runtime, size_cfg.no_cache, $&p, $&native, $&stdlib_mods, $&t_parse_ns) >>> (err) {
         $command := "build"
         if test_cfg.enabled { command = "test" }
         eprintln(source_diagnostic(err, command))
@@ -648,6 +595,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             cg_has_popcnt: tgt_spec.features.has_popcnt_clz,
             cg_no_sse: no_sse,
             cg_fast_mode: eff_fast,
+            opt_size: eff_opt_size,
             pgo_keys: ~pgo_keys,
             pgo_counts: ~pgo_counts,
             fn_cacheable: ~fn_cacheable,

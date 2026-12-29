@@ -978,6 +978,11 @@ pub fn pm_run_mid_pipeline(
             pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &csl_end, fn_hit)
             pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &csl_end)
         }
+        if pm.cfg.do_sroa && pm.cfg.do_imm_ref_const {
+            dss_ch := opt_dead_scratch_slice_param_stores(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+            pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &dss_ch, fn_hit)
+            pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &dss_ch)
+        }
     }
     pm_pt_step($&pt, PT_MID_CSL_END, $&pt0)
     t_late := pm_tick(pm, $&tm0)
@@ -1025,6 +1030,11 @@ pub fn pm_run_post_dfe(
         pm_pt_step($&pt, PT_POST_ULT_ARGMIN, $&pt0)
         pm_run_post_dfe_part1b_par(pm, mir_unit, fn_hit, do_vec, can_bss_post)
         pm_pt_step($&pt, PT_POST_STACK_ARENA, $&pt0)
+        if pm.cfg.do_sroa && pm.cfg.do_imm_ref_const {
+            dss_post := opt_dead_scratch_slice_param_stores(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
+            pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &dss_post, fn_hit)
+            pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &dss_post)
+        }
         pm_run_post_rotr_par(pm, mir_unit, fn_hit)
         pm_pt_step($&pt, PT_POST_MOD_AFFINE_ROTR, $&pt0)
     }
@@ -1217,6 +1227,9 @@ fn pm_mid_stage_fn(
         }
     } else if stage == 4 {
         if pm_ps_b(ps, PS_PUSH_COALESCE, opt_push_coalesce_ex(f, flag_a)) {
+            if cfg.do_locals {
+                _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f))
+            }
             pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
             if f.label != "_xu_main" && !in_flag {
                 *out_flag = true

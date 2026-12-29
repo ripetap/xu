@@ -1056,6 +1056,21 @@ fn (c $&Checker) check_call_str(p &ast.Program, n int, name string) int {
             c.set_ntype(n, 3)
             << 3
         }
+        if inner == 7 || inner == 8 || inner == 9 || inner == 10 || inner == 11 || inner == 12 {
+            c.set_ncall(n, types.NCALL_STR_INT)
+            c.set_ntype(n, 3)
+            << 3
+        }
+        if inner == 13 {
+            c.set_ncall(n, types.NCALL_STR_U64)
+            c.set_ntype(n, 3)
+            << 3
+        }
+        if inner == 4 || inner == 14 {
+            c.set_ncall(n, types.NCALL_STR_F64)
+            c.set_ntype(n, 3)
+            << 3
+        }
         if inner == 3 {
             c.set_ncall(n, -19) // identity pass-through (deref if ref)
             c.set_ntype(n, 3)
@@ -1066,7 +1081,7 @@ fn (c $&Checker) check_call_str(p &ast.Program, n int, name string) int {
             c.set_ntype(n, 3)
             << 3
         }
-        << c.fail_expr(p, arg, "str only supports int, bool, or string")
+        << c.fail_expr(p, arg, "str supports integer, float, bool, or string types (found " + c.ty_display(ty) + ")")
     }
     if name == "string_from_bytes" {
         arg := p.nodes[n].a

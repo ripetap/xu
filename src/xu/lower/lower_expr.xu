@@ -60,6 +60,76 @@ fn (w $&Lw) lower_method_call(p &ast.Program, tp &types.TypedProgram, n int) int
         w.call_core("desc_reserve", &args)
         << w.konst(0)
     }
+    if code == types.NCALL_ARR_CLEAR {
+        ety := tp.elem_of(tp.deref(tp.type_of(recv)))
+        esize := tp.size_of(ety)
+        $d := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+        }
+        if w.needs_drop(tp, ety) {
+            old_len := w.load_ptr(d, 8, 8)
+            base_ptr := w.load_ptr(d, 0, 8)
+            idx_slot := w.new_local(1, 1, ".clr_i")
+            w.store_local(idx_slot, 0, w.konst(0))
+            cond_b := w.new_block()
+            body_b := w.new_block()
+            done_b := w.new_block()
+            w.jump(cond_b)
+            w.f.active_bb = cond_b
+            cur_i := w.load_local(idx_slot, 0)
+            w.branch(w.bin(mir.BIN_LT, cur_i, old_len), body_b, done_b)
+            w.f.active_bb = body_b
+            $ep := base_ptr
+            if esize == 1 {
+                ep = w.bin(mir.BIN_ADD, base_ptr, cur_i)
+            } else if esize > 0 {
+                ep = w.bin(mir.BIN_ADD, base_ptr, w.bin(mir.BIN_MUL, cur_i, w.konst(esize)))
+            }
+            w.drop_value(tp, ep, ety)
+            w.store_local(idx_slot, 0, w.bin(mir.BIN_ADD, cur_i, w.konst(1)))
+            w.jump(cond_b)
+            w.f.active_bb = done_b
+        }
+        w.store_ptr(d, 8, w.konst(0), 8)
+        << w.konst(0)
+    }
+    if code == types.NCALL_ARR_POP {
+        ety := tp.elem_of(tp.deref(tp.type_of(recv)))
+        esize := tp.size_of(ety)
+        $d := -1
+        if is_anf_place_node(p, tp, recv) && !w.fresh_temp(p, tp, recv) {
+            pl := w.prepare_anf_place(p, tp, recv)
+            d = w.materialize_anf_place_deref_addr(p, tp, &pl, false)
+        } else {
+            d = w.base_addr(p, tp, recv)
+        }
+        old_len := w.load_ptr(d, 8, 8)
+        new_len := w.bin(mir.BIN_SUB, old_len, w.konst(1))
+        w.bounds_check(new_len, old_len)
+        w.store_ptr(d, 8, new_len, 8)
+        base_ptr := w.load_ptr(d, 0, 8)
+        $ep := base_ptr
+        if esize == 1 {
+            ep = w.bin(mir.BIN_ADD, base_ptr, new_len)
+        } else if esize > 0 {
+            ep = w.bin(mir.BIN_ADD, base_ptr, w.bin(mir.BIN_MUL, new_len, w.konst(esize)))
+        }
+        if types.is_vec_type(ety) {
+            << w.vload128(ep, 0, 0)
+        }
+        if is_wide(tp, ety) {
+            out := w.scratch(tp, ety)
+            if esize > 0 {
+                w.copy_mem_aligned(out, ep, esize, tp.align_of(ety))
+            }
+            << out
+        }
+        << w.load_ptr(ep, 0, width_of(tp, ety))
+    }
     if code == -171 {
         esize := tp.size_of(tp.elem_of(tp.deref(tp.type_of(recv))))
         $d := -1
@@ -406,7 +476,8 @@ fn (w &Lw) slice_hoist_safe(p &ast.Program, tp &types.TypedProgram, body int, id
                 } else if pk == ast.NK_SLICE && p.nodes[parent].a == u {
                     // slicing `s[lo:hi]` creates an independent slice/string value
                 } else if !is_str && pk == ast.NK_METHOD_CALL && p.nodes[parent].a == u &&
-                          (tp.call_of(parent) == -4 || tp.call_of(parent) == -170 || tp.call_of(parent) == -171) {
+                          (tp.call_of(parent) == -4 || tp.call_of(parent) == -170 || tp.call_of(parent) == -171 ||
+                           tp.call_of(parent) == types.NCALL_ARR_CLEAR || tp.call_of(parent) == types.NCALL_ARR_POP) {
                     // mutating non-escaping array builtins: push / reserve / resize_zero
                 } else if is_str && pk == ast.NK_METHOD_CALL && p.nodes[parent].a == u &&
                           (tp.call_of(parent) == -3 || tp.call_of(parent) == -110) {
@@ -639,6 +710,17 @@ fn (w $&Lw) lower_stmt(p &ast.Program, tp &types.TypedProgram, s int) {
                     <<
                 }
             }
+            if w.can_place_init_expr(p, tp, e, lty, false) {
+                slot := w.declare_local(tp, id, 0)
+                if !w.byref(slot) {
+                    w.lower_expr_into(p, tp, e, lty, slot, false)
+                    w.own_declare(tp, id)
+                    if !w.type_contains_ref(tp, lty, 0) {
+                        w.end_temp_scope(tm)
+                    }
+                    <<
+                }
+            }
         }
         $v := w.lower_expr(p, tp, e)
         if id >= 0 {
@@ -691,6 +773,13 @@ fn (w $&Lw) lower_stmt(p &ast.Program, tp &types.TypedProgram, s int) {
             <<
         }
         if a < 0 {
+            w.ret(w.konst(0))
+            <<
+        }
+        if w.sret >= 0 && w.can_place_init_expr(p, tp, a, w.ret_ty, true) {
+            tm_r := w.temp_mark()
+            w.lower_expr_into(p, tp, a, w.ret_ty, -1, true)
+            w.end_temp_scope(tm_r)
             w.ret(w.konst(0))
             <<
         }

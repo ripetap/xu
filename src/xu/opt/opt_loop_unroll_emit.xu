@@ -15,7 +15,7 @@ fn version_bracket_loop(f $&mir.MFn, lp &mir.LoopInfo, addr_taken &[]bool) bool 
         while ii >= 0 {
             ins := ~f.instrs[ii]
             ninstr += 1
-            if ins.kind == mir.MI_CALL_IND || (ins.kind == mir.MI_CALL && !is_panic_call(f, &ins)) {
+            if ins.kind == mir.MI_CALL_IND || (ins.kind == mir.MI_CALL && !is_panic_call(f, &ins) && !opt_is_pure_bits_call(f, &ins)) {
                 << false
             }
             if ins.kind == mir.MI_STORE_PTR {
@@ -713,7 +713,7 @@ fn lp_inner_dag_ok(f &mir.MFn, lp &mir.LoopInfo) int {
         $ii := f.blocks[h].head
         while ii >= 0 {
             ins := &f.instrs[ii]
-            if !fold_known_kind(ins.kind) || ins.kind == mir.MI_CALL || ins.kind == mir.MI_CALL_IND || ins.kind == mir.MI_VOLATILE_LOAD || ins.kind == mir.MI_VOLATILE_STORE {
+            if !fold_known_kind(ins.kind) || (ins.kind == mir.MI_CALL && !opt_is_pure_bits_call(f, ins)) || ins.kind == mir.MI_CALL_IND || ins.kind == mir.MI_VOLATILE_LOAD || ins.kind == mir.MI_VOLATILE_STORE {
                 << -1
             }
             ii = ins.next
@@ -730,7 +730,7 @@ fn lp_inner_dag_ok(f &mir.MFn, lp &mir.LoopInfo) int {
         $ii := f.blocks[b].head
         while ii >= 0 {
             ins := &f.instrs[ii]
-            if !fold_known_kind(ins.kind) || ins.kind == mir.MI_CALL || ins.kind == mir.MI_CALL_IND || ins.kind == mir.MI_VOLATILE_LOAD || ins.kind == mir.MI_VOLATILE_STORE {
+            if !fold_known_kind(ins.kind) || (ins.kind == mir.MI_CALL && !opt_is_pure_bits_call(f, ins)) || ins.kind == mir.MI_CALL_IND || ins.kind == mir.MI_VOLATILE_LOAD || ins.kind == mir.MI_VOLATILE_STORE {
                 << -1
             }
             ii = ins.next

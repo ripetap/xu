@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ALL_SUBCOMMANDS = (
     "build", "run", "check", "lint", "test", "debug", "init", "new", "get", "install",
-    "introspect", "cbind", "targets", "std", "env", "completion", "version", "help",
+    "introspect", "cbind", "targets", "std", "guide", "env", "completion", "version", "help",
     "fmt", "doc", "map", "doctor", "lsp", "up", "update", "desktop", "phone",
     "native", "xacp", "setup",
 )
@@ -241,12 +241,19 @@ def check_lifecycle_and_ic(compiler: Path, work: Path) -> None:
     assert_ok(tdr, "xu test <dir>")
     assert "PASS: test_add" in tdr.stdout and "PASS: test_mul" in tdr.stdout, tdr.stdout
 
-    # xu cbind
+    # xu cbind (Xu -> C header and C header -> Xu)
     c_api = work / "c_api.xu"
     c_api.write_text('@main\nextern "C" {\n    fn c_abs(x c_int) c_int = "abs"\n}\nfn main() int { << 0 }\n')
     cb = run_xu(compiler, ["cbind", str(c_api)], cwd=work)
     assert_ok(cb, "xu cbind")
     assert "xu cbind" in cb.stdout, cb.stdout
+
+    sample_h = work / "sample_c.h"
+    sample_h.write_text("#define SAMPLE_VER 7\nint sample_add(int a, int b);\n")
+    imported_xu = work / "sample_ffi.xu"
+    cbi = run_xu(compiler, ["cbind", "--from-c", "--pkg", "sampleffi", "-o", str(imported_xu), str(sample_h)], cwd=work)
+    assert_ok(cbi, "xu cbind --from-c")
+    assert_ok(run_xu(compiler, ["check", "--lib", str(imported_xu)], cwd=work), "xu check imported C binding")
 
     # xu install --offline on 0-dep project
     assert_ok(run_xu(compiler, ["install", "--offline", str(p_init)], cwd=p_init), "xu install --offline")
@@ -278,11 +285,27 @@ def check_sibling_tools(compiler: Path, work: Path) -> None:
     assert f1.stdout == f2.stdout, "xu fmt not idempotent"
 
     # xu doc
-    for extra in ([], ["--html"], ["--public"]):
+    for extra in ([], ["--html"], ["--public"], ["--sig"], ["--sig", "--public"]):
         dr = run_xu(compiler, ["doc", *extra, str(proj)], cwd=proj)
         assert_ok(dr, f"xu doc {' '.join(extra)}")
         for skip_dir in ("vendor", "build", "target", "node_modules"):
             assert f"leaked_{skip_dir}_fn" not in dr.stdout, f"xu doc leaked {skip_dir}"
+
+    # xu guide and xu std --sig
+    gr = run_xu(compiler, ["guide"])
+    assert_ok(gr, "xu guide")
+    assert "Write This" in gr.stdout, gr.stdout
+    gs = run_xu(compiler, ["guide", "syntax"])
+    assert_ok(gs, "xu guide syntax")
+    gsk = run_xu(compiler, ["guide", "skill"])
+    assert_ok(gsk, "xu guide skill")
+    assert "name: xu" in gsk.stdout, gsk.stdout
+    glj = run_xu(compiler, ["guide", "--list", "--json"])
+    assert_ok(glj, "xu guide --list --json")
+    assert "skill" in json.loads(glj.stdout)["topics"], glj.stdout
+    ss = run_xu(compiler, ["std", "--sig", "strings"])
+    assert_ok(ss, "xu std --sig strings")
+    assert "#strings" in ss.stdout and "pub fn " in ss.stdout, ss.stdout[:200]
 
     # xu map
     for extra in ([], ["--graph"]):

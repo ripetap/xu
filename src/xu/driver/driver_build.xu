@@ -378,10 +378,19 @@ pub struct TestHarnessConfig {
     pub run_pattern string
     pub verbose bool
     pub failfast bool
+    pub report_path string
+    pub filter_exact []string
 }
 
 fn test_harness_disabled() TestHarnessConfig {
-    << TestHarnessConfig{enabled: false, run_pattern: "", verbose: false, failfast: false}
+    << TestHarnessConfig{enabled: false, run_pattern: "", verbose: false, failfast: false, report_path: "", filter_exact: []string{}}
+}
+
+fn test_name_in_exact(names &[]string, target &string) bool {
+    for i in 0:names.len {
+        if names[i] == *target { << true }
+    }
+    << false
 }
 
 fn test_str_escape(s &string) string {
@@ -408,17 +417,27 @@ fn test_str_escape(s &string) string {
 fn inject_test_runner_main(program $&ast.Program, cfg &TestHarnessConfig) int {
     all_names := program.inject_test_harness()
     $names := []string{}
+    has_exact := cfg.filter_exact.len > 0
     for i in 0:all_names.len {
         nm := all_names[i] + ""
-        if cfg.run_pattern.len == 0 || str_contains(&nm, cfg.run_pattern + "") {
+        if has_exact {
+            if test_name_in_exact(&cfg.filter_exact, &nm) {
+                names.push(nm)
+            }
+        } else if cfg.run_pattern.len == 0 || str_contains(&nm, cfg.run_pattern + "") {
             names.push(nm)
         }
     }
+    has_report := cfg.report_path.len > 0
+    rep_esc := test_str_escape(&cfg.report_path)
     total_str := str(names.len)
     $src := "@main\nxu_generated_test_core #runtime/core\nfn main() int {\n"
     src.push_str("    \$xu_passed := 0\n")
     src.push_str("    \$xu_failed := 0\n")
     src.push_str("    \$xu_skipped := 0\n")
+    if has_report {
+        src.push_str("    \$xu_rep := \"\"\n")
+    }
     for i in 0:names.len {
         nm := names[i] + ""
         esc := test_str_escape(&nm)
@@ -426,21 +445,40 @@ fn inject_test_runner_main(program $&ast.Program, cfg &TestHarnessConfig) int {
         if cfg.verbose {
             src.push_str("    println(\"=== RUN   " + esc + "\")\n")
         }
+        if has_report {
+            src.push_str("    xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep + \"RUN\\t0\\t" + esc + "\\n\")\n")
+            src.push_str("    xu_t0_" + str(i) + " := xu_generated_test_core.test_mono_ns()\n")
+        }
         src.push_str("    " + nm + "()\n")
+        if has_report {
+            src.push_str("    \$xu_dt_" + str(i) + " := xu_generated_test_core.test_mono_ns() - xu_t0_" + str(i) + "\n")
+            src.push_str("    if xu_dt_" + str(i) + " < 0 { xu_dt_" + str(i) + " = 0 }\n")
+        }
         src.push_str("    xu_st_" + str(i) + " := xu_generated_test_core.take_test_status()\n")
         src.push_str("    if (xu_st_" + str(i) + " & 1) != 0 {\n")
         src.push_str("        xu_failed += 1\n")
+        if has_report {
+            src.push_str("        xu_rep = xu_rep + \"FAIL\\t\" + str(xu_dt_" + str(i) + ") + \"\\t" + esc + "\\n\"\n")
+            src.push_str("        xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep)\n")
+        }
         if cfg.verbose {
             src.push_str("        println(\"--- FAIL: " + esc + "\")\n")
         } else {
             src.push_str("        println(\"" + esc + " ... FAIL\")\n")
         }
         if cfg.failfast {
+            if has_report {
+                src.push_str("        xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep)\n")
+            }
             src.push_str("        println(str(xu_passed) + \"/" + total_str + " passed, \" + str(xu_failed) + \" failed\")\n")
             src.push_str("        << 1\n")
         }
         src.push_str("    } else if (xu_st_" + str(i) + " & 2) != 0 {\n")
         src.push_str("        xu_skipped += 1\n")
+        if has_report {
+            src.push_str("        xu_rep = xu_rep + \"SKIP\\t\" + str(xu_dt_" + str(i) + ") + \"\\t" + esc + "\\n\"\n")
+            src.push_str("        xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep)\n")
+        }
         if cfg.verbose {
             src.push_str("        println(\"--- SKIP: " + esc + "\")\n")
         } else {
@@ -448,12 +486,19 @@ fn inject_test_runner_main(program $&ast.Program, cfg &TestHarnessConfig) int {
         }
         src.push_str("    } else {\n")
         src.push_str("        xu_passed += 1\n")
+        if has_report {
+            src.push_str("        xu_rep = xu_rep + \"PASS\\t\" + str(xu_dt_" + str(i) + ") + \"\\t" + esc + "\\n\"\n")
+            src.push_str("        xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep)\n")
+        }
         if cfg.verbose {
             src.push_str("        println(\"--- PASS: " + esc + "\")\n")
         } else {
             src.push_str("        println(\"" + esc + " ... ok\")\n")
         }
         src.push_str("    }\n")
+    }
+    if has_report {
+        src.push_str("    xu_generated_test_core.test_write_report(\"" + rep_esc + "\", xu_rep)\n")
     }
     src.push_str("    if xu_failed > 0 {\n")
     src.push_str("        println(str(xu_passed) + \"/" + total_str + " passed, \" + str(xu_failed) + \" failed\")\n")
@@ -478,9 +523,14 @@ fn build_test_program(files &[]string, files_count int, out_file string, target_
 }
 
 fn build_test_program_ic(files &[]string, files_count int, out_file string, target_code int, no_opt bool, flag_tensor_fusion bool, flag_tensor_fast_math bool, fast_dev bool, flag_ic bool, temporary bool, cfgs &[]string, test_cfg &TestHarnessConfig) int {
+    << build_test_program_ic_nc(files, files_count, out_file, target_code, no_opt, flag_tensor_fusion, flag_tensor_fast_math, fast_dev, flag_ic, false, temporary, cfgs, test_cfg)
+}
+
+fn build_test_program_ic_nc(files &[]string, files_count int, out_file string, target_code int, no_opt bool, flag_tensor_fusion bool, flag_tensor_fast_math bool, fast_dev bool, flag_ic bool, no_cache bool, temporary bool, cfgs &[]string, test_cfg &TestHarnessConfig) int {
     empty_exports := []string{}
     no_plugins := []string{}
-    sz := size_gate_disabled()
+    $sz := size_gate_disabled()
+    sz.no_cache = no_cache
     << build_program_core_opts(files, files_count, out_file, target_code, target.CHIP_NATIVE, false, no_opt, false, false, temporary, false, -1, false, &empty_exports, "", flag_tensor_fusion, flag_tensor_fast_math, 0, false, false, 65536, false, cfgs, false, 0, 0, fast_dev, test_cfg, false, -1, &sz, flag_ic, &no_plugins)
 }
 

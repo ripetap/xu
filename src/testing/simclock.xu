@@ -1,0 +1,114 @@
+@testing
+
+pub struct SimClock {
+    cur_ns int
+    ids []int
+    at_ns []int
+    fns []fn()
+    done []bool
+    next_id int
+}
+
+pub fn sim_clock() SimClock {
+    << SimClock{
+        cur_ns: 0,
+        ids: []int{},
+        at_ns: []int{},
+        fns: []fn(){},
+        done: []bool{},
+        next_id: 1
+    }
+}
+
+pub fn (c &SimClock) now_ns() int {
+    << c.cur_ns
+}
+
+pub fn (c &SimClock) now_ms() int {
+    << c.cur_ns / 1000000
+}
+
+pub fn (c $&SimClock) schedule_after_ns(delay_ns int, cb fn()) int {
+    $d := delay_ns
+    if d < 0 { d = 0 }
+    id := c.next_id
+    c.next_id += 1
+    c.ids.push(id)
+    c.at_ns.push(c.cur_ns + d)
+    c.fns.push(cb)
+    c.done.push(false)
+    << id
+}
+
+pub fn (c $&SimClock) schedule_after_ms(delay_ms int, cb fn()) int {
+    << c.schedule_after_ns(delay_ms * 1000000, cb)
+}
+
+pub fn (c $&SimClock) cancel(id int) bool {
+    for i in 0:c.ids.len {
+        if c.ids[i] == id && !c.done[i] {
+            c.done[i] = true
+            << true
+        }
+    }
+    << false
+}
+
+pub fn (c &SimClock) pending() int {
+    $n := 0
+    for i in 0:c.done.len {
+        if !c.done[i] { n += 1 }
+    }
+    << n
+}
+
+fn (c &SimClock) pick_next_idx(has_limit bool, limit_ns int) int {
+    $best := -1
+    for i in 0:c.done.len {
+        if c.done[i] { -> }
+        t := c.at_ns[i]
+        if has_limit && t > limit_ns { -> }
+        if best < 0 || t < c.at_ns[best] || (t == c.at_ns[best] && c.ids[i] < c.ids[best]) {
+            best = i
+        }
+    }
+    << best
+}
+
+pub fn (c $&SimClock) advance_ns(delta_ns int) int {
+    $d := delta_ns
+    if d < 0 { d = 0 }
+    target := c.cur_ns + d
+    $fired := 0
+    while true {
+        idx := c.pick_next_idx(true, target)
+        if idx < 0 { <- }
+        c.cur_ns = c.at_ns[idx]
+        c.done[idx] = true
+        cb := c.fns[idx]
+        fired += 1
+        cb()
+    }
+    c.cur_ns = target
+    << fired
+}
+
+pub fn (c $&SimClock) advance_ms(delta_ms int) int {
+    << c.advance_ns(delta_ms * 1000000)
+}
+
+pub fn (c $&SimClock) run_until_idle(max_steps int) int {
+    $lim := max_steps
+    if lim <= 0 { lim = 1024 }
+    $fired := 0
+    while fired < lim {
+        idx := c.pick_next_idx(false, 0)
+        if idx < 0 { <- }
+        c.cur_ns = c.at_ns[idx]
+        c.done[idx] = true
+        cb := c.fns[idx]
+        fired += 1
+        cb()
+    }
+    << fired
+}

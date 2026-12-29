@@ -1,0 +1,276 @@
+@testing
+
+core #runtime/core
+#fmt
+#os
+
+const TAPE_HEX = "0123456789abcdef"
+const TAPE_PRNG_MUL = 2862933555777941757
+const TAPE_PRNG_INC = 3037000493
+const TAPE_MASK_63 = 9223372036854775807
+const TAPE_MAX_SHRINK_PROBES = 512
+
+pub struct Tape {
+    pub raw []u8
+    pub cursor int
+    pub exhausted bool
+}
+
+pub fn tape_from_bytes(data &[]u8) Tape {
+    $buf := []u8{}
+    buf.reserve(data.len)
+    for i in 0:data.len {
+        buf.push(data[i])
+    }
+    << Tape{raw: buf, cursor: 0, exhausted: false}
+}
+
+pub fn tape_from_seed(seed int, len int) Tape {
+    $eff_len := len
+    if eff_len < 0 { eff_len = 0 }
+    $buf := []u8{}
+    buf.reserve(eff_len)
+    $st := (seed ^ 7046029254386353131) & TAPE_MASK_63
+    if st == 0 { st = 123456789 }
+    for _ in 0:eff_len {
+        st = (st * TAPE_PRNG_MUL + TAPE_PRNG_INC) & TAPE_MASK_63
+        buf.push(u8((st >> 33) & 255))
+    }
+    << Tape{raw: buf, cursor: 0, exhausted: false}
+}
+
+pub fn (tp $&Tape) next_byte() int {
+    if tp.cursor >= tp.raw.len {
+        tp.exhausted = true
+        << 0
+    }
+    b := int(tp.raw[tp.cursor]) & 255
+    tp.cursor += 1
+    << b
+}
+
+pub fn (tp $&Tape) next_bool() bool {
+    << (tp.next_byte() & 1) != 0
+}
+
+pub fn (tp $&Tape) int_range(lo int, hi int) int {
+    if hi <= lo { << lo }
+    span := hi - lo + 1
+    $v := 0
+    for i in 0:8 {
+        b := tp.next_byte()
+        if i < 7 {
+            v = v | (b << (i * 8))
+        } else {
+            v = v | ((b & 127) << 56)
+        }
+    }
+    v = v & TAPE_MASK_63
+    if span <= 0 { << lo }
+    << lo + (v % span)
+}
+
+pub fn (tp $&Tape) bytes(max_len int) []u8 {
+    $lim := max_len
+    if lim < 0 { lim = 0 }
+    n := tp.int_range(0, lim)
+    $out := []u8{}
+    out.reserve(n)
+    for _ in 0:n {
+        out.push(u8(tp.next_byte()))
+    }
+    << out
+}
+
+pub fn (tp $&Tape) ascii(max_len int) string {
+    $lim := max_len
+    if lim < 0 { lim = 0 }
+    n := tp.int_range(0, lim)
+    $out := ""
+    core.str_reserve($&out, n)
+    for _ in 0:n {
+        b := 32 + (tp.next_byte() % 95)
+        out.push_byte(b)
+    }
+    << out
+}
+
+pub fn (tp $&Tape) ints(max_len int, lo int, hi int) []int {
+    $lim := max_len
+    if lim < 0 { lim = 0 }
+    n := tp.int_range(0, lim)
+    $out := []int{}
+    out.reserve(n)
+    for _ in 0:n {
+        out.push(tp.int_range(lo, hi))
+    }
+    << out
+}
+
+fn tape_hex_val(ch int) int {
+    if ch >= 48 && ch <= 57 { << ch - 48 }
+    if ch >= 97 && ch <= 102 { << ch - 87 }
+    if ch >= 65 && ch <= 70 { << ch - 55 }
+    << -1
+}
+
+pub fn encode_tape_token(raw &[]u8) string {
+    $out := "xut1_"
+    core.str_reserve($&out, 5 + raw.len * 2)
+    for i in 0:raw.len {
+        b := int(raw[i]) & 255
+        out.push_byte(core.str_byte_fast(&TAPE_HEX, (b >> 4) & 15))
+        out.push_byte(core.str_byte_fast(&TAPE_HEX, b & 15))
+    }
+    << out
+}
+
+pub fn is_valid_tape_token(token &string) bool {
+    if token.len < 5 { << false }
+    if (*token)[0:5] != "xut1_" { << false }
+    hex_len := token.len - 5
+    if (hex_len & 1) != 0 { << false }
+    for i in 5:token.len {
+        if tape_hex_val(core.str_byte_fast(token, i) & 255) < 0 {
+            << false
+        }
+    }
+    << true
+}
+
+pub fn decode_tape_token(token &string) []u8 {
+    $out := []u8{}
+    if !is_valid_tape_token(token) { << out }
+    $i := 5
+    while i + 1 < token.len {
+        hi := tape_hex_val(core.str_byte_fast(token, i) & 255)
+        lo := tape_hex_val(core.str_byte_fast(token, i + 1) & 255)
+        out.push(u8((hi << 4) | lo))
+        i += 2
+    }
+    << out
+}
+
+fn tape_probe_fails(data &[]u8, prop fn($&Tape) bool) bool {
+    $tp := tape_from_bytes(data)
+    << !prop($&tp)
+}
+
+fn tape_slice_without(src &[]u8, pos int, count int) []u8 {
+    $out := []u8{}
+    $cap := src.len - count
+    if cap < 0 { cap = 0 }
+    out.reserve(cap)
+    for i in 0:src.len {
+        if i < pos || i >= pos + count {
+            out.push(src[i])
+        }
+    }
+    << out
+}
+
+fn tape_copy_bytes(src &[]u8, max_n int) []u8 {
+    $lim := src.len
+    if max_n >= 0 && max_n < lim { lim = max_n }
+    $out := []u8{}
+    out.reserve(lim)
+    for i in 0:lim {
+        out.push(src[i])
+    }
+    << out
+}
+
+fn shrink_tape_bytes(initial &[]u8, used_len int, prop fn($&Tape) bool) []u8 {
+    $best := tape_copy_bytes(initial, used_len)
+    $probes := 0
+
+    // Pass A: binary chunk deletion.
+    $changed := true
+    while changed && best.len > 0 && probes < TAPE_MAX_SHRINK_PROBES {
+        changed = false
+        $step := best.len / 2
+        if step < 1 { step = 1 }
+        while step >= 1 && probes < TAPE_MAX_SHRINK_PROBES {
+            $pos := 0
+            while pos + step <= best.len && probes < TAPE_MAX_SHRINK_PROBES {
+                cand := tape_slice_without(&best, pos, step)
+                probes += 1
+                if tape_probe_fails(&cand, prop) {
+                    best = cand
+                    changed = true
+                    <-
+                }
+                pos += step
+            }
+            if changed { <- }
+            if step == 1 { <- }
+            step = step / 2
+        }
+    }
+
+    // Pass B: byte minimization (0, b/2, b-1).
+    $i := 0
+    while i < best.len && probes < TAPE_MAX_SHRINK_PROBES {
+        $cur := int(best[i]) & 255
+        if cur > 0 {
+            $improved := true
+            while improved && cur > 0 && probes < TAPE_MAX_SHRINK_PROBES {
+                improved = false
+                try_vals := [3]int{0, cur / 2, cur - 1}
+                for k in 0:3 {
+                    if probes >= TAPE_MAX_SHRINK_PROBES { <- }
+                    nv := try_vals[k]
+                    if nv >= cur { -> }
+                    $cand := tape_copy_bytes(&best, -1)
+                    cand[i] = u8(nv)
+                    probes += 1
+                    if tape_probe_fails(&cand, prop) {
+                        best = cand
+                        cur = nv
+                        improved = true
+                        <-
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    << best
+}
+
+pub fn check_property_seeded(t $&T, name string, seed int, trials int, prop fn($&Tape) bool) bool {
+    replay := os.lookup_env("XU_TEST_REPLAY")
+    if replay.found && replay.value.len > 0 {
+        tok := replay.value + ""
+        if !is_valid_tape_token(&tok) {
+            t.errorf("property '%s': invalid replay token '%s'", fmt.s(name), fmt.s(tok))
+            << false
+        }
+        raw := decode_tape_token(&tok)
+        $tp := tape_from_bytes(&raw)
+        if !prop($&tp) {
+            t.errorf("property '%s' failed on replay (%dB); replay with: xu test --replay %s", fmt.s(name), fmt.i(raw.len), fmt.s(tok))
+            << false
+        }
+        << true
+    }
+
+    $eff_trials := trials
+    if eff_trials <= 0 { eff_trials = 100 }
+    for i in 0:eff_trials {
+        tape_len := 16 + (i * 112) / eff_trials
+        $tp := tape_from_seed(seed ^ (i * 2654435761 + 17), tape_len)
+        ok := prop($&tp)
+        if !ok {
+            shrunk := shrink_tape_bytes(&tp.raw, tp.cursor, prop)
+            tok := encode_tape_token(&shrunk)
+            t.errorf("property '%s' failed (shrunk to %dB); replay with: xu test --replay %s", fmt.s(name), fmt.i(shrunk.len), fmt.s(tok))
+            << false
+        }
+    }
+    << true
+}
+
+pub fn check_property(t $&T, name string, trials int, prop fn($&Tape) bool) bool {
+    << check_property_seeded(t, name, 494, trials, prop)
+}

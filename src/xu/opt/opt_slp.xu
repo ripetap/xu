@@ -891,11 +891,13 @@ fn slp_fma_pair_legal(
     pos_of &[]int,
     consumed &[]bool,
     pair_mask $&[]bool,
+    addr_taken_loc &[]bool,
     chain_steps &[]SlpFmaStep,
     cs0 int,
     n int,
     cs1 int,
-    n1 int
+    n1 int,
+    sink_out $&[]int
 ) bool {
     if n1 != n { << false }
     $prev_ep := -1
@@ -910,28 +912,15 @@ fn slp_fma_pair_legal(
         if s > 0 && ep <= prev_ep { << false }
         prev_ep = ep
     }
-    // Note: out0 and out1 must differ and have no reader between their min and max final add_pos.
     il0 := cs0 + n - 1
     il1 := cs1 + n - 1
     out0 := chain_steps[il0].add_a
     out1 := chain_steps[il1].add_a
     if out0 == out1 { << false }
-    $last_lo := chain_steps[il0].add_pos
-    $last_hi := chain_steps[il1].add_pos
-    if last_lo > last_hi {
-        tmp_p := last_lo
-        last_lo = last_hi
-        last_hi = tmp_p
-    }
-    for pm in (last_lo + 1):last_hi {
-        pm_ii := seg_iis[pm]
-        if slp_instr_reads(f, &f.instrs[pm_ii], out0) || slp_instr_reads(f, &f.instrs[pm_ii], out1) {
-            << false
-        }
-    }
 
     slp_fma_mark_pair(chain_steps, cs0, cs1, n, pair_mask, true)
-    $ok := slp_fma_def_before(f, def_cnt, def_blk, def_ii, pos_of, consumed, pair_mask, bi, chain_steps[cs0].acc_in, ep0) &&
+    $ok := slp_fma_collect_sink_tail(f, bi, seg_iis, def_cnt, pos_of, consumed, pair_mask, addr_taken_loc, chain_steps, cs0, cs1, n, sink_out) &&
+           slp_fma_def_before(f, def_cnt, def_blk, def_ii, pos_of, consumed, pair_mask, bi, chain_steps[cs0].acc_in, ep0) &&
            slp_fma_def_before(f, def_cnt, def_blk, def_ii, pos_of, consumed, pair_mask, bi, chain_steps[cs1].acc_in, ep0)
     if ok {
         for s in 0:n {
@@ -999,6 +988,7 @@ fn slp_vec_fma_segment(
     uniq_user_ii &[]int,
     pos_of &[]int,
     pair_mask $&[]bool,
+    addr_taken_loc &[]bool,
     pre_head $&[]int,
     pre_tail $&[]int,
     consumed $&[]bool
@@ -1135,7 +1125,8 @@ fn slp_vec_fma_segment(
             if used_chain[cj] { -> }
             cs1 := chain_start[cj]
             n1 := chain_len[cj]
-            if !slp_fma_pair_legal(f, bi, seg_iis, store_at, def_cnt, def_blk, def_ii, pos_of, consumed, pair_mask, &chain_steps, cs0, n, cs1, n1) {
+            $sink_iis := []int{}
+            if !slp_fma_pair_legal(f, bi, seg_iis, store_at, def_cnt, def_blk, def_ii, pos_of, consumed, pair_mask, addr_taken_loc, &chain_steps, cs0, n, cs1, n1, $&sink_iis) {
                 ->
             }
             used_chain[ci] = true
@@ -1262,6 +1253,13 @@ fn slp_vec_fma_segment(
                     ex1.d = 2
                     ex1.line = line
                     slp_push_before(f, pre_head, pre_tail, ep, ex1)
+
+                    for ski in 0:sink_iis.len {
+                        sii := sink_iis[ski]
+                        s_copy := ~f.instrs[sii]
+                        slp_push_before(f, pre_head, pre_tail, ep, s_copy)
+                        consumed[sii] = true
+                    }
                 }
 
                 s0 := &chain_steps[i0]
@@ -1315,12 +1313,17 @@ fn slp_vec_fma_chains(f $&mir.MFn) bool {
         consumed.push(false)
         pair_mask.push(false)
     }
+    $addr_taken_loc := []bool{}
+    for _ in 0:f.locals.len { addr_taken_loc.push(false) }
 
     for bi in 0:f.blocks.len {
         $ii := f.blocks[bi].head
         while ii >= 0 {
             ins := &f.instrs[ii]
             k := ins.kind
+            if k == mir.MI_ADDR && ins.b >= 0 && ins.b < addr_taken_loc.len {
+                addr_taken_loc[ins.b] = true
+            }
             if opt_defines_all(k) && ins.a >= 0 && ins.a < nt {
                 def_cnt[ins.a] = def_cnt[ins.a] + 1
                 def_blk[ins.a] = bi
@@ -1423,7 +1426,7 @@ fn slp_vec_fma_chains(f $&mir.MFn) bool {
             seg_hi := seg_end - 1
             seg_start = seg_end
             if seg_hi - seg_lo + 1 < 32 { -> }
-            if slp_vec_fma_segment(f, bi, &seg_iis, seg_lo, seg_hi, &store_at, &def_cnt, &def_blk, &def_ii, &use_cnt, &uniq_user_ii, &pos_of, $&pair_mask, $&pre_head, $&pre_tail, $&consumed) {
+            if slp_vec_fma_segment(f, bi, &seg_iis, seg_lo, seg_hi, &store_at, &def_cnt, &def_blk, &def_ii, &use_cnt, &uniq_user_ii, &pos_of, $&pair_mask, &addr_taken_loc, $&pre_head, $&pre_tail, $&consumed) {
                 blk_changed = true
             }
         }

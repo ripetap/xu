@@ -314,7 +314,7 @@ fn version_loop_dbg_c(f $&mir.MFn, lp &mir.LoopInfo, addr_taken &[]bool, vec boo
                 if dbg { bce_log(f, h, dline, "REJECT:call_ind") }
                 << false
             }
-            if ins.kind == mir.MI_CALL && !is_panic_call(f, &ins) {
+            if ins.kind == mir.MI_CALL && !is_panic_call(f, &ins) && !opt_is_pure_bits_call(f, &ins) {
                 if !is_str_push_byte_call(f, &ins) {
                     if dbg { bce_log(f, h, dline, "REJECT:call:" + mir.mfn_sval(f, ins.sym)) }
                     << false

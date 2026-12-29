@@ -1,0 +1,69 @@
+@runtime/core
+
+// Runtime timing, test report, and optional heap allocation counter helpers.
+
+fn rt_note_alloc(bytes int) {
+    g := rt_globals()
+    if rt_load(g + G_ALLOC_TRACK * 8, 8) == 0 {
+        <<
+    }
+    mt := rt_mt_active()
+    if mt { spin_lock(G_HEAP_LOCK) }
+    rt_store(g + G_ALLOC_COUNT * 8, 8, rt_load(g + G_ALLOC_COUNT * 8, 8) + 1)
+    rt_store(g + G_ALLOC_BYTES * 8, 8, rt_load(g + G_ALLOC_BYTES * 8, 8) + bytes)
+    if mt { spin_unlock(G_HEAP_LOCK) }
+}
+
+pub fn heap_track_set(enabled bool) {
+    g := rt_globals()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_HEAP_LOCK) }
+    if enabled {
+        rt_store(g + G_ALLOC_TRACK * 8, 8, 1)
+    } else {
+        rt_store(g + G_ALLOC_TRACK * 8, 8, 0)
+    }
+    if mt { spin_unlock(G_HEAP_LOCK) }
+}
+
+pub fn heap_reset_stats() {
+    g := rt_globals()
+    mt := rt_mt_active()
+    if mt { spin_lock(G_HEAP_LOCK) }
+    rt_store(g + G_ALLOC_COUNT * 8, 8, 0)
+    rt_store(g + G_ALLOC_BYTES * 8, 8, 0)
+    if mt { spin_unlock(G_HEAP_LOCK) }
+}
+
+pub fn heap_allocs() int {
+    g := rt_globals()
+    << rt_load(g + G_ALLOC_COUNT * 8, 8)
+}
+
+pub fn heap_bytes() int {
+    g := rt_globals()
+    << rt_load(g + G_ALLOC_BYTES * 8, 8)
+}
+
+pub fn test_mono_ns() int {
+    << host_now_ns()
+}
+
+pub fn test_write_report(path string, data string) {
+    if path.len == 0 {
+        <<
+    }
+    zc := host_cstr(rt_addr(&path))
+    if zc == 0 {
+        <<
+    }
+    fd := host_open(zc, host_o_trunc_write() | host_o_cloexec(), 420)
+    free(zc)
+    if fd < 0 {
+        <<
+    }
+    if data.len > 0 {
+        _ := host_write_all(fd, desc_ptr(rt_addr(&data)), data.len)
+    }
+    _ := host_close(fd)
+}

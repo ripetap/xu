@@ -1,0 +1,349 @@
+@xu/driver
+
+core #runtime/core
+#os
+#sort
+#xu/ast
+#xu/frontend
+#xu/pkgmgr
+
+fn guide_topics() []string {
+    $ts := []string{}
+    ts.push("overview")
+    ts.push("syntax")
+    ts.push("memory")
+    ts.push("errors")
+    ts.push("concurrency")
+    ts.push("testing")
+    ts.push("caps")
+    ts.push("std")
+    ts.push("skill")
+    << ts
+}
+
+pub fn print_guide_help() {
+    println("usage: xu guide [options] [topic]")
+    println("")
+    println("Print offline quick-reference cards and anti-hallucination rules for humans and AI agents.")
+    println("")
+    println("Topics:")
+    println("  overview     1-screen quickstart and essential anti-hallucination rules (default)")
+    println("  syntax       declarations, structs, enums, struct@, generics, comptime, match")
+    println("  memory       ownership inference, &T/$&T, split_mut, @obligation, @noalloc, unsafe")
+    println("  errors       >> throw, >>> propagate, >>> (err) { ... } handler, err.msg()")
+    println("  concurrency  xu coroutines, chan T{cap: N}, xu.scope, select, sync.Shared#T")
+    println("  testing      test.<name>.xu, Tape properties, SimClock, alloc budgets, --cached/--failed")
+    println("  caps         module capability surface, --report-caps, deny_caps/dep_deny_caps/allow_caps")
+    println("  std          categorized standard library index and xu std --sig lookup tips")
+    println("  skill        complete offline SKILL.md document for coding agents")
+    println("")
+    println("Options:")
+    println("  --list       list available guide topics")
+    println("  --json       emit topic list or guide content as JSON")
+    println("  -h, --help   show this help message")
+}
+
+fn guide_overview() string {
+    << "# Xu Quick Guide (offline anti-hallucination card)\n" +
+        "\n" +
+        "Xu is a zero-GC, self-hosted AOT systems language with inferred ownership and M:N coroutines.\n" +
+        "\n" +
+        "## Write This (Not That)\n" +
+        "  fn add(a int, b int) int        // NO colons in params/fields (not a: int)\n" +
+        "  \$x := 0; x = x + 1             // \$ marks mutable bindings (not let mut)\n" +
+        "  &T / \$&T                        // shared / exclusive borrows (no 'a lifetimes)\n" +
+        "  << val                          // return (not return val)\n" +
+        "  >> errors.new(\"msg\")            // throw error (not throw)\n" +
+        "  v := f() >>>                    // propagate error to caller\n" +
+        "  v := f() >>> (err) { ... }      // handle error at call site; text: err.msg()\n" +
+        "  <- / -> / <<< code              // break / continue / exit process\n" +
+        "  #strings, #net/http             // stdlib imports with leading #\n" +
+        "  const LIMIT = 64                // UPPER_SNAKE_CASE, top-of-file above fn/struct\n" +
+        "  \"hi \${name}\"                    // interpolation; bare \$ stays literal\n" +
+        "  xu worker(ch); ch <- v; <-ch    // M:N coroutine & typed chan T{cap: N}\n" +
+        "  @obligation / @noalloc          // linear contract (XU024) / zero-alloc check (XU025)\n" +
+        "\n" +
+        "## Agent Workflow Commands\n" +
+        "  xu check --diag-format=json .   // structured JSON diagnostics\n" +
+        "  xu check --report-caps .        // module capability audit\n" +
+        "  xu std --sig strings            // 1-line compact stdlib signatures\n" +
+        "  xu doc --sig --public ./pkg     // 1-line compact project signatures\n" +
+        "  xu test --cached --failed .     // incremental TIA test loop\n" +
+        "  xu cbind --from-c foo.h -o b.xu // zero-Clang C header -> Xu FFI bindings\n" +
+        "  xu guide <topic>                // topics: syntax memory errors concurrency testing caps std skill\n"
+}
+
+fn guide_syntax() string {
+    << "# Xu Syntax Reference\n" +
+        "\n" +
+        "## Module & Declarations\n" +
+        "  @main                           // executable entry (or @pkg/name for library)\n" +
+        "  #errors                         // stdlib import; alias: fmt_pkg #fmt\n" +
+        "  pub const MAX_ITEMS = 128       // must precede fn/struct/enum/struct@/let\n" +
+        "  pub struct Point { pub x int, pub y int }\n" +
+        "  pub enum Result#T { Ok(T), Err(string) }\n" +
+        "  pub struct@ Reader { fn read(int) string }\n" +
+        "  pub fn (p &Point) dist2() int { << p.x * p.x + p.y * p.y }\n" +
+        "\n" +
+        "## Generics & Comptime\n" +
+        "  fn max_val#T(a T, b T) T { if a > b { << a } << b }\n" +
+        "  if const ... / for const ... / @fields(T) / field_get / field_set\n" +
+        "\n" +
+        "## Control Flow\n" +
+        "  for i in 0:n { ... }            // half-open range [0, n)\n" +
+        "  while cond { if done { <- } -> }\n" +
+        "  match v { 0 => ..., else => ... }\n" +
+        "  << expr / >> err / <<< code\n"
+}
+
+fn guide_memory() string {
+    << "# Xu Memory & Ownership Model\n" +
+        "\n" +
+        "- Zero GC, deterministic scope drops, no manual 'a lifetime annotations.\n" +
+        "- Bindings are immutable by default; \$x := v allows reassignment.\n" +
+        "- Borrows: &x (shared read-only), \$&x (exclusive mutable); ~x clones.\n" +
+        "- Disjoint struct field borrows: rx := \$&s.rx; tx := \$&s.tx coexist safely.\n" +
+        "- Non-owning slice split: sp := buf.split_mut(mid) yields disjoint [\$]T views.\n" +
+        "- @obligation struct Guard { ... }: must be consumed by a value-receiver method\n" +
+        "  on every control-flow path (missing discharge -> diagnostic XU024).\n" +
+        "- @acquire / @release: annotate linear FFI resource handles.\n" +
+        "- @noalloc fn/method: compile-time check rejecting heap allocations, dynamic\n" +
+        "  slice/map/chan literals, string concat, ~clone on heap types, xu spawns, and\n" +
+        "  calls to non-@noalloc or indirect functions (violation -> diagnostic XU025).\n" +
+        "- Low-level escape hatch: *raw T, volatile_read/write inside unsafe { ... }.\n"
+}
+
+fn guide_errors() string {
+    << "# Xu Error Handling\n" +
+        "\n" +
+        "Xu does not use exceptions, try/catch, Result<T,E>?, or if err != nil.\n" +
+        "Legacy `or (err)` syntax was removed; use `>>>` instead.\n" +
+        "\n" +
+        "  #errors\n" +
+        "  fn parse_pos(s string) int {\n" +
+        "      if s.len == 0 { >> errors.new(\"empty input\") }\n" +
+        "      << s.len\n" +
+        "  }\n" +
+        "  fn wrap(s string) int {\n" +
+        "      n := parse_pos(s) >>>       // propagate error to caller\n" +
+        "      << n * 2\n" +
+        "  }\n" +
+        "  fn main() int {\n" +
+        "      n := wrap(\"\") >>> (err) {\n" +
+        "          println(err.msg())      // extract error message string\n" +
+        "          << 1\n" +
+        "      }\n" +
+        "      println(\"\${n}\")\n" +
+        "      << 0\n" +
+        "  }\n"
+}
+
+fn guide_concurrency() string {
+    << "# Xu Concurrency\n" +
+        "\n" +
+        "- Colorless M:N multi-core scheduler (16 KiB bounded micro-coroutines).\n" +
+        "- Spawn: xu worker(arg1, arg2)    // never `go worker(...)`\n" +
+        "- Channels: ch := chan int{cap: 4}; ch <- 42; v := <-ch\n" +
+        "- Structured scope: xu.scope { ... } waits for all spawned child tasks.\n" +
+        "- Disjoint parallel mutation: sp := batch.split_mut(mid) inside xu.scope.\n" +
+        "- Shared atomic handle: sync.Shared#T from #sync.\n" +
+        "- Multi-channel wait: select { ... }.\n"
+}
+
+fn guide_testing() string {
+    << "# Xu Testing & Verification\n" +
+        "\n" +
+        "Place tests in test.<name>.xu with @main and parameterless `fn test_*()`.\n" +
+        "\n" +
+        "## CLI Flags\n" +
+        "  xu test test.foo.xu -v              // verbose per-test output\n" +
+        "  xu test -run pattern test.foo.xu    // substring filter\n" +
+        "  xu test --cached test.foo.xu        // skip pure unchanged tests via call-graph hash\n" +
+        "  xu test --failed test.foo.xu        // rerun only failures from previous run\n" +
+        "  xu test --slowest 5 test.foo.xu     // print top 5 slowest tests\n" +
+        "  xu test --replay xut1_... test.xu   // deterministically replay shrunk Tape failure\n" +
+        "\n" +
+        "## #testing Helpers\n" +
+        "  testing.allocs_per_run(runs, f)     // runtime heap allocation count per call\n" +
+        "  testing.measure_allocs(runs, f)     // AllocStats { allocs, bytes } per call\n" +
+        "  t.assert_noalloc(\"hot\", f)          // fail if f performs any heap allocation\n" +
+        "  t.assert_allocs(\"cap\", max_a, max_b, f)\n" +
+        "  testing.check_property(\$&t, \"p\", 100, fn(tp \$&testing.Tape) bool { ... })\n" +
+        "  testing.sim_clock()                 // deterministic virtual timer queue (no sleeps)\n" +
+        "  fstest.map_fs()                     // in-memory filesystem (#testing/fstest)\n"
+}
+
+fn guide_caps() string {
+    << "# Xu Capability Policy & Supply-Chain Security\n" +
+        "\n" +
+        "Capabilities tracked per module:\n" +
+        "  ffi, asm, raw-ptr, io/fs, io/proc, io/net, io (fs+proc+net), concurrency, all, none\n" +
+        "\n" +
+        "## Auditing & CLI Gates\n" +
+        "  xu check --report-caps .                      // text module capability report\n" +
+        "  xu check --report-caps --diag-format=json .   // JSON capability report\n" +
+        "  xu check --deny-cap ffi,asm,io/net .          // global absolute ceiling\n" +
+        "\n" +
+        "## Root xu.xun Manifest Keys\n" +
+        "  deny_caps: \"asm,raw-ptr\"            // denied across all modules\n" +
+        "  dep_deny_caps: \"ffi,asm,raw-ptr,io/net,io/proc\"  // denied for non-root deps\n" +
+        "  allow_caps:\n" +
+        "      my_net_dep: \"io/net\"            // explicit carve-out ceiling for that dep\n"
+}
+
+fn guide_std() string {
+    << "# Xu Standard Library Map\n" +
+        "\n" +
+        "  Core/Data:    #strings, #bytes, #bytes/span, #strconv, #sort, #slices, #maps, #container/arena, #container/soa\n" +
+        "  I/O/OS:       #io, #io/fs, #bufio, #os, #os/exec, #path/filepath, #flag, #context, #time, #timer\n" +
+        "  Formats:      #encoding/json, #encoding/xun, #encoding/hex, #encoding/base64, #compress/*, #archive/*\n" +
+        "  Net/Crypto:   #net, #net/http, crypto/*, #hash/*, #xacp\n" +
+        "  Concurrency:  #sync, #sync/pool, #rate\n" +
+        "  AI/Compute:   #simd, #tile, #tensor, #math, #gpu\n" +
+        "  UI/Media:     #ui, #window, #image, #audio, #media\n" +
+        "  Testing:      #testing, #testing/fstest, #testing/iotest\n" +
+        "  Bare-Metal:   #core/* (arch, sync, task, mmu, pci, nvme, ahci, xhci, virtio, uefi, uart, ...)\n" +
+        "\n" +
+        "Inspect exact signatures offline:\n" +
+        "  xu std                              // list all stdlib packages\n" +
+        "  xu std --sig strings                // 1-line compact public signatures for #strings\n" +
+        "  xu doc --sig --public ./src/my_pkg  // 1-line compact signatures for local package\n"
+}
+
+fn guide_skill() string {
+    << "---\n" +
+        "name: xu\n" +
+        "description: Write, check, test, and inspect Xu (.xu) code using the local offline xu toolchain.\n" +
+        "---\n" +
+        "\n" +
+        "# Xu Coding Agent Skill\n" +
+        "\n" +
+        "## Fast Inner Loop\n" +
+        "1. Look up exact APIs first: `xu std --sig <pkg>` or `xu doc --sig --public <path>`.\n" +
+        "2. Edit `.xu` files following the rules below.\n" +
+        "3. Verify with `xu check --diag-format=json <path>` and `xu test --cached <test.xu>`.\n" +
+        "4. On test failures, iterate with `xu test --failed <test.xu>` or `--replay xut1_...`.\n" +
+        "5. Before finishing, run `xu check --report-caps <path>` and `xu lint <path>`.\n" +
+        "\n" +
+        "## Essential Rules (Never Violate)\n" +
+        "- No colons in declarations: write `fn f(a int, b &string) int`, never `a: int`.\n" +
+        "- Mutable bindings use `\$x := val`; reassignment uses `x = new_val` (no `let mut`).\n" +
+        "- Shared borrow `&T`, exclusive borrow `\$&T`, clone `~x`. No `'a` lifetime syntax.\n" +
+        "- Control flow: `<<` return, `>>` throw, `>>>` propagate, `>>> (err) { ... }` catch, `<-` break, `->` continue, `<<<` exit.\n" +
+        "- Never write `return`, `break`, `continue`, `throw`, `go`, `defer`, `try`, `if err != nil`, or `or (err)`.\n" +
+        "- Error text comes from `err.msg()`.\n" +
+        "- Imports start with `#` (e.g. `#strings`, `#errors`).\n" +
+        "- Module `const` / `pub const` must be `UPPER_SNAKE_CASE` at top of file above `fn`/`struct`/`enum`/`struct@`/`let`.\n" +
+        "- Double-quoted interpolation is `\${name}`; bare `\$` is literal.\n" +
+        "- Concurrency uses `xu f(...)`, `chan T{cap: N}`, `ch <- v`, `<-ch`, and `xu.scope { ... }`.\n" +
+        "- Use `@obligation` for must-release resources (XU024) and `@noalloc` for zero-alloc hot paths (XU025).\n" +
+        "\n" +
+        "## More Offline Cards\n" +
+        "Run `xu guide overview|syntax|memory|errors|concurrency|testing|caps|std`.\n"
+}
+
+fn guide_text(topic &string) string {
+    if *topic == "" || *topic == "overview" { << guide_overview() }
+    if *topic == "syntax" { << guide_syntax() }
+    if *topic == "memory" { << guide_memory() }
+    if *topic == "errors" { << guide_errors() }
+    if *topic == "concurrency" { << guide_concurrency() }
+    if *topic == "testing" { << guide_testing() }
+    if *topic == "caps" { << guide_caps() }
+    if *topic == "std" { << guide_std() }
+    if *topic == "skill" { << guide_skill() }
+    << ""
+}
+
+pub fn run_guide(args &[]string) int {
+    empty := []string{}
+    if has_help_flag(args, 2, false, &empty) {
+        print_guide_help()
+        << 0
+    }
+    $list_mode := false
+    $json_mode := false
+    $topic := "overview"
+    $has_topic := false
+    for i in 2:args.len {
+        arg := ~args[i]
+        if arg == "--list" {
+            list_mode = true
+        } else if arg == "--json" {
+            json_mode = true
+        } else if arg.len > 0 && arg[0] == 45 {
+            eprintln("xu guide: unknown option '" + arg + "'")
+            << 1
+        } else if has_topic {
+            eprintln("xu guide: unexpected argument '" + arg + "'")
+            << 1
+        } else {
+            topic = arg
+            has_topic = true
+        }
+    }
+    if list_mode {
+        topics := guide_topics()
+        if json_mode {
+            $out := "{\"topics\":["
+            for ti in 0:topics.len {
+                if ti > 0 { out = out + "," }
+                out = out + "\"" + json_escape(&topics[ti]) + "\""
+            }
+            out = out + "]}"
+            println(out)
+            << 0
+        }
+        for ti in 0:topics.len {
+            println(topics[ti])
+        }
+        << 0
+    }
+    body := guide_text(&topic)
+    if body.len == 0 {
+        eprintln("xu guide: unknown topic '" + topic + "' (available: overview, syntax, memory, errors, concurrency, testing, caps, std, skill)")
+        << 1
+    }
+    if json_mode {
+        println("{\"topic\":\"" + json_escape(&topic) + "\",\"content\":\"" + json_escape(&body) + "\"}")
+        << 0
+    }
+    if body[body.len - 1] == 10 {
+        println(body[0:body.len - 1])
+    } else {
+        println(body)
+    }
+    << 0
+}
+
+pub fn emit_pkg_signatures(pkg_rel &string, dir &string, public_only bool, out $&string) bool {
+    $files := []string{}
+    if !pkgmgr.collect_sources(dir, $&files) {
+        << false
+    }
+    sort.strings($&files)
+    $decls := ""
+    for fi in 0:files.len {
+        path := files[fi] + ""
+        raw := os.read(path + "") >>> (err) {
+            _ := err
+            ->
+        }
+        buf := frontend.parse_buffer(raw, path)
+        if !buf.parse_ok { -> }
+        for di in 0:buf.decls.len {
+            d := buf.decls[di].node_idx
+            k := buf.prog.nodes[d].kind
+            if public_only && (buf.prog.nodes[d].ival & 1) == 0 && k != ast.NK_INTERFACE {
+                ->
+            }
+            sig := frontend.decl_compact_sig(&buf.prog, d, public_only)
+            decls.push_str(sig + "\n")
+        }
+    }
+    if decls.len == 0 {
+        << false
+    }
+    out.push_str("#" + *pkg_rel + "\n" + decls)
+    << true
+}

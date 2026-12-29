@@ -1,0 +1,689 @@
+@xu/driver
+
+core #runtime/core
+#os
+#sort
+#xu/ast
+#xu/ds
+
+const TC_PRIME_1 = 1099511628211
+const TC_PRIME_2 = 2862933555777941757
+const TC_OFF_1 = 3037000493
+const TC_OFF_2 = 7046029254386353131
+const TC_HEX_DIGITS = "0123456789abcdef"
+
+struct TestCachePlan {
+    suite_key string
+    names []string
+    fps []string
+    cacheable []bool
+}
+
+struct TestLedger {
+    pass_names []string
+    pass_fps []string
+    pass_durs []int
+    fail_names []string
+}
+
+struct TestRunRecord {
+    status string
+    dur_ns int
+    name string
+}
+
+fn tc_mix(h $&int, prime int, v int) {
+    *h = (*h ^ v) * prime
+}
+
+fn tc_mix_str(h1 $&int, h2 $&int, s &string) {
+    tc_mix(h1, TC_PRIME_1, s.len)
+    tc_mix(h2, TC_PRIME_2, s.len)
+    for i in 0:s.len {
+        b := core.str_byte_fast(s, i) & 255
+        tc_mix(h1, TC_PRIME_1, b)
+        tc_mix(h2, TC_PRIME_2, b ^ (i & 255))
+    }
+    tc_mix(h1, TC_PRIME_1, 255)
+    tc_mix(h2, TC_PRIME_2, 171)
+}
+
+fn tc_hex64(v int) string {
+    $out := ""
+    $sh := 60
+    while sh >= 0 {
+        nib := (v >> sh) & 15
+        out.push_byte(core.str_byte_fast(&TC_HEX_DIGITS, nib))
+        sh -= 4
+    }
+    << out
+}
+
+fn tc_fmt_hash(h1 int, h2 int) string {
+    << tc_hex64(h1) + tc_hex64(h2)
+}
+
+fn tc_norm_mod(raw &string) string {
+    if raw.len == 0 { << "main" }
+    << core.str_clone_ref(raw)
+}
+
+fn tc_last_seg(path &string) string {
+    $cut := 0
+    for i in 0:path.len {
+        b := core.str_byte_fast(path, i) & 255
+        if b == 47 || b == 92 { cut = i + 1 }
+    }
+    if cut >= path.len { << core.str_clone_ref(path) }
+    << core.str_slice_ref(path, cut, path.len)
+}
+
+fn tc_is_impure_import_path(path &string) bool {
+    if *path == "os" || *path == "os/exec" || *path == "syscall" || *path == "ffi" || *path == "time" ||
+       *path == "net" || *path == "crypto/rand" || *path == "math/rand" || *path == "io/fs" {
+        << true
+    }
+    if path.len > 4 && (*path)[0:4] == "net/" { << true }
+    << false
+}
+
+fn tc_is_impure_builtin_call(nm &string) bool {
+    << *nm == "read_file" || *nm == "write_file" || *nm == "read_dir" || *nm == "exit" ||
+       *nm == "args" || *nm == "getenv" || *nm == "now_ns" || *nm == "now_ms"
+}
+
+fn tc_is_impure_method_name(nm &string) bool {
+    << *nm == "temp_dir" || *nm == "setenv"
+}
+
+fn tc_stk_push2(stk $&[]int, skip_nxt $&[]bool, sp $&int, ni int, sn bool) {
+    if *sp < stk.len {
+        stk[*sp] = ni
+        skip_nxt[*sp] = sn
+    } else {
+        stk.push(ni)
+        skip_nxt.push(sn)
+    }
+    *sp += 1
+}
+
+fn tc_stk_push1(stk $&[]int, sp $&int, ni int) {
+    if *sp < stk.len {
+        stk[*sp] = ni
+    } else {
+        stk.push(ni)
+    }
+    *sp += 1
+}
+
+fn tc_hash_node_tree(p &ast.Program, root int, h1 $&int, h2 $&int, skip_root_next bool) {
+    if root < 0 || root >= p.nodes.len { << }
+    $stk := []int{}
+    $skip_nxt := []bool{}
+    $sp := 0
+    tc_stk_push2($&stk, $&skip_nxt, $&sp, root, skip_root_next)
+    $steps := 0
+    max_steps := p.nodes.len * 4 + 64
+    while sp > 0 && steps < max_steps {
+        steps += 1
+        sp -= 1
+        ni := stk[sp]
+        sn := skip_nxt[sp]
+        if ni < 0 || ni >= p.nodes.len { -> }
+        n := &p.nodes[ni]
+        tc_mix(h1, TC_PRIME_1, n.kind)
+        tc_mix(h2, TC_PRIME_2, n.kind ^ 31)
+        tc_mix(h1, TC_PRIME_1, n.ival)
+        tc_mix(h2, TC_PRIME_2, n.ival)
+        if n.sval.len > 0 { tc_mix_str(h1, h2, &n.sval) }
+        if n.sval2.len > 0 { tc_mix_str(h1, h2, &n.sval2) }
+        if !sn && n.next >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.next, false) }
+        if n.e >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.e, false) }
+        if n.d >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.d, false) }
+        if n.c >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.c, false) }
+        if n.b >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.b, false) }
+        if n.a >= 0 { tc_stk_push2($&stk, $&skip_nxt, $&sp, n.a, false) }
+    }
+}
+
+fn tc_env_sig(files &[]string, target_code int, no_opt bool, flag_fast bool, flag_tf bool, flag_tfm bool, short_mode bool, cfgs &[]string) string {
+    $h1 := TC_OFF_1
+    $h2 := TC_OFF_2
+    self_h := fn_cache_self_exe_hash()
+    tc_mix_str($&h1, $&h2, &self_h)
+    tc_mix($&h1, TC_PRIME_1, target_code)
+    tc_mix($&h2, TC_PRIME_2, target_code)
+    $flags := 0
+    if no_opt { flags = flags | 1 }
+    if flag_fast { flags = flags | 2 }
+    if flag_tf { flags = flags | 4 }
+    if flag_tfm { flags = flags | 8 }
+    if short_mode { flags = flags | 16 }
+    tc_mix($&h1, TC_PRIME_1, flags)
+    tc_mix($&h2, TC_PRIME_2, flags ^ 105)
+    $sorted_cfgs := []string{}
+    for i in 0:cfgs.len { sorted_cfgs.push(~cfgs[i]) }
+    sort.strings($&sorted_cfgs)
+    for i in 0:sorted_cfgs.len { tc_mix_str($&h1, $&h2, &sorted_cfgs[i]) }
+    << tc_fmt_hash(h1, h2)
+}
+
+fn tc_suite_key(files &[]string, env_sig &string) string {
+    $h1 := TC_OFF_1
+    $h2 := TC_OFF_2
+    tc_mix_str($&h1, $&h2, env_sig)
+    $abs_files := []string{}
+    for i in 0:files.len {
+        ap := abs_path(&files[i])
+        abs_files.push(ap)
+    }
+    sort.strings($&abs_files)
+    for i in 0:abs_files.len {
+        tc_mix_str($&h1, $&h2, &abs_files[i])
+    }
+    << tc_fmt_hash(h1, h2)
+}
+
+fn tc_add_edge(edge_from $&[]int, edge_to $&[]int, src int, dst int) {
+    if src < 0 || dst < 0 || src == dst { << }
+    edge_from.push(src)
+    edge_to.push(dst)
+}
+
+fn tc_lookup_import_path(p &ast.Program, mod_id &string, alias &string) string {
+    for k in 0:p.imp_path.len {
+        if k >= p.imp_owner.len { <- }
+        owner := tc_norm_mod(&p.imp_owner[k])
+        if owner != *mod_id { -> }
+        $eff := ""
+        if k < p.imp_alias.len && p.imp_alias[k].len > 0 {
+            eff = core.str_clone_ref(&p.imp_alias[k])
+        } else {
+            eff = tc_last_seg(&p.imp_path[k])
+        }
+        if eff == *alias {
+            << core.str_clone_ref(&p.imp_path[k])
+        }
+    }
+    << ""
+}
+
+fn test_cache_analyze(p &ast.Program, run_pattern &string, files &[]string, target_code int, no_opt bool, flag_fast bool, flag_tf bool, flag_tfm bool, short_mode bool, cfgs &[]string) TestCachePlan {
+    env_sig := tc_env_sig(files, target_code, no_opt, flag_fast, flag_tf, flag_tfm, short_mode, cfgs)
+    suite_key := tc_suite_key(files, &env_sig)
+
+    nd := p.decls.len
+    $decl_hash1 := []int{}
+    $decl_hash2 := []int{}
+    $decl_mod := []string{}
+    $decl_name := []string{}
+    $decl_kind := []int{}
+    $decl_impure := []bool{}
+    $decl_is_method := []bool{}
+    $mod_name_map := ds.new_strmap()
+    $any_fn_names := []string{}
+    $any_fn_heads := []int{}
+    $any_fn_next := []int{}
+    $any_fn_map := ds.new_strmap()
+    $extern_map := ds.new_strmap()
+
+    for fi in 0:p.ffi_nodes.len {
+        f := p.ffi_nodes[fi]
+        if f < 0 || f >= p.nodes.len { -> }
+        d := p.nodes[f].a
+        if d < 0 || d >= p.nodes.len { -> }
+        iv := p.nodes[f].ival
+        if p.nodes[d].kind == ast.NK_FN && p.nodes[d].c < 0 && (iv & ast.FFI_META) == 0 {
+            enm := tc_norm_mod(&p.nodes[d].sval2) + "::" + p.nodes[d].sval
+            extern_map.put(enm, 1)
+        }
+    }
+
+    for di in 0:nd {
+        d := p.decls[di]
+        n := &p.nodes[d]
+        mod := tc_norm_mod(&n.sval2)
+        nm := core.str_clone_ref(&n.sval)
+        $h1 := TC_OFF_1
+        $h2 := TC_OFF_2
+        tc_mix_str($&h1, $&h2, &mod)
+        tc_hash_node_tree(p, d, $&h1, $&h2, true)
+        decl_hash1.push(h1)
+        decl_hash2.push(h2)
+        decl_mod.push(~mod)
+        decl_name.push(~nm)
+        decl_kind.push(n.kind)
+        $is_meth := false
+        $imp := false
+        if n.kind == ast.NK_EXTERN_VAR {
+            imp = true
+        }
+        if n.kind == ast.NK_FN {
+            if n.d >= 0 { is_meth = true }
+            if n.c < 0 { imp = true }
+            ek := mod + "::" + nm
+            if extern_map.lookup(&ek) >= 0 { imp = true }
+        }
+        decl_is_method.push(is_meth)
+        decl_impure.push(imp)
+        key := mod + "::" + nm
+        if mod_name_map.lookup(&key) < 0 {
+            mod_name_map.put(key, di)
+        }
+        $ai := any_fn_map.lookup(&nm)
+        if ai < 0 {
+            ai = any_fn_names.len
+            any_fn_map.put(~nm, ai)
+            any_fn_names.push(~nm)
+            any_fn_heads.push(-1)
+        }
+        any_fn_next.push(any_fn_heads[ai])
+        any_fn_heads[ai] = di
+    }
+
+    // Build dependency edges (call & identifier references) and direct impurity.
+    $edge_from := []int{}
+    $edge_to := []int{}
+    for di in 0:nd {
+        if decl_kind[di] != ast.NK_FN { -> }
+        d := p.decls[di]
+        body := p.nodes[d].c
+        if body < 0 { -> }
+        mod := &decl_mod[di]
+        $stk := []int{}
+        $sp := 0
+        tc_stk_push1($&stk, $&sp, body)
+        $steps := 0
+        max_steps := p.nodes.len * 3 + 64
+        while sp > 0 && steps < max_steps {
+            steps += 1
+            sp -= 1
+            ni := stk[sp]
+            if ni < 0 || ni >= p.nodes.len { -> }
+            n := &p.nodes[ni]
+            k := n.kind
+            if k == ast.NK_INLINE_ASM || k == ast.NK_EXTERN_VAR {
+                decl_impure[di] = true
+            } else if k == ast.NK_CALL {
+                cnm := &n.sval
+                if tc_is_impure_builtin_call(cnm) {
+                    decl_impure[di] = true
+                } else {
+                    same_k := *mod + "::" + *cnm
+                    ti := mod_name_map.lookup(&same_k)
+                    if ti >= 0 {
+                        tc_add_edge($&edge_from, $&edge_to, di, ti)
+                    }
+                    ai := any_fn_map.lookup(cnm)
+                    if ai >= 0 && ti < 0 {
+                        $cur := any_fn_heads[ai]
+                        while cur >= 0 {
+                            if decl_kind[cur] == ast.NK_FN {
+                                tc_add_edge($&edge_from, $&edge_to, di, cur)
+                            }
+                            cur = any_fn_next[cur]
+                        }
+                    }
+                }
+            } else if k == ast.NK_METHOD_CALL {
+                mnm := &n.sval
+                if tc_is_impure_method_name(mnm) {
+                    decl_impure[di] = true
+                }
+                $matched_imp := false
+                if n.a >= 0 && n.a < p.nodes.len {
+                    na := n.a
+                    if p.nodes[na].kind == ast.NK_IDENT {
+                        alias := &p.nodes[na].sval
+                        imp_path := tc_lookup_import_path(p, mod, alias)
+                        if imp_path.len > 0 {
+                            matched_imp = true
+                            if tc_is_impure_import_path(&imp_path) {
+                                decl_impure[di] = true
+                            } else {
+                                qk := imp_path + "::" + *mnm
+                                qti := mod_name_map.lookup(&qk)
+                                if qti >= 0 {
+                                    tc_add_edge($&edge_from, $&edge_to, di, qti)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !matched_imp {
+                    ai := any_fn_map.lookup(mnm)
+                    if ai >= 0 {
+                        $cur := any_fn_heads[ai]
+                        while cur >= 0 {
+                            if decl_kind[cur] == ast.NK_FN && decl_is_method[cur] {
+                                tc_add_edge($&edge_from, $&edge_to, di, cur)
+                            }
+                            cur = any_fn_next[cur]
+                        }
+                    }
+                }
+            } else if k == ast.NK_IDENT || k == ast.NT_NAMED || k == ast.NK_STRUCT_INIT {
+                idnm := &n.sval
+                if idnm.len > 0 {
+                    rk := *mod + "::" + *idnm
+                    rti := mod_name_map.lookup(&rk)
+                    if rti >= 0 && decl_kind[rti] != ast.NK_FN {
+                        tc_add_edge($&edge_from, $&edge_to, di, rti)
+                    }
+                }
+            }
+            if n.next >= 0 { tc_stk_push1($&stk, $&sp, n.next) }
+            if n.e >= 0 { tc_stk_push1($&stk, $&sp, n.e) }
+            if n.d >= 0 { tc_stk_push1($&stk, $&sp, n.d) }
+            if n.c >= 0 { tc_stk_push1($&stk, $&sp, n.c) }
+            if n.b >= 0 { tc_stk_push1($&stk, $&sp, n.b) }
+            if n.a >= 0 { tc_stk_push1($&stk, $&sp, n.a) }
+        }
+    }
+
+    // Build CSR adjacency list.
+    $deg := []int{}
+    for _ in 0:nd { deg.push(0) }
+    for ei in 0:edge_from.len {
+        deg[edge_from[ei]] += 1
+    }
+    $adj_start := []int{}
+    $adj_cur := []int{}
+    $off := 0
+    for di in 0:nd {
+        adj_start.push(off)
+        adj_cur.push(off)
+        off += deg[di]
+    }
+    adj_start.push(off)
+    $adj_to := []int{}
+    for _ in 0:off { adj_to.push(0) }
+    for ei in 0:edge_from.len {
+        u := edge_from[ei]
+        pos := adj_cur[u]
+        adj_to[pos] = edge_to[ei]
+        adj_cur[u] = pos + 1
+    }
+
+    $plan := TestCachePlan{
+        suite_key: suite_key,
+        names: []string{},
+        fps: []string{},
+        cacheable: []bool{}
+    }
+    $seen_tests := ds.new_strmap()
+    for di in 0:nd {
+        if decl_kind[di] != ast.NK_FN || decl_is_method[di] { -> }
+        if decl_mod[di] != "main" { -> }
+        d := p.decls[di]
+        fn_name := &decl_name[di]
+        if !ast.is_test_fn_ident(*fn_name + "") { -> }
+        fid := p.file_of(d)
+        if fid < 0 || fid >= p.file_names.len { -> }
+        if !ast.is_test_component_path(p.file_names[fid] + "") { -> }
+        if p.nodes[d].a >= 0 || p.nodes[d].e >= 0 || p.nodes[d].b >= 0 { -> }
+        if run_pattern.len > 0 && !str_contains(fn_name, *run_pattern + "") { -> }
+        if seen_tests.lookup(fn_name) >= 0 { -> }
+        seen_tests.put(~(*fn_name), 1)
+
+        // BFS closure from di.
+        $vis := []bool{}
+        for _ in 0:nd { vis.push(false) }
+        $queue := []int{}
+        vis[di] = true
+        queue.push(di)
+        $qi := 0
+        $impure := false
+        while qi < queue.len {
+            u := queue[qi]
+            qi += 1
+            if decl_impure[u] { impure = true }
+            st := adj_start[u]
+            en := adj_start[u + 1]
+            for ei in st:en {
+                v := adj_to[ei]
+                if !vis[v] {
+                    vis[v] = true
+                    queue.push(v)
+                }
+            }
+        }
+        sort.ints($&queue)
+        $fh1 := TC_OFF_1
+        $fh2 := TC_OFF_2
+        tc_mix_str($&fh1, $&fh2, &env_sig)
+        tc_mix_str($&fh1, $&fh2, fn_name)
+        for k in 0:queue.len {
+            u := queue[k]
+            tc_mix($&fh1, TC_PRIME_1, decl_hash1[u])
+            tc_mix($&fh2, TC_PRIME_2, decl_hash2[u])
+        }
+        plan.names.push(core.str_clone_ref(fn_name))
+        plan.fps.push(tc_fmt_hash(fh1, fh2))
+        plan.cacheable.push(!impure)
+    }
+    << plan
+}
+
+fn tc_ledger_path(suite_key &string) string {
+    base := fn_cache_root_dir()
+    if base.len == 0 { << "" }
+    dir := base + "/test_cache"
+    if !fc_mkdir_opt(dir + "") { << "" }
+    << dir + "/" + *suite_key + ".xutc"
+}
+
+fn tc_split_byte(s &string, sep int) []string {
+    $out := []string{}
+    $start := 0
+    for i in 0:s.len {
+        if (core.str_byte_fast(s, i) & 255) == sep {
+            out.push(core.str_slice_ref(s, start, i))
+            start = i + 1
+        }
+    }
+    out.push(core.str_slice_ref(s, start, s.len))
+    << out
+}
+
+fn tc_parse_int(s &string) int {
+    $v := 0
+    for i in 0:s.len {
+        b := core.str_byte_fast(s, i) & 255
+        if b < 48 || b > 57 { << 0 }
+        v = v * 10 + (b - 48)
+    }
+    << v
+}
+
+fn tc_load_ledger(suite_key &string) TestLedger {
+    $lg := TestLedger{
+        pass_names: []string{},
+        pass_fps: []string{},
+        pass_durs: []int{},
+        fail_names: []string{}
+    }
+    lp := tc_ledger_path(suite_key)
+    if lp.len == 0 { << lg }
+    raw := os.read(lp + "") >>> (err) {
+        _ := err
+        << lg
+    }
+    lines := tc_split_byte(&raw, 10)
+    for i in 0:lines.len {
+        line := &lines[i]
+        if line.len == 0 { -> }
+        parts := tc_split_byte(line, 9)
+        if parts.len >= 2 && parts[0] == "FAIL" {
+            lg.fail_names.push(core.str_clone_ref(&parts[1]))
+        } else if parts.len >= 4 && parts[0] == "PASS" {
+            lg.pass_names.push(core.str_clone_ref(&parts[1]))
+            lg.pass_fps.push(core.str_clone_ref(&parts[2]))
+            lg.pass_durs.push(tc_parse_int(&parts[3]))
+        }
+    }
+    << lg
+}
+
+fn tc_save_ledger(suite_key &string, lg &TestLedger) {
+    lp := tc_ledger_path(suite_key)
+    if lp.len == 0 { << }
+    $out := ""
+    for i in 0:lg.fail_names.len {
+        out.push_str("FAIL\t" + lg.fail_names[i] + "\n")
+    }
+    for i in 0:lg.pass_names.len {
+        out.push_str("PASS\t" + lg.pass_names[i] + "\t" + lg.pass_fps[i] + "\t" + str(lg.pass_durs[i]) + "\n")
+    }
+    os.write(lp, out) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn tc_try_load_unit(files &[]string, count int, code int, cfgs &[]string, p $&ast.Program, native $&NativeUnit, err_out $&string) bool {
+    _ := load_unit_cfg(files, count, code, false, -1, cfgs, p, native) >>> (err) {
+        *err_out = err.msg()
+        << false
+    }
+    << true
+}
+
+fn tc_remove_quiet(path &string) {
+    os.remove(*path + "") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn tc_ledger_pass_idx(lg &TestLedger, name &string) int {
+    for i in 0:lg.pass_names.len {
+        if lg.pass_names[i] == *name { << i }
+    }
+    << -1
+}
+
+fn tc_ledger_has_fail(lg &TestLedger, name &string) bool {
+    for i in 0:lg.fail_names.len {
+        if lg.fail_names[i] == *name { << true }
+    }
+    << false
+}
+
+fn tc_ledger_remove_fail(lg $&TestLedger, name &string) {
+    $next := []string{}
+    for i in 0:lg.fail_names.len {
+        if lg.fail_names[i] != *name {
+            next.push(core.str_clone_ref(&lg.fail_names[i]))
+        }
+    }
+    lg.fail_names = next
+}
+
+fn tc_ledger_remove_pass(lg $&TestLedger, name &string) {
+    $nn := []string{}
+    $nf := []string{}
+    $nd := []int{}
+    for i in 0:lg.pass_names.len {
+        if lg.pass_names[i] != *name {
+            nn.push(core.str_clone_ref(&lg.pass_names[i]))
+            nf.push(core.str_clone_ref(&lg.pass_fps[i]))
+            nd.push(lg.pass_durs[i])
+        }
+    }
+    lg.pass_names = nn
+    lg.pass_fps = nf
+    lg.pass_durs = nd
+}
+
+fn tc_ledger_apply_records(lg $&TestLedger, plan &TestCachePlan, recs &[]TestRunRecord) {
+    for ri in 0:recs.len {
+        r := &recs[ri]
+        if r.status == "FAIL" {
+            tc_ledger_remove_pass(lg, &r.name)
+            if !tc_ledger_has_fail(lg, &r.name) {
+                lg.fail_names.push(core.str_clone_ref(&r.name))
+            }
+        } else if r.status == "PASS" {
+            tc_ledger_remove_fail(lg, &r.name)
+            $fp := ""
+            for pi in 0:plan.names.len {
+                if plan.names[pi] == r.name {
+                    fp = core.str_clone_ref(&plan.fps[pi])
+                    <-
+                }
+            }
+            if fp.len > 0 {
+                pidx := tc_ledger_pass_idx(lg, &r.name)
+                if pidx >= 0 {
+                    lg.pass_fps[pidx] = fp
+                    lg.pass_durs[pidx] = r.dur_ns
+                } else {
+                    lg.pass_names.push(core.str_clone_ref(&r.name))
+                    lg.pass_fps.push(fp)
+                    lg.pass_durs.push(r.dur_ns)
+                }
+            }
+        } else if r.status == "SKIP" {
+            tc_ledger_remove_fail(lg, &r.name)
+        }
+    }
+}
+
+fn tc_parse_report(path &string) []TestRunRecord {
+    $recs := []TestRunRecord{}
+    raw := os.read(*path + "") >>> (err) {
+        _ := err
+        << recs
+    }
+    lines := tc_split_byte(&raw, 10)
+    for i in 0:lines.len {
+        line := &lines[i]
+        if line.len == 0 { -> }
+        parts := tc_split_byte(line, 9)
+        if parts.len >= 3 {
+            $st := core.str_clone_ref(&parts[0])
+            if st == "RUN" { st = "FAIL" }
+            recs.push(TestRunRecord{
+                status: st,
+                dur_ns: tc_parse_int(&parts[1]),
+                name: core.str_clone_ref(&parts[2])
+            })
+        }
+    }
+    << recs
+}
+
+fn tc_fmt_ms(ns int) string {
+    us := ns / 1000
+    whole := us / 1000
+    frac := us % 1000
+    $fs := str(frac)
+    while fs.len < 3 { fs = "0" + fs }
+    << str(whole) + "." + fs + "ms"
+}
+
+fn tc_print_slowest(recs &[]TestRunRecord, limit int) {
+    if limit <= 0 || recs.len == 0 { << }
+    $ord := []int{}
+    for i in 0:recs.len { ord.push(i) }
+    // Insertion sort descending by duration.
+    for i in 1:ord.len {
+        key := ord[i]
+        key_d := recs[key].dur_ns
+        $j := i - 1
+        while j >= 0 && recs[ord[j]].dur_ns < key_d {
+            ord[j + 1] = ord[j]
+            j -= 1
+        }
+        ord[j + 1] = key
+    }
+    $n := limit
+    if n > ord.len { n = ord.len }
+    println("slowest tests:")
+    for i in 0:n {
+        ri := ord[i]
+        r := &recs[ri]
+        println("  " + tc_fmt_ms(r.dur_ns) + "  " + r.name + " (" + r.status + ")")
+    }
+}

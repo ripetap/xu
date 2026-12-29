@@ -24,6 +24,9 @@ fn intrin_wide_name(code int) string {
     if code == -144 { << "intrin_split_byte" }
     if code == -145 { << "intrin_join_strings" }
     if code == -20 { << "intrin_str_bool" }
+    if code == types.NCALL_STR_INT { << "intrin_str_int" }
+    if code == types.NCALL_STR_U64 { << "intrin_str_u64" }
+    if code == types.NCALL_STR_F64 { << "intrin_str_f64" }
     << ""
 }
 
@@ -47,7 +50,10 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
         args.push(out)
         $arg := a0
         while arg >= 0 {
-            v := w.host_arg(p, tp, arg)
+            $v := w.host_arg(p, tp, arg)
+            if code == types.NCALL_STR_F64 && tp.deref(tp.deref(tp.type_of(arg))) == 14 {
+                v = w.float_un(mir.UN_F32_LOAD, v)
+            }
             arg_nodes.push(arg)
             vals.push(v)
             args.push(v)
@@ -76,7 +82,10 @@ fn (w $&Lw) intrin_call(p &ast.Program, tp &types.TypedProgram, n int, code int)
         $arg_uids := []int{}
         $arg := a0
         while arg >= 0 {
-            v := w.host_arg(p, tp, arg)
+            $v := w.host_arg(p, tp, arg)
+            if code == types.NCALL_STR_F64 && tp.deref(tp.deref(tp.type_of(arg))) == 14 {
+                v = w.float_un(mir.UN_F32_LOAD, v)
+            }
             arg_nodes.push(arg)
             args.push(v)
             $uid := -1

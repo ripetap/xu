@@ -556,6 +556,7 @@ fn (c $&Checker) register_fn(p &ast.Program, d int) {
         tap_enter: "",
         tap_exit: ""
     }
+    c.cur_reg_fn_decl = d
     c.register_fn_init(p, d, $&f)
     if p.nodes[d].d < 0 {
         c.register_fn_free_type_params(p, d, $&f)
@@ -565,6 +566,7 @@ fn (c $&Checker) register_fn(p &ast.Program, d int) {
             if c.env.fns[di].recv < 0 {
                 if c.env.fns[di].name == f.name && c.env.fns[di].mod_id == f.mod_id {
                     c.clear_subst()
+                    c.cur_reg_fn_decl = -1
                     c.fail_node(p, d, "duplicate function definition")
                     <<
                 }
@@ -573,12 +575,14 @@ fn (c $&Checker) register_fn(p &ast.Program, d int) {
         }
     } else {
         if !c.register_fn_method_receiver(p, d, $&f) {
+            c.cur_reg_fn_decl = -1
             <<
         }
     }
     c.register_fn_params(p, d, $&f)
     c.register_fn_ret(p, d, $&f)
     c.register_fn_commit(d, &f)
+    c.cur_reg_fn_decl = -1
 }
 
 fn (c &Checker) find_method_by_key(mod string, sname string, mname string) int {
@@ -738,6 +742,34 @@ fn (c &Checker) iface_method_sig(mi int, ty int) string {
     << s + c.ty_display(subst_self_ty(c.env.im_ret[mi], ty))
 }
 
+fn (c &Checker) iface_satisfies_iface(sub_ii int, sup_ii int) bool {
+    if sub_ii < 0 || sup_ii < 0 { << false }
+    if sub_ii == sup_ii { << true }
+    for mi in 0:c.env.im_ii.len {
+        if c.env.im_ii[mi] != sup_ii { -> }
+        $found := false
+        for mj in 0:c.env.im_ii.len {
+            if c.env.im_ii[mj] == sub_ii && c.env.im_name[mj] == c.env.im_name[mi] {
+                if c.env.im_plen[mj] == c.env.im_plen[mi] && c.env.im_ret[mj] == c.env.im_ret[mi] {
+                    $ok := true
+                    for pi in 0:c.env.im_plen[mi] {
+                        if c.env.im_ptys[c.env.im_poff[mj] + pi] != c.env.im_ptys[c.env.im_poff[mi] + pi] {
+                            ok = false
+                            <-
+                        }
+                    }
+                    if ok {
+                        found = true
+                        <-
+                    }
+                }
+            }
+        }
+        if !found { << false }
+    }
+    << true
+}
+
 // Check that `ty` structurally satisfies struct@ named by AST node `cons_node`
 // (TypeParam with sval2 = constraint) or by iface index. `iname` is only for
 // error text and is re-read from iface table after lookup.
@@ -754,13 +786,23 @@ fn (c $&Checker) check_constraint(p &ast.Program, ty int, iname string, at int) 
         c.fail_node(p, at, "unknown struct@ '" + iname + "'")
         <<
     }
-    // Forwarding a parameter is valid only when its declared bound resolves
-    // to the same interface. Resolve that bound in the caller's module.
+    // Forwarding a parameter is valid when its declared bound structurally
+    // implies the required interface. Resolve that bound in the caller's module.
     if types.is_param_type(ty) {
         k := types.param_index(ty)
-        if k >= 0 && k < c.tp_cons.len && c.tp_cons[k].len > 0 && c.env.cur_fn >= 0 && c.env.cur_fn < c.env.fns.len {
-            bound := c.find_iface_global(~c.tp_cons[k], c.env.fns[c.env.cur_fn].mod_id)
-            if bound == ii { << }
+        $bound_mod := ~c.env.cur_mod
+        if c.env.cur_fn >= 0 && c.env.cur_fn < c.env.fns.len {
+            bound_mod = ~c.env.fns[c.env.cur_fn].mod_id
+        } else if c.def_sc_caller_mod.len > 0 {
+            bound_mod = ~c.def_sc_caller_mod
+        }
+        if k >= 0 && k < c.tp_cons.len && c.tp_cons[k].len > 0 {
+            bound := c.find_iface_global(~c.tp_cons[k], bound_mod)
+            if c.iface_satisfies_iface(bound, ii) { << }
+        }
+        if k >= 0 && k < c.tp_cons.len && c.tp_cons[k].len == 0 {
+            c.fail_node(p, at, "type parameter '" + c.ty_display(ty) + "' does not satisfy '" + c.env.iface_names[ii] + "' (add constraint '" + c.ty_display(ty) + ":" + c.env.iface_names[ii] + "')")
+            <<
         }
     }
     if !types.is_struct_type(ty) {
@@ -1344,7 +1386,7 @@ fn (c $&Checker) check_fn(p &ast.Program, d int, fidx int) {
         s = p.nodes[s].next
     }
     c.pop_scope(p, false, c.fn_failed() || c.env.fns[fidx].is_extern || c.stmts_always_exit_ct(p, p.nodes[d].c))
-    if !c.fn_failed() && !c.env.fns[fidx].is_extern && !c.env.fns[fidx].is_template && c.env.cur_noreturn != 0 {
+    if !c.fn_failed() && !c.env.fns[fidx].is_extern && (!c.env.fns[fidx].is_template || !c.ct_saw_param) && c.env.cur_noreturn != 0 {
         if !c.stmts_always_diverge(p, p.nodes[d].c) {
             c.fail_node(p, d, "@noreturn function '" + c.env.fns[fidx].name + "' may return normally")
         }

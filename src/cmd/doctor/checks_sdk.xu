@@ -230,10 +230,18 @@ fn doctor_check_sdk_full(st $&DoctorState, root &string) {
     stdlib_env := os.getenv("XU_STDLIB_ROOT")
     if stdlib_env.len > 0 {
         std_core := doctor_join_path(stdlib_env + "", "core")
-        if !dir_exists(&stdlib_env) || !dir_exists(&std_core) {
+        std_rt_core := doctor_join_path(stdlib_env + "", "runtime/core")
+        if !dir_exists(&stdlib_env) || (!dir_exists(&std_core) && !dir_exists(&std_rt_core)) {
             doctor_record(st, "sdk", "warn", "XU_STDLIB_ROOT", "XU_STDLIB_ROOT='" + stdlib_env + "' is missing stdlib core/", "Unset XU_STDLIB_ROOT or point it to <SDK>/src")
         } else {
-            doctor_record(st, "sdk", "ok", "XU_STDLIB_ROOT", stdlib_env, "")
+            expected_std := doctor_join_path(root + "", "src")
+            resolved_std := sdk_real_path_or(&stdlib_env)
+            resolved_expected := sdk_real_path_or(&expected_std)
+            if resolved_std != resolved_expected {
+                doctor_record(st, "sdk", "warn", "XU_STDLIB_ROOT", "XU_STDLIB_ROOT=" + resolved_std + " overrides active SDK stdlib " + resolved_expected, "Unset XU_STDLIB_ROOT to use the active compiler's bundled stdlib")
+            } else {
+                doctor_record(st, "sdk", "ok", "XU_STDLIB_ROOT", stdlib_env, "")
+            }
         }
     }
 

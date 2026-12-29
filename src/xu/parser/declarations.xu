@@ -287,6 +287,9 @@ fn (p $&Parser) parse_struct_or_union(is_union bool) int {
                 }
                 $fd := ast.mknode(ast.NK_FIELD_DECL, p.line(), p.col())
                 fd.sval = p.expect_ident()
+                if p.kind() == token.TOK_COLON {
+                    p.fail("unexpected ':' in field declaration (hint: Xu omits colons; write '" + fd.sval + " Type')")
+                }
                 fd.a = p.parse_type()
                 $tag_val := ""
                 $has_tag := false
@@ -477,6 +480,9 @@ fn (p $&Parser) parse_fn() int {
                         prm.a = p.parse_type()
                     }
                 } else {
+                    if p.kind() == token.TOK_COLON {
+                        p.fail("unexpected ':' in parameter declaration (hint: Xu omits colons; write '" + name0 + " Type')")
+                    }
                     prm.a = p.parse_type()
                 }
                 prm.sval2 = mark

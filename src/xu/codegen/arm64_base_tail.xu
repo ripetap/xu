@@ -1,0 +1,1198 @@
+@xu/codegen
+
+#xu/mir
+#xu/mc
+#xu/target
+
+struct A64TailState {
+    fused int
+    last_cmp_kind int
+    last_cmp_c int
+    last_cmp_d int
+    paired int
+    ret_done bool
+    sel_cond int
+    sel_cond_t int
+    sel_rem int
+    tail_done bool
+}
+
+fn a64_isel_tail_insn(
+    f &mir.MFn,
+    cb $&mc.CodeBuffer,
+    relocs $&[]mc.Reloc,
+    fr &A64Frame,
+    ra &RaInfo,
+    ins &mir.MInstr,
+    k int,
+    bi int,
+    ii int,
+    opt bool,
+    no_fp bool,
+    collect_unwind bool,
+    freestanding bool,
+    tgt_os int,
+    has_lse bool,
+    leaf_noframe bool,
+    compact_frame bool,
+    save_off int,
+    call_save_off int,
+    fn_has_addr bool,
+    ret_direct bool,
+    uses &[]int,
+    idx_mode &[]int,
+    sel_mod_kind &[]int,
+    sel_mod_side &[]int,
+    sel_mod_src &[]int,
+    strs $&[]StrFix,
+    str_aligns $&[]int,
+    str_rds $&[]int,
+    st $&A64TailState
+) {
+    if k == mir.MI_BIN {
+        if ins.b >= mir.BIN_FADD && ins.b <= mir.BIN_FGE {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            $fm := fx
+            if ins.d != ins.c {
+                fm = a64_fsrc(cb, f, fr, ra, ins.d, 1)
+            }
+            if ins.b <= mir.BIN_FDIV {
+                fd := a64_fdst(ra, ins.a, 0)
+                $base := 0x1E602800
+                if ins.b == mir.BIN_FSUB { base = 0x1E603800 }
+                else if ins.b == mir.BIN_FMUL { base = 0x1E600800 }
+                else if ins.b == mir.BIN_FDIV { base = 0x1E601800 }
+                a64_rrr(cb, base, fd, fx, fm)
+                a64_put(cb, fr, ra, ins.a, 32 + fd)
+            } else {
+                e32(cb, 0x1E602000 | (fm << 16) | (fx << 5))
+                $rd := a64_dst(ra, ins.a, 9)
+                if ret_direct { rd = 0 }
+                a64_cset(cb, rd, a64_fcond_of(ins.b))
+                if ret_direct { st.ret_done = true }
+                else { a64_put(cb, fr, ra, ins.a, rd) }
+            }
+        } else if ins.b >= mir.BIN_F32_ADD && ins.b <= mir.BIN_F32_GE {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            $fm := fx
+            if ins.d != ins.c {
+                fm = a64_fsrc(cb, f, fr, ra, ins.d, 1)
+            }
+            if ins.b <= mir.BIN_F32_DIV {
+                fd := a64_fdst(ra, ins.a, 0)
+                $base := 0x1E202800
+                if ins.b == mir.BIN_F32_SUB { base = 0x1E203800 }
+                else if ins.b == mir.BIN_F32_MUL { base = 0x1E200800 }
+                else if ins.b == mir.BIN_F32_DIV { base = 0x1E201800 }
+                a64_rrr(cb, base, fd, fx, fm)
+                a64_put(cb, fr, ra, ins.a, 32 + fd)
+            } else {
+                e32(cb, 0x1E202000 | (fm << 16) | (fx << 5))
+                $rd := a64_dst(ra, ins.a, 9)
+                if ret_direct { rd = 0 }
+                a64_cset(cb, rd, a64_fcond_of(mir.BIN_FEQ + (ins.b - mir.BIN_F32_EQ)))
+                if ret_direct { st.ret_done = true }
+                else { a64_put(cb, fr, ra, ins.a, rd) }
+            }
+        } else {
+            $fneg_v := -1
+            $fabs_v := -1
+            if opt {
+                fneg_v = a64_fneg_operand(f, ra, ins)
+                if fneg_v < 0 {
+                    fabs_v = a64_fabs_operand(f, ra, ins)
+                }
+            }
+            if fneg_v >= 0 || fabs_v >= 0 {
+                $fv := fneg_v
+                $fopc := 0x1E614000 // fneg
+                if fabs_v >= 0 {
+                    fv = fabs_v
+                    fopc = 0x1E60C000 // fabs
+                }
+                fx := a64_fsrc(cb, f, fr, ra, fv, 0)
+                fd := a64_fdst(ra, ins.a, 0)
+                e32(cb, fopc | (fx << 5) | fd)
+                a64_put(cb, fr, ra, ins.a, 32 + fd)
+            } else {
+                $done_mc := false
+                same_k := r32_same_int_bin_kind(ins.b)
+                if opt && ins.c == ins.d && ins.c >= 0 && same_k >= 0 && !a64_is_fp_temp(ra, ins.a) && a64_temp_reg(ra, ins.a) < 32 &&
+                   !(a64_is_icmp(ins.b) && ins.next < 0 && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a) {
+                    if same_k == 0 || same_k == 1 {
+                        $rd := a64_dst(ra, ins.a, 9)
+                        if ret_direct { rd = 0 }
+                        a64_mov_imm(cb, rd, same_k)
+                        if ret_direct { st.ret_done = true }
+                        else { a64_put(cb, fr, ra, ins.a, rd) }
+                    } else if ret_direct {
+                        a64_load_to(cb, f, fr, ra, 0, ins.c)
+                        st.ret_done = true
+                    } else {
+                        rn := a64_src(cb, f, fr, ra, ins.c, 9)
+                        rd := a64_dst(ra, ins.a, 9)
+                        a64_mov(cb, rd, rn)
+                        a64_put(cb, fr, ra, ins.a, rd)
+                    }
+                    done_mc = true
+                }
+                if !done_mc && opt && !a64_is_fp_temp(ra, ins.a) && a64_temp_reg(ra, ins.a) < 32 && a64_is_icmp(ins.b) && mir.mfn_sval_len(f, ins.sym) == 0 && (ins.c <= -2 || ins.d <= -2) &&
+                   !(ins.next < 0 && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a) {
+                    $cop_a := ins.b
+                    $ccv_a := 0
+                    $cok_a := false
+                    if ins.d <= -2 {
+                        ccv_a = f.consts[0 - ins.d - 2]
+                        cok_a = true
+                    } else if ins.d >= 0 {
+                        sop_a := r32_bin_swap_const_op(ins.b)
+                        if sop_a >= 0 {
+                            cop_a = sop_a
+                            ccv_a = f.consts[0 - ins.c - 2]
+                            cok_a = true
+                        }
+                    }
+                    if cok_a {
+                        cta := r32_const_cmp_tautology(cop_a, ccv_a, false)
+                        if cta == 0 || cta == 1 {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            a64_mov_imm(cb, rd, cta)
+                            if ret_direct { st.ret_done = true } else { a64_put(cb, fr, ra, ins.a, rd) }
+                            done_mc = true
+                        }
+                    }
+                }
+                if !done_mc && opt && !a64_is_fp_temp(ra, ins.a) && a64_temp_reg(ra, ins.a) < 32 && !a64_is_icmp(ins.b) && (ins.c <= -2 || ins.d <= -2) {
+                    $ab_lhs := -1
+                    $ab_cv := 0
+                    if ins.d <= -2 {
+                        ab_lhs = ins.c
+                        ab_cv = f.consts[0 - ins.d - 2]
+                    } else if r32_bin_swap_const_op(ins.b) == ins.b {
+                        ab_lhs = ins.d
+                        ab_cv = f.consts[0 - ins.c - 2]
+                    }
+                    if ab_lhs != -1 {
+                        is_u32_a := a64_div_mode(f, ins.sym) == 2
+                        $aka := r32_const_bin_absorb_kind(ins.b, ab_cv, !is_u32_a)
+                        if aka < 0 && is_u32_a && ins.b == mir.BIN_OR && (ab_cv & 4294967295) == 4294967295 { aka = 5 }
+                        else if aka < 0 && is_u32_a && ins.b == mir.BIN_XOR && (ab_cv & 4294967295) == 4294967295 { aka = 6 }
+                        if aka == 0 || aka == 1 || aka == 5 {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            if aka == 0 { a64_mov_imm(cb, rd, 0) } else if aka == 1 { a64_mov_imm(cb, rd, -1) } else { a64_mov_imm(cb, rd, 4294967295) }
+                            if ret_direct { st.ret_done = true } else { a64_put(cb, fr, ra, ins.a, rd) }
+                            done_mc = true
+                        } else if aka == 2 {
+                            if ret_direct {
+                                a64_load_to(cb, f, fr, ra, 0, ab_lhs)
+                                st.ret_done = true
+                            } else {
+                                rn := a64_src(cb, f, fr, ra, ab_lhs, 9)
+                                rd := a64_dst(ra, ins.a, 9)
+                                a64_mov(cb, rd, rn)
+                                a64_put(cb, fr, ra, ins.a, rd)
+                            }
+                            done_mc = true
+                        } else if aka == 3 || aka == 6 {
+                            rn := a64_src(cb, f, fr, ra, ab_lhs, 9)
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            if aka == 6 { a64_rrr(cb, 0x2A200000, rd, 31, rn) } else { a64_rrr(cb, 0xAA200000, rd, 31, rn) }
+                            if ret_direct { st.ret_done = true } else { a64_put(cb, fr, ra, ins.a, rd) }
+                            done_mc = true
+                        } else if (ins.b == mir.BIN_DIV || ins.b == mir.BIN_MOD) && ins.d <= -2 {
+                            dmode := a64_div_mode(f, ins.sym)
+                            $div_c := ab_cv
+                            if dmode == 2 { div_c = ab_cv & 4294967295 }
+                            pk := r32_pow2_shift62(div_c)
+                            if (dmode == 2 && pk >= 1 && pk <= 31) || (dmode == 1 && pk >= 1 && pk <= 62) {
+                                rn := a64_src(cb, f, fr, ra, ab_lhs, 9)
+                                $rd := a64_dst(ra, ins.a, 9)
+                                if ret_direct { rd = 0 }
+                                if dmode == 2 {
+                                    if ins.b == mir.BIN_DIV {
+                                        e32(cb, 0x53007C00 | (pk << 16) | (rn << 5) | rd)
+                                    } else {
+                                        e32(cb, 0x53000000 | ((pk - 1) << 10) | (rn << 5) | rd)
+                                    }
+                                } else {
+                                    if ins.b == mir.BIN_DIV {
+                                        e32(cb, 0xD340FC00 | (pk << 16) | (rn << 5) | rd)
+                                    } else {
+                                        e32(cb, 0xD3400000 | ((pk - 1) << 10) | (rn << 5) | rd)
+                                    }
+                                }
+                                if ret_direct { st.ret_done = true } else { a64_put(cb, fr, ra, ins.a, rd) }
+                                done_mc = true
+                            }
+                        }
+                    } else if ins.b == mir.BIN_SUB && ins.c <= -2 && f.consts[0 - ins.c - 2] == 0 && ins.d >= 0 {
+                        rm := a64_src(cb, f, fr, ra, ins.d, 10)
+                        $rd := a64_dst(ra, ins.a, 9)
+                        if ret_direct { rd = 0 }
+                        a64_rrr(cb, 0xCB000000, rd, 31, rm)
+                        if ret_direct { st.ret_done = true } else { a64_put(cb, fr, ra, ins.a, rd) }
+                        done_mc = true
+                    }
+                }
+                if !done_mc && opt && ins.b == mir.BIN_MUL {
+                    $mc_lhs := -1
+                    $mc_cv := 0
+                    if ins.c > -2 && ins.d <= -2 {
+                        mc_lhs = ins.c
+                        mc_cv = f.consts[0 - ins.d - 2]
+                    } else if ins.d > -2 && ins.c <= -2 {
+                        mc_lhs = ins.d
+                        mc_cv = f.consts[0 - ins.c - 2]
+                    }
+                    if mc_lhs != -1 {
+                        rn := a64_src(cb, f, fr, ra, mc_lhs, 9)
+                        $rd := a64_dst(ra, ins.a, 9)
+                        if ret_direct { rd = 0 }
+                        if a64_emit_mul_const(cb, rd, rn, mc_cv) {
+                            if ret_direct { st.ret_done = true }
+                            else { a64_put(cb, fr, ra, ins.a, rd) }
+                            done_mc = true
+                        }
+                    }
+                }
+                if !done_mc {
+                    rn := a64_src(cb, f, fr, ra, ins.c, 9)
+                    rm := a64_src(cb, f, fr, ra, ins.d, 10)
+                    $rd := a64_dst(ra, ins.a, 9)
+                    if ret_direct { rd = 0 }
+                    a64_bin(cb, ins.b, rd, rn, rm, a64_div_mode(f, ins.sym))
+                    if ret_direct { st.ret_done = true }
+                    else {
+                        a64_put(cb, fr, ra, ins.a, rd)
+                        if opt && a64_is_icmp(ins.b) && ins.a >= 0 {
+                            k_sels := a64_count_same_bb_selects(f, idx_mode, ii, ins.a)
+                            if k_sels > 0 {
+                                st.sel_cond = a64_cond_of_u(ins.b, mir.mfn_sval_eq(f, ins.sym, "u"))
+                                st.sel_cond_t = ins.a
+                                st.sel_rem = k_sels
+                            }
+                        }
+                        if opt && a64_is_icmp(ins.b) && ins.next < 0 && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a {
+                            st.fused = a64_cond_of_u(ins.b, mir.mfn_sval_eq(f, ins.sym, "u"))
+                            st.last_cmp_kind = 1
+                            st.last_cmp_c = ins.c
+                            st.last_cmp_d = ins.d
+                        }
+                    }
+                }
+            }
+        }
+    } else if k == mir.MI_UN {
+        if ins.b == mir.UN_I2F {
+            rn := a64_src(cb, f, fr, ra, ins.c, 9)
+            fd := a64_fdst(ra, ins.a, 0)
+            e32(cb, 0x9E620000 | (rn << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else if ins.b == mir.UN_F2I {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            $rd := a64_dst(ra, ins.a, 9)
+            if ret_direct { rd = 0 }
+            e32(cb, 0x9E780000 | (fx << 5) | rd)
+            if ret_direct { st.ret_done = true }
+            else { a64_put(cb, fr, ra, ins.a, rd) }
+        } else if ins.b == mir.UN_FSQRT {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            fd := a64_fdst(ra, ins.a, 0)
+            e32(cb, 0x1E61C000 | (fx << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else if ins.b >= mir.UN_FFLOOR && ins.b <= mir.UN_FRINTN {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            fd := a64_fdst(ra, ins.a, 0)
+            $opc := 0x1E654000
+            if ins.b == mir.UN_FCEIL { opc = 0x1E64C000 }
+            else if ins.b == mir.UN_FTRUNC { opc = 0x1E65C000 }
+            else if ins.b == mir.UN_FRINTN { opc = 0x1E644000 }
+            e32(cb, opc | (fx << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else if ins.b == mir.UN_F32_LOAD {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            fd := a64_fdst(ra, ins.a, 0)
+            e32(cb, 0x1E22C000 | (fx << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else if ins.b == mir.UN_F32_STORE {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            fd := a64_fdst(ra, ins.a, 0)
+            e32(cb, 0x1E624000 | (fx << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else {
+            e32(cb, 0xD4200000)
+        }
+    } else if k == mir.MI_SELECT {
+        // [cmp xc, #0]; csel xd, xthen, xelse, cond (operand loads
+        // between the compare and csel leave the flags alone).
+        $mk_pre := 0
+        if opt && ii < sel_mod_kind.len { mk_pre = sel_mod_kind[ii] }
+        is_fp_sel := a64_temp_reg(ra, ins.a) >= 32 || (a64_temp_reg(ra, ins.a) < 0 && a64_is_fp_temp(ra, ins.a))
+        if opt && mk_pre == 0 && !is_fp_sel && (ins.c == ins.d || ins.b <= -2) && (st.sel_cond < 0 || ins.b != st.sel_cond_t || st.sel_rem <= 1) {
+            if st.sel_cond >= 0 && ins.b == st.sel_cond_t {
+                st.sel_cond = -1
+                st.sel_cond_t = -1
+                st.sel_rem = 0
+            }
+            $chosen := ins.c
+            if ins.b <= -2 && f.consts[0 - ins.b - 2] == 0 {
+                chosen = ins.d
+            }
+            if ret_direct {
+                a64_load_to(cb, f, fr, ra, 0, chosen)
+                st.ret_done = true
+            } else {
+                r := a64_temp_reg(ra, ins.a)
+                if r >= 0 {
+                    a64_load_to(cb, f, fr, ra, r, chosen)
+                } else {
+                    rs := a64_src(cb, f, fr, ra, chosen, 9)
+                    a64_set_temp(cb, fr, ins.a, rs)
+                }
+            }
+            <<
+        }
+        $cond := -1
+        if st.sel_cond >= 0 && ins.b == st.sel_cond_t {
+            cond = st.sel_cond
+            st.sel_rem -= 1
+            if st.sel_rem <= 0 {
+                st.sel_cond = -1
+                st.sel_cond_t = -1
+            }
+        } else {
+            st.sel_cond = -1
+            st.sel_cond_t = -1
+            st.sel_rem = 0
+            rc := a64_src(cb, f, fr, ra, ins.b, 9)
+            e32(cb, 0xF100001F | (rc << 5))
+            cond = target.ARM64_COND_NE
+        }
+        if is_fp_sel {
+            fx := a64_fsrc(cb, f, fr, ra, ins.c, 0)
+            fm := a64_fsrc(cb, f, fr, ra, ins.d, 1)
+            fd := a64_fdst(ra, ins.a, 0)
+            e32(cb, 0x1E600C00 | (fm << 16) | (cond << 12) | (fx << 5) | fd)
+            a64_put(cb, fr, ra, ins.a, 32 + fd)
+        } else {
+            $rd := a64_dst(ra, ins.a, 9)
+            if ret_direct { rd = 0 }
+            $mk := mk_pre
+            if mk > 0 {
+                mod_side := sel_mod_side[ii]
+                xv := sel_mod_src[ii]
+                rx := a64_temp_reg(ra, xv)
+                $other := ins.d
+                if mod_side == 1 { other = ins.c }
+                $rn := 31
+                if !a64_is_const_eq(f, other, 0) {
+                    rn = a64_src(cb, f, fr, ra, other, 10)
+                }
+                $c_enc := cond
+                if mod_side == 0 { c_enc = cond ^ 1 }
+                $base_sel := 0x9A800400
+                if mk == 2 { base_sel = 0xDA800000 }
+                else if mk == 3 { base_sel = 0xDA800400 }
+                e32(cb, base_sel | (rx << 16) | (c_enc << 12) | (rn << 5) | rd)
+            } else if opt && a64_is_const_eq(f, ins.d, 1) {
+                $rn := 31
+                if !a64_is_const_eq(f, ins.c, 0) {
+                    rn = a64_src(cb, f, fr, ra, ins.c, 10)
+                }
+                e32(cb, 0x9A800400 | (31 << 16) | (cond << 12) | (rn << 5) | rd)
+            } else if opt && a64_is_const_eq(f, ins.c, 1) {
+                $rn := 31
+                if !a64_is_const_eq(f, ins.d, 0) {
+                    rn = a64_src(cb, f, fr, ra, ins.d, 11)
+                }
+                e32(cb, 0x9A800400 | (31 << 16) | ((cond ^ 1) << 12) | (rn << 5) | rd)
+            } else if opt && a64_is_const_eq(f, ins.d, -1) {
+                $rn := 31
+                if !a64_is_const_eq(f, ins.c, 0) {
+                    rn = a64_src(cb, f, fr, ra, ins.c, 10)
+                }
+                e32(cb, 0xDA800000 | (31 << 16) | (cond << 12) | (rn << 5) | rd)
+            } else if opt && a64_is_const_eq(f, ins.c, -1) {
+                $rn := 31
+                if !a64_is_const_eq(f, ins.d, 0) {
+                    rn = a64_src(cb, f, fr, ra, ins.d, 11)
+                }
+                e32(cb, 0xDA800000 | (31 << 16) | ((cond ^ 1) << 12) | (rn << 5) | rd)
+            } else if opt && ins.c <= -2 && ins.d <= -2 && f.consts[0 - ins.c - 2] != 0 && f.consts[0 - ins.d - 2] != 0 &&
+                      ((f.consts[0 - ins.d - 2] < 9223372036854775807 && f.consts[0 - ins.c - 2] == f.consts[0 - ins.d - 2] + 1) ||
+                       (f.consts[0 - ins.c - 2] < 9223372036854775807 && f.consts[0 - ins.d - 2] == f.consts[0 - ins.c - 2] + 1)) {
+                cv := f.consts[0 - ins.c - 2]
+                dv := f.consts[0 - ins.d - 2]
+                if cv == dv + 1 {
+                    a64_mov_imm(cb, rd, dv)
+                    e32(cb, 0x9A800400 | (rd << 16) | ((cond ^ 1) << 12) | (rd << 5) | rd)
+                } else {
+                    a64_mov_imm(cb, rd, cv)
+                    e32(cb, 0x9A800400 | (rd << 16) | (cond << 12) | (rd << 5) | rd)
+                }
+            } else {
+                $p2_sh := -1
+                $p2_cond := cond
+                $lm_bits := -1
+                $sm_pack := -1
+                $np2_sh := -1
+                $tb_pack := -1
+                $nm_pack := -1
+                $ntb_pack := -1
+                $ip2_sh := -1
+                $ip2_cond := cond
+                $im_pack := -1
+                $im_cond := cond
+                $itb_pack := -1
+                $itb_cond := cond
+                $adj_pair := false
+                $adj_base := 0
+                $adj_inv := cond
+                $p2d_sh := -1
+                $p2d_base := 0
+                $p2d_cond := cond
+                $lmd_bits := -1
+                $cpl_pair := false
+                $cpl_base := 0
+                $cpl_cond := cond
+                $neg_pair := false
+                $neg_base := 0
+                $neg_cond := cond
+                $xod_sh := -1
+                $xod_bit := -1
+                $xod_cond := cond
+                $p2d64_sh := -1
+                $p2d64_base := 0
+                $p2d64_cond := cond
+                $lmd64_bits := -1
+                $lmd64_base := 0
+                $lmd64_cond := cond
+                $smd64_pack := -1
+                $smd64_base := 0
+                $smd64_cond := cond
+                $tbd64_pack := -1
+                $tbd64_base := 0
+                $tbd64_cond := cond
+                $pmd64_pack := -1
+                $pmd64_base := 0
+                $pmd64_cond := cond
+                $spmd64_pack := -1
+                $spmd64_base := 0
+                $spmd64_cond := cond
+                $cxp64_pack := -1
+                $cxp64_base := 0
+                $cxp64_cond := cond
+                $pxp64_pack := -1
+                $pxp64_base := 0
+                $pxp64_cond := cond
+                if opt && ins.c <= -2 && ins.d <= -2 {
+                    cv := f.consts[0 - ins.c - 2]
+                    dv := f.consts[0 - ins.d - 2]
+                    if dv == 0 {
+                        p2_sh = r32_pow2_shift62(cv)
+                        lm_bits = r32_lowmask_bits62(cv)
+                        sm_pack = r32_shifted_mask_pack62(cv)
+                        np2_sh = r32_neg_pow2_shift62(cv)
+                        tb_pack = r32_twobit_pack62(cv)
+                        nm_pack = r32_neg_mask_pack62(cv)
+                        ntb_pack = r32_neg_twobit_pack62(cv)
+                        p2_cond = cond
+                    } else if cv == 0 {
+                        p2_sh = r32_pow2_shift62(dv)
+                        lm_bits = r32_lowmask_bits62(dv)
+                        sm_pack = r32_shifted_mask_pack62(dv)
+                        np2_sh = r32_neg_pow2_shift62(dv)
+                        tb_pack = r32_twobit_pack62(dv)
+                        nm_pack = r32_neg_mask_pack62(dv)
+                        ntb_pack = r32_neg_twobit_pack62(dv)
+                        p2_cond = cond ^ 1
+                    } else if dv == -1 && r32_inv_pow2_shift62(cv) >= 1 {
+                        ip2_sh = r32_inv_pow2_shift62(cv)
+                        ip2_cond = cond
+                    } else if cv == -1 && r32_inv_pow2_shift62(dv) >= 1 {
+                        ip2_sh = r32_inv_pow2_shift62(dv)
+                        ip2_cond = cond ^ 1
+                    } else if dv == -1 && r32_inv_mask_pack62(cv) >= 0 {
+                        im_pack = r32_inv_mask_pack62(cv)
+                        im_cond = cond
+                    } else if cv == -1 && r32_inv_mask_pack62(dv) >= 0 {
+                        im_pack = r32_inv_mask_pack62(dv)
+                        im_cond = cond ^ 1
+                    } else if dv == -1 && r32_inv_twobit_pack62(cv) >= 0 {
+                        itb_pack = r32_inv_twobit_pack62(cv)
+                        itb_cond = cond
+                    } else if cv == -1 && r32_inv_twobit_pack62(dv) >= 0 {
+                        itb_pack = r32_inv_twobit_pack62(dv)
+                        itb_cond = cond ^ 1
+                    } else if cv == dv + 1 {
+                        adj_pair = true
+                        adj_base = dv
+                        adj_inv = cond ^ 1
+                    } else if dv == cv + 1 {
+                        adj_pair = true
+                        adj_base = cv
+                        adj_inv = cond
+                    } else if (cv ^ dv) == -1 {
+                        cpl_pair = true
+                        if cv >= 0 {
+                            cpl_base = cv
+                            cpl_cond = cond
+                        } else {
+                            cpl_base = dv
+                            cpl_cond = cond ^ 1
+                        }
+                    } else if cv != 0 && cv != (-9223372036854775807 - 1) && cv == 0 - dv {
+                        neg_pair = true
+                        if cv > 0 {
+                            neg_base = cv
+                            neg_cond = cond
+                        } else {
+                            neg_base = dv
+                            neg_cond = cond ^ 1
+                        }
+                    } else if cv > dv && dv > -4096 && dv < 4096 {
+                        p2d_sh = r32_pow2_diff_shift62(cv, dv)
+                        lmd_bits = r32_lowmask_diff_bits62(cv, dv)
+                        p2d_base = dv
+                        p2d_cond = cond
+                    } else if dv > cv && cv > -4096 && cv < 4096 {
+                        p2d_sh = r32_pow2_diff_shift62(dv, cv)
+                        lmd_bits = r32_lowmask_diff_bits62(dv, cv)
+                        p2d_base = cv
+                        p2d_cond = cond ^ 1
+                    }
+                    if p2_sh < 1 && lm_bits < 2 && sm_pack < 0 && np2_sh < 1 && tb_pack < 0 && nm_pack < 0 && ntb_pack < 0 && ip2_sh < 1 && im_pack < 0 && itb_pack < 0 && !adj_pair && !cpl_pair && !neg_pair && p2d_sh < 1 && lmd_bits < 2 {
+                        xdk := r32_onebit_diff_shift62(cv, dv)
+                        if xdk >= 1 {
+                            if dv == 1 { xod_sh = xdk  xod_bit = 0  xod_cond = cond }
+                            else if r32_pow2_shift62(dv) >= 1 { xod_sh = xdk  xod_bit = r32_pow2_shift62(dv)  xod_cond = cond }
+                            else if cv == 1 { xod_sh = xdk  xod_bit = 0  xod_cond = cond ^ 1 }
+                            else if r32_pow2_shift62(cv) >= 1 { xod_sh = xdk  xod_bit = r32_pow2_shift62(cv)  xod_cond = cond ^ 1 }
+                        }
+                        if xod_sh < 1 {
+                            cxp64 := r32_contig_xor_pack62(cv, dv)
+                            pxp64 := r32_punct_xor_pack62(cv, dv)
+                            if cv > dv {
+                                pdk64 := r32_pow2_diff_shift62(cv, dv)
+                                lmk64 := r32_lowmask_diff_bits62(cv, dv)
+                                smd64 := r32_shifted_mask_diff_pack62(cv, dv)
+                                tbd64 := r32_twobit_diff_pack62(cv, dv)
+                                pmd64 := r32_punct_mask_diff_pack62(cv, dv)
+                                spmd64 := r32_shifted_punct_mask_diff_pack62(cv, dv)
+                                if pdk64 >= 0 { p2d64_sh = pdk64  p2d64_base = dv  p2d64_cond = cond }
+                                else if lmk64 >= 2 { lmd64_bits = lmk64  lmd64_base = dv  lmd64_cond = cond }
+                                else if smd64 >= 0 { smd64_pack = smd64  smd64_base = dv  smd64_cond = cond }
+                                else if tbd64 >= 0 { tbd64_pack = tbd64  tbd64_base = dv  tbd64_cond = cond }
+                                else if pmd64 >= 0 { pmd64_pack = pmd64  pmd64_base = dv  pmd64_cond = cond }
+                                else if spmd64 >= 0 { spmd64_pack = spmd64  spmd64_base = dv  spmd64_cond = cond }
+                                else if cxp64 >= 0 { cxp64_pack = cxp64  cxp64_base = dv  cxp64_cond = cond }
+                                else if pxp64 >= 0 { pxp64_pack = pxp64  pxp64_base = dv  pxp64_cond = cond }
+                            } else if dv > cv {
+                                pdk64 := r32_pow2_diff_shift62(dv, cv)
+                                lmk64 := r32_lowmask_diff_bits62(dv, cv)
+                                smd64 := r32_shifted_mask_diff_pack62(dv, cv)
+                                tbd64 := r32_twobit_diff_pack62(dv, cv)
+                                pmd64 := r32_punct_mask_diff_pack62(dv, cv)
+                                spmd64 := r32_shifted_punct_mask_diff_pack62(dv, cv)
+                                if pdk64 >= 0 { p2d64_sh = pdk64  p2d64_base = cv  p2d64_cond = cond ^ 1 }
+                                else if lmk64 >= 2 { lmd64_bits = lmk64  lmd64_base = cv  lmd64_cond = cond ^ 1 }
+                                else if smd64 >= 0 { smd64_pack = smd64  smd64_base = cv  smd64_cond = cond ^ 1 }
+                                else if tbd64 >= 0 { tbd64_pack = tbd64  tbd64_base = cv  tbd64_cond = cond ^ 1 }
+                                else if pmd64 >= 0 { pmd64_pack = pmd64  pmd64_base = cv  pmd64_cond = cond ^ 1 }
+                                else if spmd64 >= 0 { spmd64_pack = spmd64  spmd64_base = cv  spmd64_cond = cond ^ 1 }
+                                else if cxp64 >= 0 { cxp64_pack = cxp64  cxp64_base = dv  cxp64_cond = cond }
+                                else if pxp64 >= 0 { pxp64_pack = pxp64  pxp64_base = dv  pxp64_cond = cond }
+                            }
+                        }
+                    }
+                }
+                if p2_sh >= 1 {
+                    a64_cset(cb, rd, p2_cond)
+                    e32(cb, 0xD3400000 | (((64 - p2_sh) & 63) << 16) | ((63 - p2_sh) << 10) | (rd << 5) | rd)
+                } else if lm_bits >= 2 {
+                    e32(cb, 0xDA800000 | (31 << 16) | ((p2_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - lm_bits) << 16) | (rd << 5) | rd)
+                } else if sm_pack >= 0 {
+                    sm_lo := sm_pack >> 8
+                    sm_len := sm_pack & 255
+                    e32(cb, 0xDA800000 | (31 << 16) | ((p2_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD3400000 | (((64 - sm_lo) & 63) << 16) | ((sm_len - 1) << 10) | (rd << 5) | rd)
+                } else if np2_sh >= 1 {
+                    e32(cb, 0xDA800000 | (31 << 16) | ((p2_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD3400000 | (((64 - np2_sh) & 63) << 16) | ((63 - np2_sh) << 10) | (rd << 5) | rd)
+                } else if tb_pack >= 0 {
+                    tb_lo := tb_pack >> 8
+                    tb_d := tb_pack & 255
+                    a64_cset(cb, rd, p2_cond)
+                    if tb_lo > 0 {
+                        e32(cb, 0xD3400000 | (((64 - tb_lo) & 63) << 16) | ((63 - tb_lo) << 10) | (rd << 5) | rd)
+                    }
+                    e32(cb, 0xAA000000 | (rd << 16) | (tb_d << 10) | (rd << 5) | rd)
+                } else if nm_pack >= 0 {
+                    nm_lo := nm_pack >> 8
+                    nm_len := nm_pack & 255
+                    a64_cset(cb, rd, p2_cond)
+                    if nm_lo > 0 {
+                        e32(cb, 0xD3400000 | (((64 - nm_lo) & 63) << 16) | ((63 - nm_lo) << 10) | (rd << 5) | rd)
+                    }
+                    e32(cb, 0xCB000000 | (rd << 16) | (nm_len << 10) | (rd << 5) | rd)
+                } else if ntb_pack >= 0 {
+                    ntb_lo := ntb_pack >> 8
+                    ntb_d := ntb_pack & 255
+                    a64_cset(cb, rd, p2_cond)
+                    if ntb_lo > 0 {
+                        e32(cb, 0xD3400000 | (((64 - ntb_lo) & 63) << 16) | ((63 - ntb_lo) << 10) | (rd << 5) | rd)
+                    }
+                    e32(cb, 0xAA000000 | (rd << 16) | (ntb_d << 10) | (rd << 5) | rd)
+                    e32(cb, 0xCB0003E0 | (rd << 16) | rd)
+                } else if ip2_sh >= 1 {
+                    a64_cset(cb, rd, ip2_cond)
+                    e32(cb, 0xAA2003E0 | (rd << 16) | (ip2_sh << 10) | rd)
+                } else if im_pack >= 0 {
+                    im_lo := im_pack >> 8
+                    im_len := im_pack & 255
+                    e32(cb, 0xDA800000 | (31 << 16) | ((im_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - im_len) << 16) | (rd << 5) | rd)
+                    e32(cb, 0xAA2003E0 | (rd << 16) | (im_lo << 10) | rd)
+                } else if itb_pack >= 0 {
+                    itb_lo := itb_pack >> 8
+                    itb_d := itb_pack & 255
+                    a64_cset(cb, rd, itb_cond)
+                    if itb_lo > 0 {
+                        e32(cb, 0xD3400000 | (((64 - itb_lo) & 63) << 16) | ((63 - itb_lo) << 10) | (rd << 5) | rd)
+                    }
+                    e32(cb, 0xAA000000 | (rd << 16) | (itb_d << 10) | (rd << 5) | rd)
+                    e32(cb, 0xAA2003E0 | (rd << 16) | rd)
+                } else if adj_pair {
+                    a64_mov_imm(cb, rd, adj_base)
+                    e32(cb, 0x9A800400 | (rd << 16) | (adj_inv << 12) | (rd << 5) | rd)
+                } else if cpl_pair {
+                    a64_mov_imm(cb, rd, cpl_base)
+                    e32(cb, 0xDA800000 | (rd << 16) | (cpl_cond << 12) | (rd << 5) | rd)
+                } else if neg_pair {
+                    a64_mov_imm(cb, rd, neg_base)
+                    e32(cb, 0xDA800400 | (rd << 16) | (neg_cond << 12) | (rd << 5) | rd)
+                } else if xod_sh >= 1 && xod_bit >= 0 {
+                    a64_cset(cb, rd, xod_cond)
+                    e32(cb, 0xD3400000 | (((64 - xod_sh) & 63) << 16) | ((63 - xod_sh) << 10) | (rd << 5) | rd)
+                    e32(cb, 0xD2400000 | (((64 - xod_bit) & 63) << 16) | (rd << 5) | rd)
+                } else if p2d_sh >= 1 {
+                    a64_cset(cb, rd, p2d_cond)
+                    e32(cb, 0xD3400000 | (((64 - p2d_sh) & 63) << 16) | ((63 - p2d_sh) << 10) | (rd << 5) | rd)
+                    if p2d_base >= 0 {
+                        e32(cb, 0x91000000 | (p2d_base << 10) | (rd << 5) | rd)
+                    } else {
+                        e32(cb, 0xD1000000 | ((0 - p2d_base) << 10) | (rd << 5) | rd)
+                    }
+                } else if lmd_bits >= 2 {
+                    e32(cb, 0xDA800000 | (31 << 16) | ((p2d_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - lmd_bits) << 16) | (rd << 5) | rd)
+                    if p2d_base >= 0 {
+                        e32(cb, 0x91000000 | (p2d_base << 10) | (rd << 5) | rd)
+                    } else {
+                        e32(cb, 0xD1000000 | ((0 - p2d_base) << 10) | (rd << 5) | rd)
+                    }
+                } else if p2d64_sh >= 0 {
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    a64_cset(cb, rd, p2d64_cond)
+                    a64_mov_imm(cb, rb64, p2d64_base)
+                    e32(cb, 0x8B000000 | (p2d64_sh << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else if lmd64_bits >= 2 {
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    e32(cb, 0xDA800000 | (31 << 16) | ((lmd64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    a64_mov_imm(cb, rb64, lmd64_base)
+                    e32(cb, 0x8B400000 | ((64 - lmd64_bits) << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else if smd64_pack >= 0 {
+                    smd_lo := smd64_pack >> 8
+                    smd_len := smd64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    e32(cb, 0xDA800000 | (31 << 16) | ((smd64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - smd_len) << 16) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, smd64_base)
+                    e32(cb, 0x8B000000 | (smd_lo << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else if tbd64_pack >= 0 {
+                    tbd_lo := tbd64_pack >> 8
+                    tbd_d := tbd64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    a64_cset(cb, rd, tbd64_cond)
+                    if tbd_lo > 0 {
+                        e32(cb, 0xD3400000 | (((64 - tbd_lo) & 63) << 16) | ((63 - tbd_lo) << 10) | (rd << 5) | rd)
+                    }
+                    e32(cb, 0xAA000000 | (rd << 16) | (tbd_d << 10) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, tbd64_base)
+                    e32(cb, 0x8B000000 | (rd << 16) | (rb64 << 5) | rd)
+                } else if pmd64_pack >= 0 {
+                    pmd_hole := pmd64_pack >> 8
+                    pmd_len := pmd64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    a64_cset(cb, rb64, pmd64_cond)
+                    e32(cb, 0xDA800000 | (31 << 16) | ((pmd64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - pmd_len) << 16) | (rd << 5) | rd)
+                    e32(cb, 0xCA000000 | (pmd_hole << 10) | (rb64 << 16) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, pmd64_base)
+                    e32(cb, 0x8B000000 | (rd << 16) | (rb64 << 5) | rd)
+                } else if spmd64_pack >= 0 {
+                    spmd_lsb := spmd64_pack >> 16
+                    spmd_hole := (spmd64_pack >> 8) & 255
+                    spmd_len := spmd64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    a64_cset(cb, rb64, spmd64_cond)
+                    e32(cb, 0xDA800000 | (31 << 16) | ((spmd64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - spmd_len) << 16) | (rd << 5) | rd)
+                    e32(cb, 0xCA000000 | (spmd_hole << 10) | (rb64 << 16) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, spmd64_base)
+                    e32(cb, 0x8B000000 | (spmd_lsb << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else if cxp64_pack >= 0 {
+                    cxp_lo := cxp64_pack >> 8
+                    cxp_len := cxp64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    e32(cb, 0xDA800000 | (31 << 16) | ((cxp64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - cxp_len) << 16) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, cxp64_base)
+                    e32(cb, 0xCA000000 | (cxp_lo << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else if pxp64_pack >= 0 {
+                    pxp_lsb := pxp64_pack >> 16
+                    pxp_hole := (pxp64_pack >> 8) & 255
+                    pxp_len := pxp64_pack & 255
+                    $rb64 := 10
+                    if rd == 10 { rb64 = 11 }
+                    a64_cset(cb, rb64, pxp64_cond)
+                    e32(cb, 0xDA800000 | (31 << 16) | ((pxp64_cond ^ 1) << 12) | (31 << 5) | rd)
+                    e32(cb, 0xD340FC00 | ((64 - pxp_len) << 16) | (rd << 5) | rd)
+                    e32(cb, 0xCA000000 | (pxp_hole << 10) | (rb64 << 16) | (rd << 5) | rd)
+                    a64_mov_imm(cb, rb64, pxp64_base)
+                    e32(cb, 0xCA000000 | (pxp_lsb << 10) | (rd << 16) | (rb64 << 5) | rd)
+                } else {
+                    $rn := 31
+                    if ins.c > -2 || f.consts[0 - ins.c - 2] != 0 {
+                        rn = a64_src(cb, f, fr, ra, ins.c, 10)
+                    }
+                    $rm := 31
+                    if ins.d > -2 || f.consts[0 - ins.d - 2] != 0 {
+                        rm = a64_src(cb, f, fr, ra, ins.d, 11)
+                    }
+                    e32(cb, 0x9A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd)
+                }
+            }
+            if ret_direct { st.ret_done = true }
+            else { a64_put(cb, fr, ra, ins.a, rd) }
+        }
+    } else if k == mir.MI_VLOAD128 {
+        $did_vp := false
+        if opt {
+            nx_v := a64_next_real(f, idx_mode, ii)
+            if a64_try_pair_vload128(cb, f, fr, ra, uses, ii, nx_v) {
+                st.paired = nx_v
+                did_vp = true
+            }
+        }
+        if !did_vp { a64_vload128(cb, f, fr, ra, ins) }
+    } else if k == mir.MI_VSTORE128 {
+        $did_vp := false
+        if opt {
+            nx_v := a64_next_real(f, idx_mode, ii)
+            if a64_try_pair_vstore128(cb, f, fr, ra, ii, nx_v) {
+                st.paired = nx_v
+                did_vp = true
+            }
+        }
+        if !did_vp { a64_vstore128(cb, f, fr, ra, ins) }
+    } else if k == mir.MI_VBIN128 {
+        $did_fma := false
+        if opt {
+            nx_v := a64_next_real(f, idx_mode, ii)
+            if a64_try_vfma(cb, f, fr, ra, uses, ii, nx_v) {
+                st.paired = nx_v
+                did_fma = true
+            }
+        }
+        if !did_fma { a64_vbin128(cb, f, fr, ra, ins) }
+    } else if k == mir.MI_VPACK128 {
+        a64_vpack128(cb, f, fr, ra, ins)
+    } else if k == mir.MI_VEXTRACT {
+        vs := a64_vsrc(cb, fr, ra, ins.b, 0)
+        rd_reg := a64_temp_reg(ra, ins.a)
+        if ins.d == 0 {
+            rd := a64_dst(ra, ins.a, 9)
+            if ins.c == mir.BIN_ADD {
+                e32(cb, 0x5EF1B800 | (vs << 5) | 1)
+                a64_fmov_xd(cb, rd, 1)
+            } else {
+                a64_fmov_xd(cb, 9, vs)
+                e32(cb, 0x4E183C00 | (vs << 5) | 10)
+                a64_bin(cb, ins.c, rd, 9, 10, 0)
+            }
+            a64_put(cb, fr, ra, ins.a, rd)
+        } else if ins.d == 4 {
+            rd := a64_dst(ra, ins.a, 9)
+            // uaddlv.16b h1, v(vs) (zero-extends 16-bit unsigned sum into d1)
+            e32(cb, 0x6E303800 | (vs << 5) | 1)
+            a64_fmov_xd(cb, rd, 1)
+            a64_put(cb, fr, ra, ins.a, rd)
+        } else if rd_reg >= 32 {
+            fd := rd_reg - 32
+            if ins.d == 1 {
+                if fd != vs {
+                    a64_fmov_dd(cb, fd, vs)
+                }
+            } else {
+                e32(cb, 0x5E180400 | (vs << 5) | fd)
+            }
+        } else {
+            rd := a64_dst(ra, ins.a, 9)
+            if ins.d == 1 {
+                a64_fmov_xd(cb, rd, vs)
+            } else {
+                e32(cb, 0x4E183C00 | (vs << 5) | rd)
+            }
+            a64_put(cb, fr, ra, ins.a, rd)
+        }
+    } else if k == mir.MI_COPY {
+        if !ret_direct && opt && ins.a >= 0 && ins.a < ra.remat_const.len && ra.remat_const[ins.a] >= 0 {
+        } else if ret_direct {
+            a64_load_to(cb, f, fr, ra, 0, ins.b)
+            st.ret_done = true
+        } else if (ins.a >= 0 && ins.a < f.temps_nslots.len && f.temps_nslots[ins.a] == 2) ||
+                  (ins.b >= 0 && ins.b < f.temps_nslots.len && f.temps_nslots[ins.b] == 2) {
+            if !(ins.a >= 0 && ins.b >= 0 && ins.a < fr.temp_off.len && ins.b < fr.temp_off.len && a64_temp_reg(ra, ins.b) < 0 && fr.temp_off[ins.a] >= 0 && fr.temp_off[ins.a] == fr.temp_off[ins.b]) {
+                vs := a64_vsrc(cb, fr, ra, ins.b, 0)
+                a64_vput(cb, fr, ra, ins.a, vs)
+            }
+        } else {
+            r := a64_temp_reg(ra, ins.a)
+            if r >= 0 {
+                a64_load_to(cb, f, fr, ra, r, ins.b)
+            } else if ins.a >= 0 && ins.b >= 0 && ins.a < fr.temp_off.len && ins.b < fr.temp_off.len && a64_temp_reg(ra, ins.b) < 0 && fr.temp_off[ins.a] >= 0 && fr.temp_off[ins.a] == fr.temp_off[ins.b] {
+            } else if a64_temp_reg(ra, ins.b) >= 32 {
+                if ins.a >= 0 && ins.a < fr.temp_off.len && fr.temp_off[ins.a] >= 0 {
+                    a64_fmem(cb, true, a64_temp_reg(ra, ins.b) - 32, R_SP, fr.temp_off[ins.a])
+                }
+            } else if a64_is_fp_temp(ra, ins.a) {
+                if ins.a >= 0 && ins.a < fr.temp_off.len && fr.temp_off[ins.a] >= 0 {
+                    fd := a64_fsrc(cb, f, fr, ra, ins.b, 0)
+                    a64_fmem(cb, true, fd, R_SP, fr.temp_off[ins.a])
+                }
+            } else {
+                rs := a64_src(cb, f, fr, ra, ins.b, 9)
+                a64_set_temp(cb, fr, ins.a, rs)
+            }
+        }
+    } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
+        if opt {
+            $args := []int{}
+            $a := ins.c
+            while a >= 0 {
+                args.push(f.margs[a].v)
+                a = f.margs[a].next
+            }
+            $bits_arity := 0
+            if k == mir.MI_CALL {
+                bits_arity = a64_bits_arity_ex(mir.mfn_sval_ref(f, ins.sym), no_fp)
+            }
+            if bits_arity > 0 && args.len == bits_arity {
+                if !(ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0) {
+                    rn := a64_src(cb, f, fr, ra, args[0], 9)
+                    $rm := 0
+                    if args.len == 2 {
+                        rm = a64_src(cb, f, fr, ra, args[1], 10)
+                    }
+                    $rd := a64_dst(ra, ins.a, 9)
+                    if ret_direct { rd = 0 }
+                    a64_bits_call_regs(cb, mir.mfn_sval_ref(f, ins.sym), rd, rn, rm)
+                    if ret_direct { st.ret_done = true }
+                    else { a64_put(cb, fr, ra, ins.a, rd) }
+                }
+            } else if k == mir.MI_CALL && inline_atomic_call(f, ins, true) {
+                if mir.mfn_sval_eq(f, ins.sym, "__xu_globals") {
+                    if ret_direct {
+                        if freestanding {
+                            a64_mov_imm(cb, 0, 0)
+                        } else {
+                            a64_mov(cb, 0, R_STATE)
+                        }
+                        st.ret_done = true
+                    } else if ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0) {
+                        $rd := a64_dst(ra, ins.a, 9)
+                        if freestanding {
+                            a64_mov_imm(cb, rd, 0)
+                        } else {
+                            a64_mov(cb, rd, R_STATE)
+                        }
+                        a64_put(cb, fr, ra, ins.a, rd)
+                    }
+                } else if mir.mfn_sval_eq(f, ins.sym, "__xu_atomic_load_i64") {
+                    rn := a64_src(cb, f, fr, ra, args[0], 9)
+                    $rd := a64_dst(ra, ins.a, 9)
+                    if ret_direct { rd = 0 }
+                    else if ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0 { rd = 9 }
+                    e32(cb, 0xC8DFFC00 | (rn << 5) | rd) // ldar rd, [rn]
+                    if ret_direct { st.ret_done = true }
+                    else if !(ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0) {
+                        a64_put(cb, fr, ra, ins.a, rd)
+                    }
+                } else if mir.mfn_sval_eq(f, ins.sym, "__xu_atomic_store_i64") {
+                    rn := a64_src(cb, f, fr, ra, args[0], 9)
+                    rm := a64_src(cb, f, fr, ra, args[1], 10)
+                    e32(cb, 0xC89FFC00 | (rn << 5) | rm) // stlr rm, [rn]
+                } else if mir.mfn_sval_eq(f, ins.sym, "__xu_atomic_add_i64") {
+                    rn := a64_src(cb, f, fr, ra, args[0], 9)
+                    rm := a64_src(cb, f, fr, ra, args[1], 10)
+                    if has_lse {
+                        e32(cb, 0xF8E00000 | (rm << 16) | (rn << 5) | 11) // ldaddal rm, x11, [rn]
+                    } else {
+                        e32(cb, 0xC85FFC00 | (rn << 5) | 11) // ldaxr x11, [rn]
+                        e32(cb, 0x8B000000 | (rm << 16) | (11 << 5) | 16) // add x16, x11, rm
+                        e32(cb, 0xC800FC00 | (17 << 16) | (rn << 5) | 16) // stlxr w17, x16, [rn]
+                        e32(cb, 0x35FFFFB1) // cbnz w17, -3
+                    }
+                    if ret_direct {
+                        a64_mov(cb, 0, 11)
+                        st.ret_done = true
+                    } else if !(ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0) {
+                        a64_put(cb, fr, ra, ins.a, 11)
+                    }
+                } else if mir.mfn_sval_eq(f, ins.sym, "__xu_atomic_cas_i64") {
+                    r0 := a64_src(cb, f, fr, ra, args[0], 9)
+                    r1 := a64_src(cb, f, fr, ra, args[1], 10)
+                    r2 := a64_src(cb, f, fr, ra, args[2], 11)
+                    $rd := a64_dst(ra, ins.a, 9)
+                    if ret_direct { rd = 0 }
+                    else if ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0 { rd = 9 }
+                    if has_lse {
+                        a64_mov(cb, 16, r1)
+                        e32(cb, 0xC8E0FC00 | (16 << 16) | (r0 << 5) | r2) // casal x16, r2, [r0]
+                        e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
+                        e32(cb, 0x9A9F17E0 | rd) // cset rd, eq
+                    } else {
+                        e32(cb, 0xC85FFC00 | (r0 << 5) | 16) // ldaxr x16, [r0]
+                        e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
+                        e32(cb, 0x540000A1) // b.ne +5
+                        e32(cb, 0xC800FC00 | (17 << 16) | (r0 << 5) | r2) // stlxr w17, r2, [r0]
+                        e32(cb, 0x35FFFF91) // cbnz w17, -4
+                        e32(cb, 0xD2800020 | rd) // mov rd, #1
+                        e32(cb, 0x14000003) // b +3
+                        e32(cb, 0xD5033F5F) // clrex
+                        e32(cb, 0xD2800000 | rd) // mov rd, #0
+                    }
+                    if ret_direct { st.ret_done = true }
+                    else if !(ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0) {
+                        a64_put(cb, fr, ra, ins.a, rd)
+                    }
+                } else {
+                    sys_nr := f.consts[0 - args[0] - 2]
+                    if sys_nr == -10 {
+                        if ret_direct || (ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0)) {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            if freestanding {
+                                a64_mov_imm(cb, rd, 0)
+                            } else if tgt_os == target.OS_MACOS {
+                                e32(cb, 0xD53BD060 | rd) // mrs rd, tpidrro_el0
+                                e32(cb, 0xD343FC00 | (rd << 5) | rd) // lsr rd, rd, #3
+                            } else if tgt_os == target.OS_XUOS {
+                                e32(cb, 0xD53BD040 | rd) // mrs rd, tpidr_el0
+                            } else if tgt_os == target.OS_LINUX {
+                                e32(cb, 0xD53BD040 | rd) // mrs rd, tpidr_el0
+                                e32(cb, 0xB50000E0 | rd) // cbnz rd, +28 (skip 6 insns)
+                                e32(cb, 0xA9BF23E0) // stp x0, x8, [sp, #-16]!
+                                e32(cb, 0xD2801648) // mov x8, #178 (SYS_gettid)
+                                e32(cb, 0xD4000001) // svc #0
+                                e32(cb, 0xAA0003EB) // mov x11, x0
+                                e32(cb, 0xA8C123E0) // ldp x0, x8, [sp], #16
+                                a64_mov(cb, rd, 11) // mov rd, x11
+                            } else {
+                                a64_mov(cb, rd, 18) // Windows ARM64 TEB pointer
+                            }
+                            if ret_direct { st.ret_done = true }
+                            else { a64_put(cb, fr, ra, ins.a, rd) }
+                        }
+                    } else if sys_nr == -24 {
+                        if ret_direct || (ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0)) {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            e32(cb, 0xD53BE040 | rd) // mrs rd, cntvct_el0
+                            if ret_direct { st.ret_done = true }
+                            else { a64_put(cb, fr, ra, ins.a, rd) }
+                        }
+                    } else if sys_nr == -25 {
+                        if ret_direct || (ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0)) {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            if ret_direct { rd = 0 }
+                            if tgt_os == target.OS_XUOS {
+                                a64_fn_addr_sc(cb, relocs, rd, "__xu_xex_start_info", 11)
+                                a64_ldr(cb, rd, rd, 0)
+                            } else {
+                                a64_mov_imm(cb, rd, 0)
+                            }
+                            if ret_direct { st.ret_done = true }
+                            else { a64_put(cb, fr, ra, ins.a, rd) }
+                        }
+                    } else {
+                        // __xu_syscall(-15, ...) -> yield
+                        e32(cb, 0xD503203F)
+                        if ret_direct {
+                            a64_mov_imm(cb, 0, 0)
+                            st.ret_done = true
+                        } else if ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0) {
+                            $rd := a64_dst(ra, ins.a, 9)
+                            a64_mov_imm(cb, rd, 0)
+                            a64_put(cb, fr, ra, ins.a, rd)
+                        }
+                    }
+                }
+            } else {
+                can_tail := k == mir.MI_CALL && ins.b < 0 && f.blocks[bi].tb == -1 && !fn_has_addr && !is_noreturn_call(mir.mfn_sval_ref(f, ins.sym)) &&
+                            !bits_hw_entry(mir.mfn_sval_ref(f, ins.sym), true) && !inline_atomic_call(f, ins, true) && args.len <= 8 && f.nparams <= 8 &&
+                            f.name != "_start" && f.label != "_start" && !(f.name.len >= 6 && f.name[0:6] == "naked_") &&
+                            f.blocks[bi].tkind == mir.TKIND_RETURN && ins.a >= 0 && ins.a < uses.len &&
+                            uses[ins.a] == 1 && f.blocks[bi].ta == ins.a && a64_is_last_real(f, idx_mode, ii)
+                if can_tail {
+                    a64_copy_call_args(cb, f, fr, ra, &args, false, -1)
+                    if !leaf_noframe {
+                        if collect_unwind {
+                            a64_callee_save_slots(cb, ra.used_callee, save_off, false)
+                        } else {
+                            $ep_fp_sz := 0
+                            if !compact_frame && fr.size > 0 { ep_fp_sz = fr.size }
+                            a64_callee_save_slots_ex(cb, ra.used_callee, save_off, false, ep_fp_sz, true)
+                        }
+                        if compact_frame {
+                            a64_pair(cb, 0xA8C00000, 29, 30, R_SP, fr.size)
+                        } else {
+                            if fr.size > 0 {
+                                e32(cb, 0x910003BF)
+                            }
+                            e32(cb, 0xA8C17BFD)
+                        }
+                    }
+                    if xuos_direct_syscall_call(f, ins, tgt_os) {
+                        a64_branch_reloc(cb, relocs, 0x14000000, "__xu_xuos_syscall_direct", mc.RELOC_ARM64_CALL26)
+                    } else {
+                        a64_branch_reloc(cb, relocs, 0x14000000, mir.mfn_sval(f, ins.sym), mc.RELOC_ARM64_CALL26)
+                    }
+                    st.ret_done = true
+                    st.tail_done = true
+                } else {
+                    $cs_regs := []int{}
+                    if ii < ra.call_save_len.len && ra.call_save_len[ii] > 0 {
+                        cs_off := ra.call_save_off[ii]
+                        cs_len := ra.call_save_len[ii]
+                        for ci2 in 0:cs_len {
+                            cs_regs.push(ra.call_save_regs[cs_off + ci2])
+                        }
+                        a64_callee_save_slots_ex(cb, &cs_regs, call_save_off, true, 0, true)
+                    }
+                    a64_copy_call_args(cb, f, fr, ra, &args, k == mir.MI_CALL_IND, ins.b)
+                    if k == mir.MI_CALL_IND {
+                        // blr x16
+                        e32(cb, 0xD63F0000 | (R_IP0 << 5))
+                    } else if !a64_bits_call_ex(cb, mir.mfn_sval_ref(f, ins.sym), no_fp) {
+                        if xuos_direct_syscall_call(f, ins, tgt_os) {
+                            a64_branch_reloc(cb, relocs, 0x94000000, "__xu_xuos_syscall_direct", mc.RELOC_ARM64_CALL26)
+                        } else {
+                            a64_branch_reloc(cb, relocs, 0x94000000, mir.mfn_sval(f, ins.sym), mc.RELOC_ARM64_CALL26)
+                        }
+                    }
+                    if ret_direct {
+                        st.ret_done = true
+                    } else if k == mir.MI_CALL && ins.b >= 0 {
+                        live_a := ins.a >= 0 && !(ins.a < uses.len && uses[ins.a] == 0)
+                        live_b := !(ins.b < uses.len && uses[ins.b] == 0)
+                        ra_a := a64_temp_reg(ra, ins.a)
+                        ra_b := a64_temp_reg(ra, ins.b)
+                        if live_a && live_b {
+                            if ra_a == 1 {
+                                a64_mov(cb, 10, 1)
+                                a64_put(cb, fr, ra, ins.a, 0)
+                                a64_put(cb, fr, ra, ins.b, 10)
+                            } else if ra_b == 0 {
+                                a64_mov(cb, 10, 0)
+                                a64_put(cb, fr, ra, ins.b, 1)
+                                a64_put(cb, fr, ra, ins.a, 10)
+                            } else {
+                                a64_put(cb, fr, ra, ins.a, 0)
+                                a64_put(cb, fr, ra, ins.b, 1)
+                            }
+                        } else if live_a {
+                            a64_put(cb, fr, ra, ins.a, 0)
+                        } else if live_b {
+                            a64_put(cb, fr, ra, ins.b, 1)
+                        }
+                    } else if !(ins.a >= 0 && ins.a < uses.len && uses[ins.a] == 0) {
+                        a64_put(cb, fr, ra, ins.a, 0)
+                    }
+                    if cs_regs.len > 0 {
+                        a64_callee_save_slots_ex(cb, &cs_regs, call_save_off, false, 0, true)
+                    }
+                }
+            }
+        } else {
+            $a := ins.c
+            $i := 0
+            while a >= 0 {
+                if i < 8 {
+                    a64_load_to(cb, f, fr, ra, i, f.margs[a].v)
+                } else {
+                    sr := a64_temp_reg(ra, f.margs[a].v)
+                    if sr >= 32 {
+                        a64_fmem(cb, true, sr - 32, R_SP, (i - 8) * 8)
+                    } else {
+                        rs := a64_src(cb, f, fr, ra, f.margs[a].v, 9)
+                        a64_str(cb, rs, R_SP, (i - 8) * 8)
+                    }
+                }
+                i += 1
+                a = f.margs[a].next
+            }
+            if k == mir.MI_CALL_IND {
+                // blr x16
+                a64_load_to(cb, f, fr, ra, R_IP0, ins.b)
+                e32(cb, 0xD63F0000 | (R_IP0 << 5))
+            } else {
+                a64_branch_reloc(cb, relocs, 0x94000000, mir.mfn_sval(f, ins.sym), mc.RELOC_ARM64_CALL26)
+            }
+            if ret_direct {
+                st.ret_done = true
+            } else if k == mir.MI_CALL && ins.b >= 0 {
+                a64_put(cb, fr, ra, ins.a, 0)
+                a64_put(cb, fr, ra, ins.b, 1)
+            } else {
+                a64_put(cb, fr, ra, ins.a, 0)
+            }
+        }
+    } else if k == mir.MI_STR_CONST {
+        $rd := a64_dst(ra, ins.a, 9)
+        if ret_direct { rd = 0 }
+        strs.push(StrFix{adr_off: cb.len(), bytes: mir.mfn_sval(f, ins.sym)})
+        str_aligns.push(ins.d)
+        str_rds.push(rd)
+        e32(cb, 0x10000000 | rd)
+        if ret_direct { st.ret_done = true }
+        else { a64_put(cb, fr, ra, ins.a, rd) }
+    } else if k == mir.MI_LOAD_FN_ADDR {
+        $rd := a64_dst(ra, ins.a, 9)
+        if ret_direct { rd = 0 }
+        a64_fn_addr_sc(cb, relocs, rd, mir.mfn_sval(f, ins.sym), 11)
+        if ret_direct { st.ret_done = true }
+        else { a64_put(cb, fr, ra, ins.a, rd) }
+    } else if k == mir.MI_ASM {
+        if asm_starts_with(mir.mfn_sval_ref(f, ins.sym), "@ops:") {
+            a64_emit_asm_with_ops(cb, f, fr, ra, ins)
+        } else {
+            a64_emit_asm_insn(cb, asm_strip_ops(mir.mfn_sval_ref(f, ins.sym)))
+        }
+    } else {
+        // Unknown kinds are a lowering bug; trap loudly at run time.
+        e32(cb, 0xD4200000)
+    }
+}

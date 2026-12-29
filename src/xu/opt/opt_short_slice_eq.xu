@@ -1,0 +1,771 @@
+@xu/opt
+
+#xu/mir
+
+// SWAR fast-path lowering for short slice equality checks.
+
+fn bg_swar_new_bb(f $&mir.MFn, line int) int {
+    id := f.blocks.len
+    $nb := mir.mblock_new()
+    nb.line = line
+    f.blocks.push(nb)
+    << id
+}
+
+fn bg_swar_emit_bin(f $&mir.MFn, bb int, bop int, lhs int, rhs int, line int) int {
+    dst := mir.alloc_temp(f)
+    $ins := mir.minstr_new(mir.MI_BIN)
+    ins.a = dst
+    ins.b = bop
+    ins.c = lhs
+    ins.d = rhs
+    ins.line = line
+    mir.emit_to_bb(f, bb, ~ins)
+    << dst
+}
+
+fn bg_swar_emit_load_local(f $&mir.MFn, bb int, loc int, line int) int {
+    dst := mir.alloc_temp(f)
+    $ins := mir.minstr_new(mir.MI_LOAD_LOCAL)
+    ins.a = dst
+    ins.b = loc
+    ins.c = 0
+    ins.d = 0
+    ins.line = line
+    mir.emit_to_bb(f, bb, ~ins)
+    << dst
+}
+
+fn bg_swar_emit_store_local(f $&mir.MFn, bb int, loc int, val int, line int) {
+    $ins := mir.minstr_new(mir.MI_STORE_LOCAL)
+    ins.a = loc
+    ins.b = val
+    ins.c = 0
+    ins.d = 0
+    ins.line = line
+    mir.emit_to_bb(f, bb, ~ins)
+}
+
+fn bg_swar_emit_load_ptr(f $&mir.MFn, bb int, ptr int, off int, width int, line int) int {
+    dst := mir.alloc_temp(f)
+    $ins := mir.minstr_new(mir.MI_LOAD_PTR)
+    ins.a = dst
+    ins.b = ptr
+    ins.c = off
+    ins.d = width
+    ins.line = line
+    mir.emit_to_bb(f, bb, ~ins)
+    << dst
+}
+
+fn bg_swar_build_defs(f &mir.MFn, def_cnt $&[]int, def_ii $&[]int, def_blk $&[]int, addr_taken $&[]bool) {
+    nt := f.temps.len
+    for _ in 0:nt {
+        def_cnt.push(0)
+        def_ii.push(-1)
+        def_blk.push(-1)
+    }
+    for _ in 0:f.locals.len {
+        addr_taken.push(false)
+    }
+    for bi in 0:f.blocks.len {
+        $ii := f.blocks[bi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_ADDR && ins.b >= 0 && ins.b < addr_taken.len {
+                addr_taken[ins.b] = true
+            }
+            if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR && k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 {
+                if ins.a >= 0 && ins.a < nt {
+                    def_cnt[ins.a] = def_cnt[ins.a] + 1
+                    def_ii[ins.a] = ii
+                    def_blk[ins.a] = bi
+                }
+                if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                    def_cnt[ins.b] = def_cnt[ins.b] + 1
+                    def_ii[ins.b] = ii
+                    def_blk[ins.b] = bi
+                }
+            }
+            ii = ins.next
+        }
+    }
+}
+
+fn bg_swar_build_preds(f &mir.MFn) [][]int {
+    nb := f.blocks.len
+    $preds := [][]int{}
+    for _ in 0:nb { preds.push([]int{}) }
+    for b in 0:nb {
+        ss := loop_succs(f, b)
+        for si in 0:ss.len {
+            s := ss[si]
+            if s >= 0 && s < nb {
+                $dup := false
+                for pi in 0:preds[s].len {
+                    if preds[s][pi] == b {
+                        dup = true
+                        <-
+                    }
+                }
+                if !dup {
+                    preds[s].push(b)
+                }
+            }
+        }
+    }
+    << preds
+}
+
+fn bg_swar_blk_has_bce_guard(f &mir.MFn, bi int) bool {
+    if bi < 0 || bi >= f.blocks.len || f.blocks[bi].tkind != mir.TKIND_BRANCH { << false }
+    $ii := f.blocks[bi].head
+    while ii >= 0 {
+        sym := f.instrs[ii].sym
+        if sym > 0 && (mir.mfn_sval_eq(f, sym, "bce_guard") || mir.mfn_sval_eq(f, sym, "subrange_bce_guard")) {
+            << true
+        }
+        ii = f.instrs[ii].next
+    }
+    << false
+}
+
+fn bg_swar_fn_has_bce_guard(f &mir.MFn) bool {
+    for ii in 0:f.instrs.len {
+        sym := f.instrs[ii].sym
+        if sym > 0 && (mir.mfn_sval_eq(f, sym, "bce_guard") || mir.mfn_sval_eq(f, sym, "subrange_bce_guard")) {
+            << true
+        }
+    }
+    << false
+}
+
+fn bg_swar_local_init_const_before(f &mir.MFn, preds &[][]int, start_b int, loc int, out_v $&int, def_cnt &[]int, def_ii &[]int) bool {
+    $cur := start_b
+    for _ in 0:5 {
+        if cur < 0 || cur >= f.blocks.len { << false }
+        $found := false
+        $val_op := -1
+        $bad := false
+        $ii := f.blocks[cur].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            if ins.kind == mir.MI_STORE_LOCAL && ins.a == loc {
+                if ins.c != 0 {
+                    bad = true
+                } else {
+                    found = true
+                    val_op = ins.b
+                }
+            }
+            ii = ins.next
+        }
+        if bad { << false }
+        if found {
+            << opt_peeled_const_val(f, def_cnt, def_ii, val_op, out_v)
+        }
+        if preds[cur].len != 1 { << false }
+        p := preds[cur][0]
+        if p == cur { << false }
+        cur = p
+    }
+    << false
+}
+
+fn bg_swar_local_dead_from(f &mir.MFn, loc int, e1 int, e2 int, skip1 int, skip2 int, skip3 int) bool {
+    nb := f.blocks.len
+    $vis := []bool{}
+    for _ in 0:nb { vis.push(false) }
+    $q := []int{}
+    if e1 >= 0 && e1 < nb {
+        vis[e1] = true
+        q.push(e1)
+    }
+    if e2 >= 0 && e2 < nb && !vis[e2] {
+        vis[e2] = true
+        q.push(e2)
+    }
+    $qi := 0
+    while qi < q.len {
+        b := q[qi]
+        qi += 1
+        if b == skip1 || b == skip2 || b == skip3 { -> }
+        $killed := false
+        $ii := f.blocks[b].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            if ins.kind == mir.MI_LOAD_LOCAL && ins.b == loc {
+                << false
+            }
+            if ins.kind == mir.MI_STORE_LOCAL && ins.a == loc && ins.c == 0 {
+                killed = true
+                <-
+            }
+            ii = ins.next
+        }
+        if killed { -> }
+        ss := loop_succs(f, b)
+        for si in 0:ss.len {
+            st := ss[si]
+            if st >= 0 && st < nb && !vis[st] {
+                vis[st] = true
+                q.push(st)
+            }
+        }
+    }
+    << true
+}
+
+fn bg_swar_is_local_load_in(f &mir.MFn, def_cnt &[]int, def_ii &[]int, def_blk &[]int, op int, loc int, b1 int, b2 int, b3 int) bool {
+    v := opt_peel_copy(f, def_cnt, def_ii, op)
+    if v < 0 || v >= def_cnt.len || def_cnt[v] != 1 || def_ii[v] < 0 { << false }
+    db := def_blk[v]
+    if db != b1 && db != b2 && db != b3 { << false }
+    _dii_1 := def_ii[v]
+    ins := &f.instrs[_dii_1]
+    << ins.kind == mir.MI_LOAD_LOCAL && ins.b == loc && ins.c == 0
+}
+
+// [P0-2c] 4-byte plain-run SWAR fast path for BCE-clean escape-decoding
+// polynomial hash loops (e.g. URL/percent/plus decoding into h = (h * B + ch) % M).
+fn bg_swar_extract_slice_side(
+    f &mir.MFn, def_cnt &[]int, def_ii &[]int, def_blk &[]int,
+    ld_ins &mir.MInstr, l_i int, h int, body_b int, latch_b int,
+    out_data $&int, out_off $&int, out_width $&int
+) bool {
+    if ld_ins.c != 0 || (ld_ins.d != 1 && ld_ins.d != 8) { << false }
+    *out_width = ld_ins.d
+    p_t := opt_peel_copy(f, def_cnt, def_ii, ld_ins.b)
+    if p_t < 0 || p_t >= def_cnt.len || def_cnt[p_t] != 1 { << false }
+    _dii_22 := def_ii[p_t]
+    pins := &f.instrs[_dii_22]
+    if pins.kind != mir.MI_BIN || pins.b != mir.BIN_ADD { << false }
+
+    if ld_ins.d == 1 {
+        // Either add(base_t, i) or add(data_t, add(off_t, i))
+        for swap in 0:2 {
+            $a_op := pins.c
+            $b_op := pins.d
+            if swap == 1 {
+                a_op = pins.d
+                b_op = pins.c
+            }
+            if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, b_op, l_i, h, body_b, latch_b) {
+                base_op := opt_peel_copy(f, def_cnt, def_ii, a_op)
+                if base_op >= 0 && base_op < def_cnt.len && def_cnt[base_op] == 1 {
+                    db := def_blk[base_op]
+                    if db != h && db != body_b && db != latch_b {
+                        *out_data = base_op
+                        *out_off = -1
+                        << true
+                    }
+                }
+            }
+            bp := opt_peel_copy(f, def_cnt, def_ii, b_op)
+            if bp >= 0 && bp < def_cnt.len && def_cnt[bp] == 1 {
+                _dii_23 := def_ii[bp]
+                bins := &f.instrs[_dii_23]
+                if bins.kind == mir.MI_BIN && bins.b == mir.BIN_ADD {
+                    $off_cand := -1
+                    if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, bins.d, l_i, h, body_b, latch_b) {
+                        off_cand = opt_peel_copy(f, def_cnt, def_ii, bins.c)
+                    } else if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, bins.c, l_i, h, body_b, latch_b) {
+                        off_cand = opt_peel_copy(f, def_cnt, def_ii, bins.d)
+                    }
+                    data_cand := opt_peel_copy(f, def_cnt, def_ii, a_op)
+                    if off_cand != -1 && data_cand >= 0 && data_cand < def_cnt.len && def_cnt[data_cand] == 1 {
+                        db1 := def_blk[data_cand]
+                        $off_inv := off_cand <= -2
+                        if !off_inv && off_cand >= 0 && off_cand < def_cnt.len && def_cnt[off_cand] == 1 {
+                            odb := def_blk[off_cand]
+                            if odb != h && odb != body_b && odb != latch_b { off_inv = true }
+                        }
+                        if off_inv && db1 != h && db1 != body_b && db1 != latch_b {
+                            *out_data = data_cand
+                            *out_off = off_cand
+                            << true
+                        }
+                    }
+                }
+            }
+        }
+        << false
+    }
+
+    // ld_ins.d == 8: add(pool_data, shl(i, 3)) or add(pool_data, shl(add(off_t, i), 3))
+    for swap in 0:2 {
+        $a_op := pins.c
+        $b_op := pins.d
+        if swap == 1 {
+            a_op = pins.d
+            b_op = pins.c
+        }
+        sp := opt_peel_copy(f, def_cnt, def_ii, b_op)
+        if sp >= 0 && sp < def_cnt.len && def_cnt[sp] == 1 {
+            _dii_24 := def_ii[sp]
+            sins := &f.instrs[_dii_24]
+            $sh_c := 0
+            if sins.kind == mir.MI_BIN && sins.b == mir.BIN_SHL && opt_peeled_const_val(f, def_cnt, def_ii, sins.d, $&sh_c) && sh_c == 3 {
+                data_cand := opt_peel_copy(f, def_cnt, def_ii, a_op)
+                if data_cand < 0 || data_cand >= def_cnt.len || def_cnt[data_cand] != 1 { -> }
+                ddb := def_blk[data_cand]
+                if ddb == h || ddb == body_b || ddb == latch_b { -> }
+                idx_op := opt_peel_copy(f, def_cnt, def_ii, sins.c)
+                if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, idx_op, l_i, h, body_b, latch_b) {
+                    *out_data = data_cand
+                    *out_off = -1
+                    << true
+                }
+                if idx_op >= 0 && idx_op < def_cnt.len && def_cnt[idx_op] == 1 {
+                    _dii_25 := def_ii[idx_op]
+                    iins := &f.instrs[_dii_25]
+                    if iins.kind == mir.MI_BIN && iins.b == mir.BIN_ADD {
+                        $off_cand := -1
+                        if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, iins.d, l_i, h, body_b, latch_b) {
+                            off_cand = opt_peel_copy(f, def_cnt, def_ii, iins.c)
+                        } else if bg_swar_is_local_load_in(f, def_cnt, def_ii, def_blk, iins.c, l_i, h, body_b, latch_b) {
+                            off_cand = opt_peel_copy(f, def_cnt, def_ii, iins.d)
+                        }
+                        $off_inv := off_cand <= -2
+                        if !off_inv && off_cand >= 0 && off_cand < def_cnt.len && def_cnt[off_cand] == 1 {
+                            odb := def_blk[off_cand]
+                            if odb != h && odb != body_b && odb != latch_b { off_inv = true }
+                        }
+                        if off_cand != -1 && off_inv {
+                            *out_data = data_cand
+                            *out_off = off_cand
+                            << true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    << false
+}
+
+// [P1-2] Word-widened short-slice equality fast path for BCE-guarded variable-length
+// byte-slice vs byte-slice (u8/u8) and byte-slice vs int-pool (u8/i64) equality loops.
+pub fn opt_short_slice_eq_fast(f $&mir.MFn) bool {
+    if f.blocks.len < 5 || f.instrs.len == 0 { << false }
+    if !pm_fn_has_backedge(f) || !bg_swar_fn_has_bce_guard(f) { << false }
+    $def_cnt := []int{}
+    $def_ii := []int{}
+    $def_blk := []int{}
+    $addr_taken := []bool{}
+    bg_swar_build_defs(f, $&def_cnt, $&def_ii, $&def_blk, $&addr_taken)
+    preds := bg_swar_build_preds(f)
+    orig_nb := f.blocks.len
+    $changed := false
+
+    for h in 0:orig_nb {
+        if f.blocks[h].tkind != mir.TKIND_BRANCH || preds[h].len != 2 { -> }
+        hcmp_t := opt_peel_copy(f, &def_cnt, &def_ii, f.blocks[h].ta)
+        if hcmp_t < 0 || hcmp_t >= def_cnt.len || def_cnt[hcmp_t] != 1 || def_blk[hcmp_t] != h { -> }
+        _dii_26 := def_ii[hcmp_t]
+        hcmp := &f.instrs[_dii_26]
+        if hcmp.kind != mir.MI_BIN || hcmp.b != mir.BIN_LT { -> }
+        body_b := f.blocks[h].tb
+        match_b := f.blocks[h].tc
+        if body_b < 0 || body_b >= orig_nb || match_b < 0 || match_b >= orig_nb { -> }
+        if body_b == h || match_b == h || body_b == match_b { -> }
+        if preds[body_b].len != 1 || preds[body_b][0] != h || f.blocks[body_b].tkind != mir.TKIND_BRANCH { -> }
+
+        i_h_op := opt_peel_copy(f, &def_cnt, &def_ii, hcmp.c)
+        if i_h_op < 0 || i_h_op >= def_cnt.len || def_cnt[i_h_op] != 1 || def_blk[i_h_op] != h { -> }
+        if f.instrs[def_ii[i_h_op]].kind != mir.MI_LOAD_LOCAL || f.instrs[def_ii[i_h_op]].c != 0 { -> }
+        l_i := f.instrs[def_ii[i_h_op]].b
+        if l_i < 0 || l_i >= addr_taken.len || addr_taken[l_i] { -> }
+        ln_op := opt_peel_copy(f, &def_cnt, &def_ii, hcmp.d)
+        if ln_op >= 0 {
+            if ln_op >= def_cnt.len || def_cnt[ln_op] != 1 { -> }
+            ldb := def_blk[ln_op]
+            if ldb == h || ldb == body_b { -> }
+        } else if ln_op > -2 {
+            ->
+        }
+
+        $h_pure := true
+        $hii := f.blocks[h].head
+        while hii >= 0 {
+            hk := f.instrs[hii].kind
+            if hk != mir.MI_NOP && hk != mir.MI_LOAD_LOCAL && hk != mir.MI_BIN && hk != mir.MI_COPY {
+                h_pure = false
+                <-
+            }
+            hii = f.instrs[hii].next
+        }
+        if !h_pure { -> }
+
+        bcmp_t := opt_peel_copy(f, &def_cnt, &def_ii, f.blocks[body_b].ta)
+        if bcmp_t < 0 || bcmp_t >= def_cnt.len || def_cnt[bcmp_t] != 1 || def_blk[bcmp_t] != body_b { -> }
+        _dii_27 := def_ii[bcmp_t]
+        bcmp := &f.instrs[_dii_27]
+        if bcmp.kind != mir.MI_BIN || (bcmp.b != mir.BIN_NE && bcmp.b != mir.BIN_EQ) { -> }
+        $latch_b := f.blocks[body_b].tc
+        $fail_b := f.blocks[body_b].tb
+        if bcmp.b == mir.BIN_EQ {
+            latch_b = f.blocks[body_b].tb
+            fail_b = f.blocks[body_b].tc
+        }
+        if latch_b < 0 || latch_b >= orig_nb || fail_b < 0 || fail_b >= orig_nb { -> }
+        if latch_b == h || latch_b == body_b || latch_b == match_b || latch_b == fail_b || fail_b == h || fail_b == body_b || fail_b == match_b { -> }
+        if preds[latch_b].len != 1 || preds[latch_b][0] != body_b || f.blocks[latch_b].tkind != mir.TKIND_JUMP || f.blocks[latch_b].ta != h { -> }
+        if ln_op >= 0 && def_blk[ln_op] == latch_b { -> }
+
+        $ext_p := preds[h][0]
+        if ext_p == latch_b { ext_p = preds[h][1] }
+        if preds[h][0] != latch_b && preds[h][1] != latch_b { -> }
+        if ext_p < 0 || ext_p >= orig_nb || ext_p == h || ext_p == body_b || ext_p == latch_b { -> }
+        $gb := -1
+        if bg_swar_blk_has_bce_guard(f, ext_p) {
+            gb = ext_p
+        } else if f.blocks[ext_p].tkind == mir.TKIND_JUMP && f.blocks[ext_p].ta == h && preds[ext_p].len == 1 && bg_swar_blk_has_bce_guard(f, preds[ext_p][0]) {
+            gb = preds[ext_p][0]
+        }
+        if gb < 0 { -> }
+
+        // Check latch_b solely increments l_i by 1.
+        $l_ok := true
+        $l_stored := false
+        $lii := f.blocks[latch_b].head
+        while lii >= 0 {
+            lins := &f.instrs[lii]
+            lk := lins.kind
+            if lk == mir.MI_STORE_LOCAL {
+                if l_stored || lins.a != l_i || lins.c != 0 {
+                    l_ok = false
+                    <-
+                }
+                sv := opt_peel_copy(f, &def_cnt, &def_ii, lins.b)
+                if sv < 0 || sv >= def_cnt.len || def_cnt[sv] != 1 {
+                    l_ok = false
+                    <-
+                }
+                _dii_28 := def_ii[sv]
+                sins := &f.instrs[_dii_28]
+                $step1 := 0
+                if sins.kind != mir.MI_BIN || sins.b != mir.BIN_ADD ||
+                   !opt_peeled_const_val(f, &def_cnt, &def_ii, sins.d, $&step1) || step1 != 1 ||
+                   !bg_swar_is_local_load_in(f, &def_cnt, &def_ii, &def_blk, sins.c, l_i, h, body_b, latch_b) {
+                    l_ok = false
+                    <-
+                }
+                l_stored = true
+            } else if lk != mir.MI_NOP && lk != mir.MI_LOAD_LOCAL && lk != mir.MI_BIN && lk != mir.MI_COPY {
+                l_ok = false
+                <-
+            }
+            lii = lins.next
+        }
+        if !l_ok || !l_stored { -> }
+
+        $init_i := -1
+        if !bg_swar_local_init_const_before(f, &preds, ext_p, l_i, $&init_i, &def_cnt, &def_ii) || init_i != 0 { -> }
+        if !bg_swar_local_dead_from(f, l_i, match_b, fail_b, h, body_b, latch_b) { -> }
+
+        // Check body_b: side-effect-free with exactly 2 loads compared directly by bcmp.
+        $body_ok := true
+        $ld1_ii := -1
+        $ld2_ii := -1
+        $bii := f.blocks[body_b].head
+        while bii >= 0 {
+            bins := &f.instrs[bii]
+            bk := bins.kind
+            if bk == mir.MI_LOAD_PTR {
+                if ld1_ii < 0 { ld1_ii = bii } else if ld2_ii < 0 { ld2_ii = bii } else {
+                    body_ok = false
+                    <-
+                }
+            } else if bk != mir.MI_NOP && bk != mir.MI_LOAD_LOCAL && bk != mir.MI_BIN && bk != mir.MI_COPY {
+                body_ok = false
+                <-
+            }
+            bii = bins.next
+        }
+        if !body_ok || ld1_ii < 0 || ld2_ii < 0 { -> }
+        v1_t := f.instrs[ld1_ii].a
+        v2_t := f.instrs[ld2_ii].a
+        cl := opt_peel_copy(f, &def_cnt, &def_ii, bcmp.c)
+        cr := opt_peel_copy(f, &def_cnt, &def_ii, bcmp.d)
+        if !((cl == v1_t && cr == v2_t) || (cl == v2_t && cr == v1_t)) { -> }
+
+        $d1 := -1
+        $o1 := -1
+        $w1 := 0
+        $d2 := -1
+        $o2 := -1
+        $w2 := 0
+        if !bg_swar_extract_slice_side(f, &def_cnt, &def_ii, &def_blk, &f.instrs[ld1_ii], l_i, h, body_b, latch_b, $&d1, $&o1, $&w1) { -> }
+        if !bg_swar_extract_slice_side(f, &def_cnt, &def_ii, &def_blk, &f.instrs[ld2_ii], l_i, h, body_b, latch_b, $&d2, $&o2, $&w2) { -> }
+
+        line := f.blocks[h].line
+        if w1 == 1 && w2 == 1 {
+            // Dual-u8 short/medium slice word equality:
+            // ln <= 0 -> match_b; 1 <= ln <= 3 -> straight-line 3-point byte compare (0, ln>>1, ln-1);
+            // 4 <= ln <= 7 -> two overlapping load4; ln >= 8 -> load8 loop + overlapping tail load8.
+            pre_b := bg_swar_new_bb(f, line)
+            lt4_b := bg_swar_new_bb(f, line)
+            len13_b := bg_swar_new_bb(f, line)
+            ge4_b := bg_swar_new_bb(f, line)
+            mid47_b := bg_swar_new_bb(f, line)
+            ge8_init := bg_swar_new_bb(f, line)
+            ge8_hdr := bg_swar_new_bb(f, line)
+            ge8_body := bg_swar_new_bb(f, line)
+            ge8_tail := bg_swar_new_bb(f, line)
+
+            $b1_ptr := d1
+            if o1 != -1 { b1_ptr = bg_swar_emit_bin(f, pre_b, mir.BIN_ADD, d1, o1, line) }
+            $b2_ptr := d2
+            if o2 != -1 { b2_ptr = bg_swar_emit_bin(f, pre_b, mir.BIN_ADD, d2, o2, line) }
+            lt4_t := bg_swar_emit_bin(f, pre_b, mir.BIN_LT, ln_op, mir.alloc_const(f, 4), line)
+            f.blocks[pre_b].tkind = mir.TKIND_BRANCH
+            f.blocks[pre_b].ta = lt4_t
+            f.blocks[pre_b].tb = lt4_b
+            f.blocks[pre_b].tc = ge4_b
+
+            le0_t := bg_swar_emit_bin(f, lt4_b, mir.BIN_LE, ln_op, mir.alloc_const(f, 0), line)
+            f.blocks[lt4_b].tkind = mir.TKIND_BRANCH
+            f.blocks[lt4_b].ta = le0_t
+            f.blocks[lt4_b].tb = match_b
+            f.blocks[lt4_b].tc = len13_b
+
+            c1_0 := bg_swar_emit_load_ptr(f, len13_b, b1_ptr, 0, 1, line)
+            c2_0 := bg_swar_emit_load_ptr(f, len13_b, b2_ptr, 0, 1, line)
+            mid_i := bg_swar_emit_bin(f, len13_b, mir.BIN_SHR, ln_op, mir.alloc_const(f, 1), line)
+            last_i := bg_swar_emit_bin(f, len13_b, mir.BIN_SUB, ln_op, mir.alloc_const(f, 1), line)
+            p1_m := bg_swar_emit_bin(f, len13_b, mir.BIN_ADD, b1_ptr, mid_i, line)
+            p2_m := bg_swar_emit_bin(f, len13_b, mir.BIN_ADD, b2_ptr, mid_i, line)
+            c1_m := bg_swar_emit_load_ptr(f, len13_b, p1_m, 0, 1, line)
+            c2_m := bg_swar_emit_load_ptr(f, len13_b, p2_m, 0, 1, line)
+            p1_e := bg_swar_emit_bin(f, len13_b, mir.BIN_ADD, b1_ptr, last_i, line)
+            p2_e := bg_swar_emit_bin(f, len13_b, mir.BIN_ADD, b2_ptr, last_i, line)
+            c1_e := bg_swar_emit_load_ptr(f, len13_b, p1_e, 0, 1, line)
+            c2_e := bg_swar_emit_load_ptr(f, len13_b, p2_e, 0, 1, line)
+            x13_0 := bg_swar_emit_bin(f, len13_b, mir.BIN_XOR, c1_0, c2_0, line)
+            x13_m := bg_swar_emit_bin(f, len13_b, mir.BIN_XOR, c1_m, c2_m, line)
+            x13_e := bg_swar_emit_bin(f, len13_b, mir.BIN_XOR, c1_e, c2_e, line)
+            d13_a := bg_swar_emit_bin(f, len13_b, mir.BIN_OR, x13_0, x13_m, line)
+            d13_b := bg_swar_emit_bin(f, len13_b, mir.BIN_OR, d13_a, x13_e, line)
+            ne13 := bg_swar_emit_bin(f, len13_b, mir.BIN_NE, d13_b, mir.alloc_const(f, 0), line)
+            f.blocks[len13_b].tkind = mir.TKIND_BRANCH
+            f.blocks[len13_b].ta = ne13
+            f.blocks[len13_b].tb = fail_b
+            f.blocks[len13_b].tc = match_b
+
+            ge8_c := bg_swar_emit_bin(f, ge4_b, mir.BIN_GE, ln_op, mir.alloc_const(f, 8), line)
+            f.blocks[ge4_b].tkind = mir.TKIND_BRANCH
+            f.blocks[ge4_b].ta = ge8_c
+            f.blocks[ge4_b].tb = ge8_init
+            f.blocks[ge4_b].tc = mid47_b
+
+            w1a := bg_swar_emit_load_ptr(f, mid47_b, b1_ptr, 0, 4, line)
+            w2a := bg_swar_emit_load_ptr(f, mid47_b, b2_ptr, 0, 4, line)
+            toff4 := bg_swar_emit_bin(f, mid47_b, mir.BIN_SUB, ln_op, mir.alloc_const(f, 4), line)
+            p1b := bg_swar_emit_bin(f, mid47_b, mir.BIN_ADD, b1_ptr, toff4, line)
+            p2b := bg_swar_emit_bin(f, mid47_b, mir.BIN_ADD, b2_ptr, toff4, line)
+            w1b := bg_swar_emit_load_ptr(f, mid47_b, p1b, 0, 4, line)
+            w2b := bg_swar_emit_load_ptr(f, mid47_b, p2b, 0, 4, line)
+            xa := bg_swar_emit_bin(f, mid47_b, mir.BIN_XOR, w1a, w2a, line)
+            xb := bg_swar_emit_bin(f, mid47_b, mir.BIN_XOR, w1b, w2b, line)
+            dab := bg_swar_emit_bin(f, mid47_b, mir.BIN_OR, xa, xb, line)
+            ne47 := bg_swar_emit_bin(f, mid47_b, mir.BIN_NE, dab, mir.alloc_const(f, 0), line)
+            f.blocks[mid47_b].tkind = mir.TKIND_BRANCH
+            f.blocks[mid47_b].ta = ne47
+            f.blocks[mid47_b].tb = fail_b
+            f.blocks[mid47_b].tc = match_b
+
+            lim8 := bg_swar_emit_bin(f, ge8_init, mir.BIN_SUB, ln_op, mir.alloc_const(f, 8), line)
+            f.blocks[ge8_init].tkind = mir.TKIND_JUMP
+            f.blocks[ge8_init].ta = ge8_hdr
+
+            i8 := bg_swar_emit_load_local(f, ge8_hdr, l_i, line)
+            lt8 := bg_swar_emit_bin(f, ge8_hdr, mir.BIN_LT, i8, lim8, line)
+            f.blocks[ge8_hdr].tkind = mir.TKIND_BRANCH
+            f.blocks[ge8_hdr].ta = lt8
+            f.blocks[ge8_hdr].tb = ge8_body
+            f.blocks[ge8_hdr].tc = ge8_tail
+
+            q1p := bg_swar_emit_bin(f, ge8_body, mir.BIN_ADD, b1_ptr, i8, line)
+            q2p := bg_swar_emit_bin(f, ge8_body, mir.BIN_ADD, b2_ptr, i8, line)
+            q1 := bg_swar_emit_load_ptr(f, ge8_body, q1p, 0, 8, line)
+            q2 := bg_swar_emit_load_ptr(f, ge8_body, q2p, 0, 8, line)
+            in8 := bg_swar_emit_bin(f, ge8_body, mir.BIN_ADD, i8, mir.alloc_const(f, 8), line)
+            bg_swar_emit_store_local(f, ge8_body, l_i, in8, line)
+            neq8 := bg_swar_emit_bin(f, ge8_body, mir.BIN_NE, q1, q2, line)
+            f.blocks[ge8_body].tkind = mir.TKIND_BRANCH
+            f.blocks[ge8_body].ta = neq8
+            f.blocks[ge8_body].tb = fail_b
+            f.blocks[ge8_body].tc = ge8_hdr
+
+            t1p := bg_swar_emit_bin(f, ge8_tail, mir.BIN_ADD, b1_ptr, lim8, line)
+            t2p := bg_swar_emit_bin(f, ge8_tail, mir.BIN_ADD, b2_ptr, lim8, line)
+            tq1 := bg_swar_emit_load_ptr(f, ge8_tail, t1p, 0, 8, line)
+            tq2 := bg_swar_emit_load_ptr(f, ge8_tail, t2p, 0, 8, line)
+            tneq := bg_swar_emit_bin(f, ge8_tail, mir.BIN_NE, tq1, tq2, line)
+            f.blocks[ge8_tail].tkind = mir.TKIND_BRANCH
+            f.blocks[ge8_tail].ta = tneq
+            f.blocks[ge8_tail].tb = fail_b
+            f.blocks[ge8_tail].tc = match_b
+
+            if f.blocks[ext_p].tkind == mir.TKIND_JUMP && f.blocks[ext_p].ta == h {
+                f.blocks[ext_p].ta = pre_b
+            } else if f.blocks[ext_p].tkind == mir.TKIND_BRANCH {
+                if f.blocks[ext_p].tb == h { f.blocks[ext_p].tb = pre_b }
+                if f.blocks[ext_p].tc == h { f.blocks[ext_p].tc = pre_b }
+            }
+            changed = true
+        } else if (w1 == 1 && w2 == 8) || (w1 == 8 && w2 == 1) {
+            // u8-vs-i64 branchless short/medium/long SWAR equality:
+            // ln <= 0 -> match_b; 1 <= ln <= 3 -> straight-line 3-point check (0, ln>>1, ln-1);
+            // ln >= 4 -> 4-element SWAR loop (while i < ln - 4) + overlapping 4-element SWAR tail at (ln - 4)!
+            $du := d1
+            $ou := o1
+            $dq := d2
+            $oq := o2
+            if w1 == 8 {
+                du = d2
+                ou = o2
+                dq = d1
+                oq = o1
+            }
+            pre_b := bg_swar_new_bb(f, line)
+            lt4_u_b := bg_swar_new_bb(f, line)
+            len13_u_b := bg_swar_new_bb(f, line)
+            ge4_u_b := bg_swar_new_bb(f, line)
+            hdr4_b := bg_swar_new_bb(f, line)
+            body4_b := bg_swar_new_bb(f, line)
+            tail4_b := bg_swar_new_bb(f, line)
+
+            $bu_ptr := du
+            if ou != -1 { bu_ptr = bg_swar_emit_bin(f, pre_b, mir.BIN_ADD, du, ou, line) }
+            $bq_ptr := dq
+            if oq != -1 {
+                oq_sh := bg_swar_emit_bin(f, pre_b, mir.BIN_SHL, oq, mir.alloc_const(f, 3), line)
+                bq_ptr = bg_swar_emit_bin(f, pre_b, mir.BIN_ADD, dq, oq_sh, line)
+            }
+            lt4_ut := bg_swar_emit_bin(f, pre_b, mir.BIN_LT, ln_op, mir.alloc_const(f, 4), line)
+            f.blocks[pre_b].tkind = mir.TKIND_BRANCH
+            f.blocks[pre_b].ta = lt4_ut
+            f.blocks[pre_b].tb = lt4_u_b
+            f.blocks[pre_b].tc = ge4_u_b
+
+            le0_ut := bg_swar_emit_bin(f, lt4_u_b, mir.BIN_LE, ln_op, mir.alloc_const(f, 0), line)
+            f.blocks[lt4_u_b].tkind = mir.TKIND_BRANCH
+            f.blocks[lt4_u_b].ta = le0_ut
+            f.blocks[lt4_u_b].tb = match_b
+            f.blocks[lt4_u_b].tc = len13_u_b
+
+            u_0 := bg_swar_emit_load_ptr(f, len13_u_b, bu_ptr, 0, 1, line)
+            q_0 := bg_swar_emit_load_ptr(f, len13_u_b, bq_ptr, 0, 8, line)
+            mid_u := bg_swar_emit_bin(f, len13_u_b, mir.BIN_SHR, ln_op, mir.alloc_const(f, 1), line)
+            last_u := bg_swar_emit_bin(f, len13_u_b, mir.BIN_SUB, ln_op, mir.alloc_const(f, 1), line)
+            pu_m := bg_swar_emit_bin(f, len13_u_b, mir.BIN_ADD, bu_ptr, mid_u, line)
+            mid_qsh := bg_swar_emit_bin(f, len13_u_b, mir.BIN_SHL, mid_u, mir.alloc_const(f, 3), line)
+            pq_m := bg_swar_emit_bin(f, len13_u_b, mir.BIN_ADD, bq_ptr, mid_qsh, line)
+            u_m := bg_swar_emit_load_ptr(f, len13_u_b, pu_m, 0, 1, line)
+            q_m := bg_swar_emit_load_ptr(f, len13_u_b, pq_m, 0, 8, line)
+            pu_e := bg_swar_emit_bin(f, len13_u_b, mir.BIN_ADD, bu_ptr, last_u, line)
+            last_qsh := bg_swar_emit_bin(f, len13_u_b, mir.BIN_SHL, last_u, mir.alloc_const(f, 3), line)
+            pq_e := bg_swar_emit_bin(f, len13_u_b, mir.BIN_ADD, bq_ptr, last_qsh, line)
+            u_e := bg_swar_emit_load_ptr(f, len13_u_b, pu_e, 0, 1, line)
+            q_e := bg_swar_emit_load_ptr(f, len13_u_b, pq_e, 0, 8, line)
+            xu0 := bg_swar_emit_bin(f, len13_u_b, mir.BIN_XOR, u_0, q_0, line)
+            xum := bg_swar_emit_bin(f, len13_u_b, mir.BIN_XOR, u_m, q_m, line)
+            xue := bg_swar_emit_bin(f, len13_u_b, mir.BIN_XOR, u_e, q_e, line)
+            du_a := bg_swar_emit_bin(f, len13_u_b, mir.BIN_OR, xu0, xum, line)
+            du_b := bg_swar_emit_bin(f, len13_u_b, mir.BIN_OR, du_a, xue, line)
+            ne13_u := bg_swar_emit_bin(f, len13_u_b, mir.BIN_NE, du_b, mir.alloc_const(f, 0), line)
+            f.blocks[len13_u_b].tkind = mir.TKIND_BRANCH
+            f.blocks[len13_u_b].ta = ne13_u
+            f.blocks[len13_u_b].tb = fail_b
+            f.blocks[len13_u_b].tc = match_b
+
+            lim4 := bg_swar_emit_bin(f, ge4_u_b, mir.BIN_SUB, ln_op, mir.alloc_const(f, 4), line)
+            gt4_ut := bg_swar_emit_bin(f, ge4_u_b, mir.BIN_GT, ln_op, mir.alloc_const(f, 4), line)
+            f.blocks[ge4_u_b].tkind = mir.TKIND_BRANCH
+            f.blocks[ge4_u_b].ta = gt4_ut
+            f.blocks[ge4_u_b].tb = hdr4_b
+            f.blocks[ge4_u_b].tc = tail4_b
+
+            i4 := bg_swar_emit_load_local(f, hdr4_b, l_i, line)
+            lt4 := bg_swar_emit_bin(f, hdr4_b, mir.BIN_LT, i4, lim4, line)
+            f.blocks[hdr4_b].tkind = mir.TKIND_BRANCH
+            f.blocks[hdr4_b].ta = lt4
+            f.blocks[hdr4_b].tb = body4_b
+            f.blocks[hdr4_b].tc = tail4_b
+
+            up := bg_swar_emit_bin(f, body4_b, mir.BIN_ADD, bu_ptr, i4, line)
+            w32 := bg_swar_emit_load_ptr(f, body4_b, up, 0, 4, line)
+            ish3 := bg_swar_emit_bin(f, body4_b, mir.BIN_SHL, i4, mir.alloc_const(f, 3), line)
+            qp := bg_swar_emit_bin(f, body4_b, mir.BIN_ADD, bq_ptr, ish3, line)
+            q0 := bg_swar_emit_load_ptr(f, body4_b, qp, 0, 8, line)
+            q1 := bg_swar_emit_load_ptr(f, body4_b, qp, 8, 8, line)
+            q2 := bg_swar_emit_load_ptr(f, body4_b, qp, 16, 8, line)
+            q3 := bg_swar_emit_load_ptr(f, body4_b, qp, 24, 8, line)
+            inxt4 := bg_swar_emit_bin(f, body4_b, mir.BIN_ADD, i4, mir.alloc_const(f, 4), line)
+            bg_swar_emit_store_local(f, body4_b, l_i, inxt4, line)
+
+            or01 := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, q0, q1, line)
+            or23 := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, q2, q3, line)
+            or_all := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, or01, or23, line)
+            hi_bits := bg_swar_emit_bin(f, body4_b, mir.BIN_SHR, or_all, mir.alloc_const(f, 8), line)
+
+            q1_s := bg_swar_emit_bin(f, body4_b, mir.BIN_SHL, q1, mir.alloc_const(f, 8), line)
+            q2_s := bg_swar_emit_bin(f, body4_b, mir.BIN_SHL, q2, mir.alloc_const(f, 16), line)
+            q3_s := bg_swar_emit_bin(f, body4_b, mir.BIN_SHL, q3, mir.alloc_const(f, 24), line)
+            pk01 := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, q0, q1_s, line)
+            pk23 := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, q2_s, q3_s, line)
+            packed := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, pk01, pk23, line)
+            x_diff := bg_swar_emit_bin(f, body4_b, mir.BIN_XOR, packed, w32, line)
+            any_d := bg_swar_emit_bin(f, body4_b, mir.BIN_OR, hi_bits, x_diff, line)
+            neq4 := bg_swar_emit_bin(f, body4_b, mir.BIN_NE, any_d, mir.alloc_const(f, 0), line)
+            f.blocks[body4_b].tkind = mir.TKIND_BRANCH
+            f.blocks[body4_b].ta = neq4
+            f.blocks[body4_b].tb = fail_b
+            f.blocks[body4_b].tc = hdr4_b
+
+            tup := bg_swar_emit_bin(f, tail4_b, mir.BIN_ADD, bu_ptr, lim4, line)
+            tw32 := bg_swar_emit_load_ptr(f, tail4_b, tup, 0, 4, line)
+            tsh3 := bg_swar_emit_bin(f, tail4_b, mir.BIN_SHL, lim4, mir.alloc_const(f, 3), line)
+            tqp := bg_swar_emit_bin(f, tail4_b, mir.BIN_ADD, bq_ptr, tsh3, line)
+            tq0 := bg_swar_emit_load_ptr(f, tail4_b, tqp, 0, 8, line)
+            tq1 := bg_swar_emit_load_ptr(f, tail4_b, tqp, 8, 8, line)
+            tq2 := bg_swar_emit_load_ptr(f, tail4_b, tqp, 16, 8, line)
+            tq3 := bg_swar_emit_load_ptr(f, tail4_b, tqp, 24, 8, line)
+            tor01 := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tq0, tq1, line)
+            tor23 := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tq2, tq3, line)
+            tor_all := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tor01, tor23, line)
+            thi_bits := bg_swar_emit_bin(f, tail4_b, mir.BIN_SHR, tor_all, mir.alloc_const(f, 8), line)
+            tq1_s := bg_swar_emit_bin(f, tail4_b, mir.BIN_SHL, tq1, mir.alloc_const(f, 8), line)
+            tq2_s := bg_swar_emit_bin(f, tail4_b, mir.BIN_SHL, tq2, mir.alloc_const(f, 16), line)
+            tq3_s := bg_swar_emit_bin(f, tail4_b, mir.BIN_SHL, tq3, mir.alloc_const(f, 24), line)
+            tpk01 := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tq0, tq1_s, line)
+            tpk23 := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tq2_s, tq3_s, line)
+            tpacked := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, tpk01, tpk23, line)
+            tx_diff := bg_swar_emit_bin(f, tail4_b, mir.BIN_XOR, tpacked, tw32, line)
+            tany_d := bg_swar_emit_bin(f, tail4_b, mir.BIN_OR, thi_bits, tx_diff, line)
+            tneq4 := bg_swar_emit_bin(f, tail4_b, mir.BIN_NE, tany_d, mir.alloc_const(f, 0), line)
+            f.blocks[tail4_b].tkind = mir.TKIND_BRANCH
+            f.blocks[tail4_b].ta = tneq4
+            f.blocks[tail4_b].tb = fail_b
+            f.blocks[tail4_b].tc = match_b
+
+            if f.blocks[ext_p].tkind == mir.TKIND_JUMP && f.blocks[ext_p].ta == h {
+                f.blocks[ext_p].ta = pre_b
+            } else if f.blocks[ext_p].tkind == mir.TKIND_BRANCH {
+                if f.blocks[ext_p].tb == h { f.blocks[ext_p].tb = pre_b }
+                if f.blocks[ext_p].tc == h { f.blocks[ext_p].tc = pre_b }
+            }
+            changed = true
+        }
+    }
+
+    if changed && f.temps_nslots.len > 0 {
+        while f.temps_nslots.len < f.temps.len {
+            f.temps_nslots.push(1)
+        }
+    }
+    << changed
+}

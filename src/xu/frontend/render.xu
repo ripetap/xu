@@ -284,6 +284,7 @@ pub fn fn_attr_prefix(p &ast.Program, d int) string {
         if (fl & ast.FFI_NAKED) != 0 { out = out + "@naked " }
         if (fl & ast.FFI_INTERRUPT) != 0 { out = out + "@interrupt " }
         if (fl & ast.FFI_NOINLINE) != 0 { out = out + "@noinline " }
+        if (fl & ast.FFI_NOALLOC) != 0 { out = out + "@noalloc " }
         if (fl & ast.FFI_USED) != 0 { out = out + "@used " }
         if (fl & ast.FFI_ALIGNED) != 0 && p.nodes[fi].c > 0 { out = out + "@align(" + str(p.nodes[fi].c) + ") " }
     }
@@ -345,7 +346,7 @@ pub fn fn_signature(p &ast.Program, d int) string {
     non_extern_mask := ast.FFI_STRUCT | ast.FFI_META | ast.FFI_UNSAFE_FN | ast.FFI_UNION |
         ast.FFI_GLOBAL | ast.FFI_PACKED | ast.FFI_ALIGNED | ast.FFI_EXPORT | ast.FFI_BSS |
         ast.FFI_NORETURN | ast.FFI_SECTION | ast.FFI_PANIC_HANDLER | ast.FFI_WEAK |
-        ast.FFI_NAKED | ast.FFI_INTERRUPT | ast.FFI_NOINLINE | ast.FFI_USED
+        ast.FFI_NAKED | ast.FFI_INTERRUPT | ast.FFI_NOINLINE | ast.FFI_USED | ast.FFI_NOALLOC
     for i in 0:p.ffi_nodes.len {
         fi := p.ffi_nodes[i]
         if fi < 0 || fi >= p.nodes.len || p.nodes[fi].a != d { -> }
@@ -396,6 +397,7 @@ pub fn struct_title(p &ast.Program, d int) string {
     $kw := "struct"
     $has_repr_c := false
     $has_packed := false
+    $has_obligation := false
     $align_val := 0
     for i in 0:p.ffi_nodes.len {
         fi := p.ffi_nodes[i]
@@ -403,9 +405,11 @@ pub fn struct_title(p &ast.Program, d int) string {
         fl := p.nodes[fi].ival
         if (fl & ast.FFI_UNION) != 0 { kw = "union" }
         if (fl & ast.FFI_PACKED) != 0 { has_packed = true }
+        if (fl & ast.FFI_OBLIGATION) != 0 { has_obligation = true }
         if (fl & ast.FFI_ALIGNED) != 0 && p.nodes[fi].c > 0 { align_val = p.nodes[fi].c }
         if (fl & ast.FFI_STRUCT) != 0 && (fl & (ast.FFI_PACKED | ast.FFI_ALIGNED)) == 0 { has_repr_c = true }
     }
+    if has_obligation { title = title + "@obligation " }
     if has_repr_c { title = title + "@repr(\"C\") " }
     if has_packed { title = title + "@packed " }
     if align_val > 0 { title = title + "@align(" + str(align_val) + ") " }
@@ -442,6 +446,70 @@ pub fn decl_summary_signature(p &ast.Program, d int) string {
         $mut_s := ""
         if (n.ival & 2) != 0 { mut_s = string_from_byte(36) }
         << head + mut_s + "let " + core.str_clone_ref(&n.sval) + " " + type_text(p, n.a)
+    }
+    << core.str_clone_ref(&n.sval)
+}
+
+pub fn decl_compact_sig(p &ast.Program, d int, public_only bool) string {
+    n := &p.nodes[d]
+    k := n.kind
+    if k == ast.NK_FN { << fn_signature(p, d) }
+    if k == ast.NK_CONST { << decl_summary_signature(p, d) }
+    if k == ast.NK_EXTERN_VAR { << decl_summary_signature(p, d) }
+    if k == ast.NK_STRUCT {
+        $out := struct_title(p, d) + " { "
+        $i := n.a
+        $first := true
+        $guard := 0
+        while i >= 0 && guard < p.nodes.len {
+            guard += 1
+            f := &p.nodes[i]
+            is_pub := (f.ival & 1) == 1
+            if is_pub || !public_only {
+                if !first { out = out + ", " }
+                first = false
+                if is_pub { out = out + "pub " }
+                out = out + core.str_clone_ref(&f.sval) + " " + type_text(p, f.a)
+            }
+            i = f.next
+        }
+        if first { << struct_title(p, d) + " {}" }
+        << out + " }"
+    }
+    if k == ast.NK_ENUM {
+        $out := decl_summary_signature(p, d) + " { "
+        $i := n.a
+        $first := true
+        $guard := 0
+        while i >= 0 && guard < p.nodes.len {
+            guard += 1
+            v := &p.nodes[i]
+            if !first { out = out + ", " }
+            first = false
+            out = out + core.str_clone_ref(&v.sval)
+            if v.a >= 0 { out = out + "(" + type_list(p, v.a) + ")" }
+            if v.ival == 1 && v.b >= 0 { out = out + " = " + literal_text(p, v.b) }
+            i = v.next
+        }
+        if first { << decl_summary_signature(p, d) + " {}" }
+        << out + " }"
+    }
+    if k == ast.NK_INTERFACE {
+        $out := decl_summary_signature(p, d) + " { "
+        $i := n.a
+        $first := true
+        $guard := 0
+        while i >= 0 && guard < p.nodes.len {
+            guard += 1
+            m := &p.nodes[i]
+            if !first { out = out + "; " }
+            first = false
+            out = out + "fn " + core.str_clone_ref(&m.sval) + "(" + type_list(p, m.a) + ")"
+            if m.b >= 0 { out = out + " " + type_text(p, m.b) }
+            i = m.next
+        }
+        if first { << decl_summary_signature(p, d) + " {}" }
+        << out + " }"
     }
     << core.str_clone_ref(&n.sval)
 }

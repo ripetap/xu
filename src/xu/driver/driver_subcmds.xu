@@ -1,6 +1,7 @@
 @xu/driver
 
 #xu/ast
+#xu/cbind
 #xu/target
 #xu/risks
 #xu/checker
@@ -329,7 +330,7 @@ pub fn run_debug(args &[]string) int {
                 }
                 << 1
             }
-            test_cfg := TestHarnessConfig{enabled: true, run_pattern: ~run_pattern, verbose: true, failfast: false}
+            test_cfg := TestHarnessConfig{enabled: true, run_pattern: ~run_pattern, verbose: true, failfast: false, report_path: "", filter_exact: []string{}}
             res = build_debug_program(&test_files, test_files.len, target_bin, target.target_code(tgt_os, tgt_arch), &cli_cfgs, &test_cfg)
         } else {
             no_test := test_harness_disabled()
@@ -708,12 +709,20 @@ fn run_program(bin &string, args &[]string) int {
 }
 
 fn run_program_env(bin &string, args &[]string, short_mode bool) int {
+    empty := ""
+    << run_program_env_ex(bin, args, short_mode, &empty)
+}
+
+fn run_program_env_ex(bin &string, args &[]string, short_mode bool, replay_token &string) int {
     $cmd := exec.command(~bin)
     for i in 0:args.len {
         cmd.args.push(~args[i])
     }
     if short_mode {
         cmd.add_env("XU_TEST_SHORT=1")
+    }
+    if replay_token.len > 0 {
+        cmd.add_env("XU_TEST_REPLAY=" + *replay_token)
     }
     << cmd.run_status() >>> (err) {
         eprintln("xu: " + err.msg())
@@ -726,6 +735,11 @@ fn run_temporary_program(bin &string, args &[]string) int {
 }
 
 fn run_temporary_program_env(bin &string, args &[]string, short_mode bool) int {
+    empty := ""
+    << run_temporary_program_env_ex(bin, args, short_mode, &empty)
+}
+
+fn run_temporary_program_env_ex(bin &string, args &[]string, short_mode bool, replay_token &string) int {
     if xu_target_os() == target.OS_MACOS && xu_target_arch() == target.ARCH_ARM64 {
         sign := exec.command("/usr/bin/codesign", "--force", "--sign", "-", ~bin)
         _ := sign.combined_output() >>> (err) {
@@ -733,11 +747,11 @@ fn run_temporary_program_env(bin &string, args &[]string, short_mode bool) int {
             << 1
         }
     }
-    << run_program_env(bin, args, short_mode)
+    << run_program_env_ex(bin, args, short_mode, replay_token)
 }
 
 pub fn run_test(args &[]string) int {
-    test_val_flags := ["--target", "-target", "-o", "--output", "-run", "--run", "--cfg", "-bench", "--bench"]
+    test_val_flags := ["--target", "-target", "-o", "--output", "-run", "--run", "--cfg", "-bench", "--bench", "--slowest", "--replay"]
     if has_help_flag(args, 2, false, &test_val_flags) {
         print_test_help()
         << 0
@@ -754,6 +768,11 @@ pub fn run_test(args &[]string) int {
     $no_opt := false
     $flag_fast := false
     $flag_ic := false
+    $no_cache := false
+    $flag_cached := false
+    $flag_failed := false
+    $slowest_n := 0
+    $replay_token := ""
     $flag_tensor_fusion := false
     $flag_tensor_fast_math := false
     $list_only := false
@@ -816,6 +835,37 @@ pub fn run_test(args &[]string) int {
         } else if arg == "--ic" {
             flag_ic = true
             i += 1
+        } else if arg == "--no-cache" {
+            no_cache = true
+            i += 1
+        } else if arg == "--cached" {
+            flag_cached = true
+            i += 1
+        } else if arg == "--failed" {
+            flag_failed = true
+            i += 1
+        } else if arg == "--slowest" && i + 1 < args.len {
+            ns := ~args[i + 1]
+            if !is_positive_ascii_digits(&ns) {
+                eprintln("xu test: --slowest expects a positive integer (got '" + ns + "')")
+                << 1
+            }
+            slowest_n = tc_parse_int(&ns)
+            i += 2
+        } else if str_starts_with(&arg, "--slowest=") {
+            ns := arg[10:arg.len]
+            if !is_positive_ascii_digits(&ns) {
+                eprintln("xu test: --slowest expects a positive integer (got '" + ns + "')")
+                << 1
+            }
+            slowest_n = tc_parse_int(&ns)
+            i += 1
+        } else if arg == "--replay" && i + 1 < args.len {
+            replay_token = ~args[i + 1]
+            i += 2
+        } else if str_starts_with(&arg, "--replay=") {
+            replay_token = arg[9:arg.len]
+            i += 1
         } else if arg == "--tensor-fusion" {
             flag_tensor_fusion = true
             i += 1
@@ -843,7 +893,8 @@ pub fn run_test(args &[]string) int {
             eprintln("xu test: unsupported option '" + arg + "'. Use --no-opt to disable optimization.")
             << 1
         } else if arg.len > 0 && arg[0] == 45 {
-            eprintln("xu test: unsupported or incomplete option '" + arg + "'")
+            tv := common_cli_flags_for("xu test")
+            eprintln(format_unknown_flag_diag("xu test", &arg, &tv))
             << 1
         } else {
             files.push(arg)
@@ -877,7 +928,7 @@ pub fn run_test(args &[]string) int {
         << 1
     }
     code := target.target_code(t.os, t.arch)
-    test_cfg := TestHarnessConfig{enabled: true, run_pattern: ~run_pattern, verbose: verbose, failfast: failfast}
+    $test_cfg := TestHarnessConfig{enabled: true, run_pattern: ~run_pattern, verbose: verbose, failfast: failfast, report_path: "", filter_exact: []string{}}
     $test_files := []string{}
     if !expand_test_inputs(&files, $&test_files) {
         << 1
@@ -888,11 +939,72 @@ pub fn run_test(args &[]string) int {
             eprintln("xu test: -o requires an output path")
             << 1
         }
-        << build_test_program_ic(&test_files, files_len, output_path + "", code, no_opt, flag_tensor_fusion, flag_tensor_fast_math, flag_fast, flag_ic, false, &cli_cfgs, &test_cfg)
+        << build_test_program_ic_nc(&test_files, files_len, output_path + "", code, no_opt, flag_tensor_fusion, flag_tensor_fast_math, flag_fast, flag_ic, no_cache, false, &cli_cfgs, &test_cfg)
     }
     if t.os != host.os || t.arch != host.arch {
         eprintln("xu test: cannot run cross-compiled tests (target differs from host); use -o or build")
         << 1
+    }
+
+    // Load test graph and ledger for incremental TIA (--cached / --failed / --slowest).
+    $tp_prog := ast.new_program()
+    $tp_native := native_unit()
+    $have_plan := false
+    $plan := TestCachePlan{suite_key: "", names: []string{}, fps: []string{}, cacheable: []bool{}}
+    $ledger := TestLedger{pass_names: []string{}, pass_fps: []string{}, pass_durs: []int{}, fail_names: []string{}}
+    $tp_load_err := ""
+    loaded_ok := tc_try_load_unit(&test_files, files_len, code, &cli_cfgs, $&tp_prog, $&tp_native, $&tp_load_err)
+    if !loaded_ok {
+        if flag_cached || flag_failed {
+            eprintln("xu test: failed to analyze test graph: " + tp_load_err)
+            << 1
+        }
+    } else if tp_prog.decls.len > 0 {
+        tp_prog.materialize_all_lazy_bodies()
+        plan = test_cache_analyze(&tp_prog, &run_pattern, &test_files, code, no_opt, flag_fast, flag_tensor_fusion, flag_tensor_fast_math, short_mode, &cli_cfgs)
+        ledger = tc_load_ledger(&plan.suite_key)
+        have_plan = true
+    }
+
+    $cached_names := []string{}
+    $run_names := []string{}
+    eff_cached := flag_cached && !no_cache && replay_token.len == 0
+    if have_plan && (flag_failed || eff_cached) {
+        for ti in 0:plan.names.len {
+            tnm := &plan.names[ti]
+            if flag_failed {
+                if tc_ledger_has_fail(&ledger, tnm) {
+                    run_names.push(*tnm + "")
+                }
+            } else if eff_cached {
+                pidx := tc_ledger_pass_idx(&ledger, tnm)
+                if plan.cacheable[ti] && pidx >= 0 && ledger.pass_fps[pidx] == plan.fps[ti] {
+                    cached_names.push(*tnm + "")
+                } else {
+                    run_names.push(*tnm + "")
+                }
+            }
+        }
+        if flag_failed && run_names.len == 0 {
+            println("ok (0 failed tests from previous run)")
+            << 0
+        }
+        if eff_cached && run_names.len == 0 {
+            for ci in 0:cached_names.len {
+                if verbose {
+                    println("--- PASS: " + cached_names[ci] + " (cached)")
+                } else {
+                    println(cached_names[ci] + " ... cached")
+                }
+            }
+            println(str(cached_names.len) + "/" + str(plan.names.len) + " passed (" + str(cached_names.len) + " cached)")
+            for fi in 0:files.len {
+                println("PASS: " + files[fi])
+            }
+            println("ok (all tests cached)")
+            << 0
+        }
+        test_cfg.filter_exact = ~run_names
     }
 
     temp_dir := os.temp_dir()
@@ -901,16 +1013,41 @@ pub fn run_test(args &[]string) int {
     if t.os == target.OS_WINDOWS {
         test_tmp_bin = test_tmp_bin + ".exe"
     }
-    res := build_test_program_ic(&test_files, files_len, test_tmp_bin + "", code, no_opt, flag_tensor_fusion, flag_tensor_fast_math, flag_fast, flag_ic, true, &cli_cfgs, &test_cfg)
+    report_path := test_tmp_bin + ".report"
+    if have_plan {
+        test_cfg.report_path = ~report_path
+    }
+    res := build_test_program_ic_nc(&test_files, files_len, test_tmp_bin + "", code, no_opt, flag_tensor_fusion, flag_tensor_fast_math, flag_fast, flag_ic, no_cache, true, &cli_cfgs, &test_cfg)
     if res != 0 {
         << res
     }
+    for ci in 0:cached_names.len {
+        if verbose {
+            println("--- PASS: " + cached_names[ci] + " (cached)")
+        } else {
+            println(cached_names[ci] + " ... cached")
+        }
+    }
     test_args := []string{}
-    test_rc := run_temporary_program_env(&test_tmp_bin, &test_args, short_mode)
+    test_rc := run_temporary_program_env_ex(&test_tmp_bin, &test_args, short_mode, &replay_token)
     remove_created_file(&test_tmp_bin)
+    if have_plan {
+        recs := tc_parse_report(&report_path)
+        tc_remove_quiet(&report_path)
+        if recs.len > 0 {
+            tc_ledger_apply_records($&ledger, &plan, &recs)
+            tc_save_ledger(&plan.suite_key, &ledger)
+            if slowest_n > 0 {
+                tc_print_slowest(&recs, slowest_n)
+            }
+        }
+    }
     if test_rc != 0 {
         println("FAIL: test execution failed")
         << 1
+    }
+    if cached_names.len > 0 {
+        println(str(cached_names.len) + " test(s) skipped via --cached")
     }
     for fi in 0:files.len {
         println("PASS: " + files[fi])
@@ -946,7 +1083,9 @@ fn run_check_cli(args &[]string) int {
     $lib_mode := 0
     $diag_format := 0
     $deny_caps := 0
+    $report_caps := false
     $show_timings := false
+    $no_cache := false
     $cli_cfgs := []string{}
     $cli_plugins := []string{}
     $i := 2
@@ -957,6 +1096,12 @@ fn run_check_cli(args &[]string) int {
             i += 1
         } else if arg == "--timings" {
             show_timings = true
+            i += 1
+        } else if arg == "--no-cache" {
+            no_cache = true
+            i += 1
+        } else if arg == "--report-caps" {
+            report_caps = true
             i += 1
         } else if arg == "--lint" || arg == "--deny-warnings" || arg == "--allow" || str_starts_with(&arg, "--allow=") || arg == "--deny" || str_starts_with(&arg, "--deny=") || arg == "--list-rules" {
             eprintln("xu check: '" + arg + "' belongs to 'xu lint' (xu check validates hard correctness and capability policy only)")
@@ -1023,7 +1168,8 @@ fn run_check_cli(args &[]string) int {
             target_set = true
             i += 1
         } else if arg.len > 0 && arg[0] == 45 {
-            eprintln("xu check: unsupported or incomplete option '" + arg + "'")
+            cv := common_cli_flags_for("xu check")
+            eprintln(format_unknown_flag_diag("xu check", &arg, &cv))
             << 1
         } else {
             files.push(arg)
@@ -1038,7 +1184,7 @@ fn run_check_cli(args &[]string) int {
     if !check_inputs_resolve_target("check", target_set, &target_name, $&code) {
         << 1
     }
-    << check_inputs_cfg_diag_caps_lint_plugins_timings(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, deny_caps, false, 0, 0, &cli_plugins, show_timings)
+    << check_inputs_cfg_diag_caps_lint_plugins_timings_report_nc(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, deny_caps, false, 0, 0, &cli_plugins, show_timings, report_caps, no_cache)
 }
 
 fn run_lint_cli(args &[]string) int {
@@ -1055,6 +1201,7 @@ fn run_lint_cli(args &[]string) int {
     $allow_mask := 0
     $deny_mask := 0
     $list_rules := false
+    $no_cache := false
     $cli_cfgs := []string{}
     $i := 2
     while i < args.len {
@@ -1064,6 +1211,9 @@ fn run_lint_cli(args &[]string) int {
             i += 1
         } else if arg == "--list-rules" {
             list_rules = true
+            i += 1
+        } else if arg == "--no-cache" {
+            no_cache = true
             i += 1
         } else if arg == "--deny-cap" || str_starts_with(&arg, "--deny-cap=") {
             eprintln("xu lint: '--deny-cap' belongs to 'xu check' (or 'xu build')")
@@ -1145,7 +1295,8 @@ fn run_lint_cli(args &[]string) int {
             target_set = true
             i += 1
         } else if arg.len > 0 && arg[0] == 45 {
-            eprintln("xu lint: unsupported or incomplete option '" + arg + "'")
+            lv := common_cli_flags_for("xu lint")
+            eprintln(format_unknown_flag_diag("xu lint", &arg, &lv))
             << 1
         } else {
             files.push(arg)
@@ -1164,7 +1315,8 @@ fn run_lint_cli(args &[]string) int {
     if !check_inputs_resolve_target("lint", target_set, &target_name, $&code) {
         << 1
     }
-    << check_inputs_cfg_diag_caps_lint_ex(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, 0, true, allow_mask, deny_mask)
+    no_plugins := []string{}
+    << check_inputs_cfg_diag_caps_lint_plugins_timings_report_nc(&files, files.len, code, lib_mode, &cli_cfgs, diag_format, 0, true, allow_mask, deny_mask, &no_plugins, false, false, no_cache)
 }
 
 pub fn run_check(files &[]string, files_count int) int {
@@ -1173,28 +1325,21 @@ pub fn run_check(files &[]string, files_count int) int {
     << check_inputs_cfg_diag(files, files_count, target.target_code(host.os, host.arch), 0, &empty_cfgs, 0)
 }
 
-fn check_inputs_cfg(files &[]string, count int, code int, lib_mode int, cfgs &[]string) int {
-    << check_inputs_cfg_diag(files, count, code, lib_mode, cfgs, 0)
-}
-
 fn check_inputs_cfg_diag(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int) int {
-    << check_inputs_cfg_diag_caps(files, count, code, lib_mode, cfgs, diag_format, 0)
-}
-
-fn check_inputs_cfg_diag_caps(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int) int {
-    << check_inputs_cfg_diag_caps_lint_ex(files, count, code, lib_mode, cfgs, diag_format, deny_caps, false, 0, 0)
+    no_plugins := []string{}
+    << check_inputs_cfg_diag_caps_lint_plugins_timings_report(files, count, code, lib_mode, cfgs, diag_format, 0, false, 0, 0, &no_plugins, false, false)
 }
 
 fn check_inputs_cfg_diag_caps_lint_ex(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int) int {
     no_plugins := []string{}
-    << check_inputs_cfg_diag_caps_lint_plugins(files, count, code, lib_mode, cfgs, diag_format, deny_caps, enable_lint, lint_allow_mask, lint_deny_mask, &no_plugins)
+    << check_inputs_cfg_diag_caps_lint_plugins_timings_report(files, count, code, lib_mode, cfgs, diag_format, deny_caps, enable_lint, lint_allow_mask, lint_deny_mask, &no_plugins, false, false)
 }
 
-fn check_inputs_cfg_diag_caps_lint_plugins(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string) int {
-    << check_inputs_cfg_diag_caps_lint_plugins_timings(files, count, code, lib_mode, cfgs, diag_format, deny_caps, enable_lint, lint_allow_mask, lint_deny_mask, cli_plugins, false)
+fn check_inputs_cfg_diag_caps_lint_plugins_timings_report(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string, show_timings bool, report_caps bool) int {
+    << check_inputs_cfg_diag_caps_lint_plugins_timings_report_nc(files, count, code, lib_mode, cfgs, diag_format, deny_caps, enable_lint, lint_allow_mask, lint_deny_mask, cli_plugins, show_timings, report_caps, false)
 }
 
-fn check_inputs_cfg_diag_caps_lint_plugins_timings(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string, show_timings bool) int {
+fn check_inputs_cfg_diag_caps_lint_plugins_timings_report_nc(files &[]string, count int, code int, lib_mode int, cfgs &[]string, diag_format int, deny_caps int, enable_lint bool, lint_allow_mask int, lint_deny_mask int, cli_plugins &[]string, show_timings bool, report_caps bool, no_cache bool) int {
     want_timings := show_timings || env_flag("XU_TIMINGS")
     $t_total0 := 0
     if want_timings { t_total0 = now_ns() }
@@ -1218,7 +1363,7 @@ fn check_inputs_cfg_diag_caps_lint_plugins_timings(files &[]string, count int, c
             << 1
         }
     } else {
-        load_unit_cfg(files, count, code, false, -1, cfgs, $&p, $&native) >>> (err) {
+        load_unit_cfg_nc(files, count, code, false, -1, cfgs, no_cache, $&p, $&native) >>> (err) {
             eprintln(source_diagnostic(err, "check"))
             << 1
         }
@@ -1234,20 +1379,25 @@ fn check_inputs_cfg_diag_caps_lint_plugins_timings(files &[]string, count int, c
     driver_set_checker_target_meta($&chk, code / 10, code % 10, target.CHIP_NATIVE, false, cfgs)
     eopts := load_env_options()
     active_plugins := collect_active_plugins(cli_plugins, &eopts.plugin_cmd)
+    eff_diag_format := diag_format
+    $check_diag_format := diag_format
+    if report_caps && eff_diag_format == 1 {
+        check_diag_format = 0
+    }
     $denied_count := 0
     if active_plugins.len > 0 {
-        ir_json := checker.check_pass_for_plugins($&p, code, lib_mode, &native.labels, diag_format, $&chk)
+        ir_json := checker.check_pass_for_plugins($&p, code, lib_mode, &native.labels, check_diag_format, $&chk)
         $pgen := false
-        prc := run_plugins_and_merge(&active_plugins, &ir_json, diag_format, $&p, $&pgen)
+        prc := run_plugins_and_merge(&active_plugins, &ir_json, check_diag_format, $&p, $&pgen)
         if prc != 0 {
             << 1
         }
         $chk2 := checker.Checker{}
         chk2.set_no_struct_reorder(eopts.no_struct_reorder)
         driver_set_checker_target_meta($&chk2, code / 10, code % 10, target.CHIP_NATIVE, false, cfgs)
-        denied_count = checker.check_only_native_diag_lint_ex($&p, code, lib_mode, &native.labels, diag_format, enable_lint, lint_allow_mask, lint_deny_mask, $&chk2)
+        denied_count = checker.check_only_native_diag_lint_ex($&p, code, lib_mode, &native.labels, check_diag_format, enable_lint, lint_allow_mask, lint_deny_mask, $&chk2)
     } else {
-        denied_count = checker.check_only_native_diag_lint_ex($&p, code, lib_mode, &native.labels, diag_format, enable_lint, lint_allow_mask, lint_deny_mask, $&chk)
+        denied_count = checker.check_only_native_diag_lint_ex($&p, code, lib_mode, &native.labels, check_diag_format, enable_lint, lint_allow_mask, lint_deny_mask, $&chk)
     }
     if deny_caps != 0 {
         p.materialize_all_lazy_bodies()
@@ -1259,11 +1409,19 @@ fn check_inputs_cfg_diag_caps_lint_plugins_timings(files &[]string, count int, c
             << 1
         }
     }
+    if report_caps {
+        p.materialize_all_lazy_bodies()
+        if eff_diag_format == 1 {
+            println(risks.format_capability_surface_json(&p))
+        } else {
+            println(risks.format_capability_surface_text(&p))
+        }
+    }
     $t_check_ns := 0
     if want_timings {
         t_check_ns = now_ns() - t_check0
     }
-    if diag_format == 0 {
+    if diag_format == 0 && !report_caps {
         println("Checked " + str(p.file_names.len) + " file(s): " + str(p.decls.len) + " declaration(s) OK")
     }
     if want_timings {
@@ -1297,8 +1455,12 @@ fn cbind_guard_for_out(out_path &string) string {
     << g
 }
 
+fn cbind_is_header(path &string) bool {
+    << path.len >= 2 && (*path)[path.len - 2:path.len] == ".h"
+}
+
 fn run_cbind_cli(args &[]string) int {
-    cbind_val_flags := ["-o", "--out", "--output", "--guard", "--cfg", "--target", "-target"]
+    cbind_val_flags := ["-o", "--out", "--output", "--guard", "--cfg", "--target", "-target", "--pkg", "--link", "--strip-prefix"]
     if has_help_flag(args, 2, false, &cbind_val_flags) {
         print_cbind_help()
         << 0
@@ -1309,10 +1471,35 @@ fn run_cbind_cli(args &[]string) int {
     $out_path := ""
     $guard := ""
     $cli_cfgs := []string{}
+    $from_c := false
+    $pkg_name := "ffi"
+    $link_libs := []string{}
+    $strip_prefix := ""
     $i := 2
     while i < args.len {
         arg := ~args[i]
-        if (arg == "--out" || arg == "-o" || arg == "--output") && i + 1 < args.len {
+        if arg == "--from-c" || arg == "--import" {
+            from_c = true
+            i += 1
+        } else if arg == "--pkg" && i + 1 < args.len {
+            pkg_name = ~args[i + 1]
+            i += 2
+        } else if str_starts_with(&arg, "--pkg=") {
+            pkg_name = arg[6:arg.len]
+            i += 1
+        } else if arg == "--link" && i + 1 < args.len {
+            link_libs.push(~args[i + 1])
+            i += 2
+        } else if str_starts_with(&arg, "--link=") {
+            link_libs.push(arg[7:arg.len])
+            i += 1
+        } else if arg == "--strip-prefix" && i + 1 < args.len {
+            strip_prefix = ~args[i + 1]
+            i += 2
+        } else if str_starts_with(&arg, "--strip-prefix=") {
+            strip_prefix = arg[15:arg.len]
+            i += 1
+        } else if (arg == "--out" || arg == "-o" || arg == "--output") && i + 1 < args.len {
             out_path = ~args[i + 1]
             i += 2
         } else if str_starts_with(&arg, "--out=") {
@@ -1357,8 +1544,50 @@ fn run_cbind_cli(args &[]string) int {
         }
     }
     if files.len == 0 {
-        eprintln("xu cbind: expected a source file or module directory")
+        eprintln("xu cbind: expected a source file, header (.h), or module directory")
         << 1
+    }
+    if !from_c {
+        $all_h := true
+        for fi in 0:files.len {
+            if !cbind_is_header(&files[fi]) {
+                all_h = false
+                <-
+            }
+        }
+        if all_h { from_c = true }
+    }
+    if from_c {
+        $sources := []string{}
+        for fi in 0:files.len {
+            fp := files[fi] + ""
+            raw := os.read(fp) >>> (err) {
+                eprintln("xu cbind: " + err.msg())
+                << 1
+            }
+            sources.push(raw)
+        }
+        res := cbind.import_c_headers(&sources, &files, pkg_name, &link_libs, strip_prefix)
+        if res.err.len > 0 {
+            eprintln("xu cbind: " + res.err)
+            << 1
+        }
+        for wi in 0:res.warnings.len {
+            eprintln("xu cbind: warning: " + res.warnings[wi])
+        }
+        if out_path.len > 0 {
+            os.write(out_path, res.code) >>> (err) {
+                eprintln("xu cbind: " + err.msg())
+                << 1
+            }
+            << 0
+        }
+        if res.code.len > 0 && res.code[res.code.len - 1] == 10 {
+            println(res.code[0:res.code.len - 1])
+        } else {
+            println(res.code)
+        }
+        << 0
     }
     $explicit := target.target_host()
     if target_set {

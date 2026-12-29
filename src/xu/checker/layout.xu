@@ -41,6 +41,15 @@ fn (c $&Checker) register_enum(p &ast.Program, d int) {
             c.fail_node(p, d, "@repr(...) is only allowed on non-generic fieldless enums")
             <<
         }
+        $tp := p.nodes[d].e
+        while tp >= 0 {
+            if p.nodes[tp].ival == 0 && p.nodes[tp].sval2 != "" {
+                if c.find_iface_global(p.nodes[tp].sval2, p.nodes[d].sval2) < 0 {
+                    c.fail_node(p, tp, "unknown struct@ '" + p.nodes[tp].sval2 + "' in constraint")
+                }
+            }
+            tp = p.nodes[tp].next
+        }
         c.etpl_name.push(p.nodes[d].sval)
         c.etpl_mod.push(p.nodes[d].sval2)
         c.etpl_decl.push(d)
@@ -261,6 +270,17 @@ fn (c $&Checker) register_struct_name(p &ast.Program, d int) {
 
 fn (c $&Checker) layout_struct(p &ast.Program, d int) {
     if p.nodes[d].e >= 0 {
+        c.env.cur_mod = p.nodes[d].sval2
+        c.set_cur_file(p, c.decl_file_id(p, d))
+        $tp := p.nodes[d].e
+        while tp >= 0 {
+            if p.nodes[tp].ival == 0 && p.nodes[tp].sval2 != "" {
+                if c.find_iface_global(p.nodes[tp].sval2, p.nodes[d].sval2) < 0 {
+                    c.fail_node(p, tp, "unknown struct@ '" + p.nodes[tp].sval2 + "' in constraint")
+                }
+            }
+            tp = p.nodes[tp].next
+        }
         <<
     }
     si := c.find_struct_in_mod(p.nodes[d].sval, p.nodes[d].sval2)
@@ -777,6 +797,35 @@ fn (c $&Checker) instantiate_struct(p &ast.Program, at int) int {
     if !c.check_generic_arg_kinds(p, p.nodes[d].e, &args, at, "struct", -1) {
         << -1
     }
+    $tp_c := p.nodes[d].e
+    $ci := 0
+    while tp_c >= 0 {
+        if p.nodes[tp_c].ival == 0 && p.nodes[tp_c].sval2 != "" && ci < args.len {
+            if c.n_src_fns > 0 {
+                saved_mod := ~c.env.cur_mod
+                saved_file := c.env.cur_file
+                err0 := c.env.error_count
+                c.env.cur_mod = ~c.stpl_mod[ti]
+                c.set_cur_file(p, c.decl_file_id(p, d))
+                c.check_constraint(p, args[ci], p.nodes[tp_c].sval2, at)
+                c.env.cur_mod = saved_mod
+                c.env.cur_file = saved_file
+                if c.env.error_count > err0 {
+                    << -1
+                }
+            } else {
+                c.def_sc_ti.push(ti)
+                c.def_sc_arg.push(args[ci])
+                c.def_sc_cname.push(p.nodes[tp_c].sval2 + "")
+                c.def_sc_at.push(at)
+                c.def_sc_fndecl.push(c.cur_reg_fn_decl)
+                c.def_sc_mod.push(c.env.cur_mod + "")
+                c.def_sc_file.push(c.env.cur_file)
+            }
+        }
+        ci += 1
+        tp_c = p.nodes[tp_c].next
+    }
     // Dedup existing instances (re-read sval/mod each compare — strings move).
     for si in 0:c.env.structs.len {
         if c.env.structs[si].origin == c.named_local_of(p, at) && c.env.structs[si].mod_id == c.named_mod_of(p, at) {
@@ -1165,6 +1214,80 @@ fn (c $&Checker) instantiate_enum(p &ast.Program, at int) int {
     << c.env.enums.len - 1
 }
 
+fn (c $&Checker) verify_deferred_struct_constraints(p &ast.Program) {
+    n := c.def_sc_ti.len
+    if n == 0 { << }
+    saved_mod := ~c.env.cur_mod
+    saved_file := c.env.cur_file
+    saved_fn := c.env.cur_fn
+    saved_caller_mod := ~c.def_sc_caller_mod
+    for i in 0:n {
+        c.tp_names = []string{}
+        c.tp_cons = []string{}
+        c.tp_is_const = []bool{}
+        fndecl := c.def_sc_fndecl[i]
+        if fndecl >= 0 {
+            if p.nodes[fndecl].d >= 0 {
+                recv_node := p.nodes[fndecl].d
+                rty_node := p.nodes[recv_node].a
+                $named_node := rty_node
+                if p.nodes[rty_node].kind == ast.NT_REF {
+                    named_node = p.nodes[rty_node].a
+                }
+                if p.nodes[named_node].kind == ast.NT_NAMED {
+                    sti := c.find_stpl(p.nodes[named_node].sval, p.nodes[fndecl].sval2)
+                    if sti >= 0 {
+                        $tp := p.nodes[c.stpl_decl[sti]].e
+                        while tp >= 0 {
+                            c.tp_names.push(p.nodes[tp].sval)
+                            c.tp_cons.push(p.nodes[tp].sval2)
+                            c.tp_is_const.push(p.nodes[tp].ival == 1)
+                            tp = p.nodes[tp].next
+                        }
+                    }
+                }
+            }
+            $fidx := -1
+            for fi in 0:c.env.fndecl.len {
+                if c.env.fndecl[fi] == fndecl && c.env.is_inst[fi] == 0 {
+                    fidx = fi
+                    <-
+                }
+            }
+            $tp2 := p.nodes[fndecl].e
+            while tp2 >= 0 {
+                skip_lt := fidx >= 0 && c.fn_has_lt(fidx, p.nodes[tp2].sval)
+                if !skip_lt {
+                    c.tp_names.push(p.nodes[tp2].sval)
+                    c.tp_cons.push(p.nodes[tp2].sval2)
+                    c.tp_is_const.push(p.nodes[tp2].ival == 1)
+                }
+                tp2 = p.nodes[tp2].next
+            }
+        }
+        ti := c.def_sc_ti[i]
+        c.env.cur_fn = -1
+        c.env.cur_mod = ~c.stpl_mod[ti]
+        c.def_sc_caller_mod = ~c.def_sc_mod[i]
+        c.set_cur_file(p, c.def_sc_file[i])
+        c.check_constraint(p, c.def_sc_arg[i], c.def_sc_cname[i], c.def_sc_at[i])
+        c.tp_names = []string{}
+        c.tp_cons = []string{}
+        c.tp_is_const = []bool{}
+    }
+    c.env.cur_mod = saved_mod
+    c.env.cur_file = saved_file
+    c.env.cur_fn = saved_fn
+    c.def_sc_caller_mod = saved_caller_mod
+    c.def_sc_ti = []int{}
+    c.def_sc_arg = []int{}
+    c.def_sc_cname = []string{}
+    c.def_sc_at = []int{}
+    c.def_sc_fndecl = []int{}
+    c.def_sc_mod = []string{}
+    c.def_sc_file = []int{}
+}
+
 fn (c &Checker) find_fn(name string) int {
     // Unqualified call: resolve in the current module only.
     << c.find_fn_in_mod(name, c.env.cur_mod)
@@ -1321,7 +1444,7 @@ fn (c $&Checker) coerce_to(p &ast.Program, n int, got int, want int) int {
         // A method value or a constant array length has no field storage.
         computed_field := k == ast.NK_FIELD && (c.env.ncall[n] == -92 || c.env.ncall[n] == -95 || c.env.ncall[n] == -96)
         if (k != ast.NK_IDENT && k != ast.NK_FIELD && k != ast.NK_INDEX && !deref) || (root < 0 && root_c < 0) || computed_field {
-            c.fail_node(p, n, "automatic read-only borrow requires an ordinary place with a local root\nhelp: bind the value to a local first")
+            c.fail_node(p, n, "automatic read-only borrow requires an ordinary place with a local root\nhelp: prefix with '&' to borrow a temporary expression, or bind the value to a local first")
             << types.ERROR_TY
         }
         rt := c.check_borrow_target(p, n, n, false, got)

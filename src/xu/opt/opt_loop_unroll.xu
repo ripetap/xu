@@ -821,20 +821,7 @@ fn sre_clone_instr(f $&mir.MFn, dst_b int, src_ii int, tmap &[]int) {
 }
 
 fn sre_peel_copy(f &mir.MFn, v int, nt int, def_cnt &[]int, def_ii &[]int) int {
-    $cur := v
-    for _ in 0:3 {
-        if cur >= 0 && cur < nt && def_cnt[cur] == 1 && def_ii[cur] >= 0 {
-            ii := def_ii[cur]
-            if f.instrs[ii].kind == mir.MI_COPY {
-                cur = f.instrs[ii].b
-            } else {
-                <-
-            }
-        } else {
-            <-
-        }
-    }
-    << cur
+    << opt_peel_copy(f, def_cnt, def_ii, v)
 }
 
 fn sre_is_pos_iv_step(f &mir.MFn, lp &mir.LoopInfo, l_iv int, v int, nt int, def_cnt &[]int, def_blk &[]int, def_ii &[]int, depth int) bool {

@@ -140,19 +140,7 @@ fn tv_build_single_defs(f &mir.MFn, ndef $&[]int, def_ii $&[]int) {
 }
 
 fn tv_peel_copy(f &mir.MFn, ndef &[]int, def_ii &[]int, v0 int) int {
-    $v := v0
-    for _ in 0:8 {
-        if v >= 0 && v < ndef.len && ndef[v] == 1 && def_ii[v] >= 0 {
-            dii := def_ii[v]
-    ins := &f.instrs[dii]
-            if ins.kind == mir.MI_COPY {
-                v = ins.b
-                ->
-            }
-        }
-        <-
-    }
-    << v
+    << opt_peel_copy(f, ndef, def_ii, v0)
 }
 
 fn tv_eval_const_depth(f &mir.MFn, ndef &[]int, def_ii &[]int, op0 int, depth int, ok $&bool) int {
@@ -224,44 +212,7 @@ fn tv_resolve_addr_local(f &mir.MFn, ndef &[]int, def_ii &[]int, op0 int) int {
 }
 
 fn tv_bfs_reachable(f &mir.MFn) []bool {
-    nb := f.blocks.len
-    $reach := []bool{}
-    reach.resize_zero(nb)
-    if nb == 0 { << reach }
-    $q := []int{}
-    reach[0] = true
-    q.push(0)
-    $qh := 0
-    while qh < q.len {
-        bi := q[qh]
-        qh += 1
-        blk := &f.blocks[bi]
-        if blk.tkind == mir.TKIND_JUMP {
-            if blk.ta >= 0 && blk.ta < nb && !reach[blk.ta] {
-                reach[blk.ta] = true
-                q.push(blk.ta)
-            }
-        } else if blk.tkind == mir.TKIND_BRANCH {
-            if blk.tb >= 0 && blk.tb < nb && !reach[blk.tb] {
-                reach[blk.tb] = true
-                q.push(blk.tb)
-            }
-            if blk.tc >= 0 && blk.tc < nb && !reach[blk.tc] {
-                reach[blk.tc] = true
-                q.push(blk.tc)
-            }
-        } else if blk.tkind == mir.TKIND_SWITCH {
-            succs := mir.switch_succs(f, bi)
-            for si in 0:succs.len {
-                st := succs[si]
-                if st >= 0 && st < nb && !reach[st] {
-                    reach[st] = true
-                    q.push(st)
-                }
-            }
-        }
-    }
-    << reach
+    << opt_reachable_blocks(f)
 }
 
 // ============================================================================

@@ -365,6 +365,14 @@ fn dfe_is_slab_hook(sval &string) bool {
        tail == "slab_alloc_slow"
 }
 
+fn dfe_is_medium_hook(sval &string) bool {
+    if sval.len <= 17 || (*sval)[0:17] != rtabi.CORE_PREFIX { << false }
+    tail := (*sval)[17:sval.len]
+    << tail == "medium_enabled" ||
+       tail == "medium_try_alloc" ||
+       tail == "medium_cache_put"
+}
+
 fn dfe_reach_blocks(f &mir.MFn, bb_reach $&[]bool) {
     nb := f.blocks.len
     mir_fill_bool(bb_reach, nb, false)
@@ -527,6 +535,10 @@ fn dfe_enqueue_roots(unit &mir.Mir, by_label &mir.LabelIndex, thunk_map &mir.Lab
 // Returns the per-function keep mask aligned with the incoming `unit.fns` order
 // so driver parallel arrays (`native_entries`, `pgo_keys`, `pgo_counts`) compact in lockstep.
 pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[]string, specialize_rt bool, keep_all_rom bool, simplify_on_specialize bool, ov_start &[]int, ov_len &[]int, ov_syms &[]string, strip_backtrace bool, cg_inlined &[]bool, caller_inline_bits &[]bool) []bool {
+    << opt_dfe_cfg_target_ex(unit, native_entries, extra_roots, specialize_rt, keep_all_rom, simplify_on_specialize, ov_start, ov_len, ov_syms, strip_backtrace, cg_inlined, caller_inline_bits, false)
+}
+
+pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots &[]string, specialize_rt bool, keep_all_rom bool, simplify_on_specialize bool, ov_start &[]int, ov_len &[]int, ov_syms &[]string, strip_backtrace bool, cg_inlined &[]bool, caller_inline_bits &[]bool, disable_medium bool) []bool {
     nfns := unit.fns.len
     if nfns == 0 {
         << []bool{}
@@ -571,12 +583,30 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
         $sig_live := false
         $netpoll_live := false
         $slab_live := false
+        $med_alloc_live := false
+        $med_free_live := false
         alloc_lbl := rtabi.CORE_PREFIX + "alloc"
         slab_slow_lbl := rtabi.CORE_PREFIX + "slab_alloc_slow"
+        alloc_big_lbl := rtabi.CORE_PREFIX + "alloc_big"
+        free_chk_lbl := rtabi.CORE_PREFIX + "free_checked"
+        med_try_lbl := rtabi.CORE_PREFIX + "medium_try_alloc"
+        med_put_lbl := rtabi.CORE_PREFIX + "medium_cache_put"
         alloc_fi0 := by_label.get(&alloc_lbl)
         slab_slow_fi0 := by_label.get(&slab_slow_lbl)
         if (alloc_fi0 >= 0 && probe_reach[alloc_fi0]) || (slab_slow_fi0 >= 0 && probe_reach[slab_slow_fi0]) {
             slab_live = true
+        }
+        if !disable_medium {
+            ab_fi0 := by_label.get(&alloc_big_lbl)
+            fc_fi0 := by_label.get(&free_chk_lbl)
+            mt_fi0 := by_label.get(&med_try_lbl)
+            mp_fi0 := by_label.get(&med_put_lbl)
+            if (ab_fi0 >= 0 && probe_reach[ab_fi0]) || (mt_fi0 >= 0 && probe_reach[mt_fi0]) {
+                med_alloc_live = true
+            }
+            if (fc_fi0 >= 0 && probe_reach[fc_fi0]) || (mp_fi0 >= 0 && probe_reach[mp_fi0]) {
+                med_free_live = true
+            }
         }
         bt_lbl := rtabi.CORE_PREFIX + "backtrace"
         for ti in 0:probe_thunks.len {
@@ -620,6 +650,9 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
             if !slab_live && dfe_is_slab_hook(lbl) {
                 ->
             }
+            if (disable_medium || !(med_alloc_live && med_free_live)) && dfe_is_medium_hook(lbl) {
+                ->
+            }
             if !((sched_live && netpoll_live) || sig_live) && (dfe_is_netpoll_hook(lbl) || dfe_is_netpoll_neg1_hook(lbl)) {
                 ->
             }
@@ -647,6 +680,7 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
             prev_sig := sig_live
             prev_netpoll := netpoll_live
             prev_slab := slab_live
+            prev_medium := !disable_medium && med_alloc_live && med_free_live
             if fi < ov_start.len && ov_start[fi] >= 0 {
                 obeg := ov_start[fi]
                 oend := obeg + ov_len[fi]
@@ -669,6 +703,14 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                     }
                     if *sval == alloc_lbl || *sval == slab_slow_lbl {
                         slab_live = true
+                    }
+                    if !disable_medium {
+                        if *sval == alloc_big_lbl || *sval == med_try_lbl {
+                            med_alloc_live = true
+                        }
+                        if *sval == free_chk_lbl || *sval == med_put_lbl {
+                            med_free_live = true
+                        }
                     }
                     callee := by_label.get(sval)
                     if callee >= 0 && !probe_reach[callee] {
@@ -742,6 +784,14 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                                     if !large_const {
                                         slab_live = true
                                     }
+                                }
+                            }
+                            if !disable_medium {
+                                if *sval == alloc_big_lbl || *sval == med_try_lbl {
+                                    med_alloc_live = true
+                                }
+                                if *sval == free_chk_lbl || *sval == med_put_lbl {
+                                    med_free_live = true
                                 }
                             }
                             callee := by_label.get(sval)
@@ -834,9 +884,16 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                 dfe_requeue_deferred(&by_label, &probe_reach, &probe_scanned, $&pq, rtabi.CORE_PREFIX + "slab_free_slow")
                 dfe_requeue_deferred(&by_label, &probe_reach, &probe_scanned, $&pq, rtabi.CORE_PREFIX + "slab_alloc_slow")
             }
+            cur_medium := !disable_medium && med_alloc_live && med_free_live
+            if !prev_medium && cur_medium {
+                dfe_requeue_deferred(&by_label, &probe_reach, &probe_scanned, $&pq, rtabi.CORE_PREFIX + "medium_enabled")
+                dfe_requeue_deferred(&by_label, &probe_reach, &probe_scanned, $&pq, rtabi.CORE_PREFIX + "medium_try_alloc")
+                dfe_requeue_deferred(&by_label, &probe_reach, &probe_scanned, $&pq, rtabi.CORE_PREFIX + "medium_cache_put")
+            }
         }
 
         np_live := (sched_live && netpoll_live) || sig_live
+        medium_live := !disable_medium && med_alloc_live && med_free_live
         slab_en_lbl := rtabi.CORE_PREFIX + "slab_enabled"
         $slab_en_const := -1
         if slab_live {
@@ -851,7 +908,7 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                 }
             }
         }
-        if !ffi_live || !sched_live || !xacp_live || !sig_live || !np_live || !slab_live || slab_en_const >= 0 || strip_backtrace {
+        if !ffi_live || !sched_live || !xacp_live || !sig_live || !np_live || !slab_live || !medium_live || slab_en_const >= 0 || strip_backtrace {
             if strip_backtrace {
                 dfe_stub_by_label(unit, &by_label, bt_lbl + "", "")
             }
@@ -860,6 +917,11 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                 dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "slab_is_valid", "")
                 dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "slab_free_slow", "")
                 dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "slab_alloc_slow", "")
+            }
+            if !medium_live {
+                dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "medium_enabled", "")
+                dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "medium_try_alloc", "")
+                dfe_stub_by_label(unit, &by_label, rtabi.CORE_PREFIX + "medium_cache_put", "")
             }
             if !ffi_live {
                 dfe_stub_by_label(unit, &by_label, rtabi.RT_FFI_FLUSH, "")
@@ -913,6 +975,7 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                    (!sig_live && dfe_is_sig_hook(flbl)) ||
                    (!np_live && (dfe_is_netpoll_hook(flbl) || dfe_is_netpoll_neg1_hook(flbl))) ||
                    (!slab_live && dfe_is_slab_hook(flbl)) ||
+                   (!medium_live && dfe_is_medium_hook(flbl)) ||
                    (strip_backtrace && *flbl == bt_lbl) ||
                    (!sched_live && dfe_is_sched_hook(flbl)) {
                     ->
@@ -931,6 +994,7 @@ pub fn opt_dfe_cfg_target(unit $&mir.Mir, native_entries &[]bool, extra_roots &[
                                           (!sig_live && dfe_is_sig_hook(sv)) ||
                                           (!np_live && dfe_is_netpoll_hook(sv)) ||
                                           (!slab_live && dfe_is_slab_hook(sv)) ||
+                                          (!medium_live && dfe_is_medium_hook(sv)) ||
                                           (strip_backtrace && *sv == bt_lbl) ||
                                           (!sched_live && (*sv == rtabi.RT_TASK_OTHERS ||
                                                            *sv == rtabi.RT_RT_MCACHE_CURRENT ||

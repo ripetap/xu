@@ -604,19 +604,7 @@ fn wo_call_arg_at(f &mir.MFn, head int, idx int) int {
 }
 
 fn wo_peel_copy(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v0 int) int {
-    $v := v0
-    for _ in 0:4 {
-        if v >= 0 && v < def_cnt.len && def_cnt[v] == 1 && def_ii[v] >= 0 {
-            dii_v := def_ii[v]
-            ins := &f.instrs[dii_v]
-            if ins.kind == mir.MI_COPY && ins.b >= 0 {
-                v = ins.b
-                ->
-            }
-        }
-        <-
-    }
-    << v
+    << opt_peel_copy(f, def_cnt, def_ii, v0)
 }
 
 pub fn opt_infer_counted_push_slice_len(f $&mir.MFn) bool {

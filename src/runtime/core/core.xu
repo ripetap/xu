@@ -71,7 +71,11 @@ const G_FD_TIMEO = 63
 // Free-list heads, one word per size class (NCLASS = 25 -> words 64..88).
 const G_FREE = 64
 const G_SLAB_HI = 89
-// Words 90..95 reserved/free.
+// Words 90..92 hold optional runtime heap allocation counters (testing budgets).
+const G_ALLOC_TRACK = 90
+const G_ALLOC_COUNT = 91
+const G_ALLOC_BYTES = 92
+// Words 93..95 reserved/free.
 const G_IO_SCRATCH = 96
 // Words 97..99 reserved/free.
 const G_SIGNAL_STATE = 100
@@ -418,6 +422,7 @@ fn mcache_alloc_small(mc int, c int, zero bool, n int) int {
                 mem_zero(head, (n + 15) / 16 * 16)
             }
         }
+        rt_note_alloc(class_size(c))
         << head
     }
     need := 16 + class_size(c)
@@ -428,9 +433,12 @@ fn mcache_alloc_small(mc int, c int, zero bool, n int) int {
         p := cur + 16
         rt_store(p - 16, 8, c)
         rt_store(p - 8, 8, TAG_LIVE)
+        rt_note_alloc(class_size(c))
         << p
     }
-    << mcache_refill(mc, c, zero, n)
+    res := mcache_refill(mc, c, zero, n)
+    rt_note_alloc(class_size(c))
+    << res
 }
 
 // Reclaim any remaining [cur, end) bump slab on mc without dirtying untouched pages.
@@ -576,6 +584,7 @@ pub fn alloc(size int) int {
                     rt_store(head + 48, 8, 0)
                     rt_store(head + 56, 8, 0)
                 }
+                rt_note_alloc((c + 1) << 4)
                 << head
             }
         }
@@ -634,11 +643,13 @@ pub fn alloc_zeroed_tagged(size int) int {
             mem_zero(head, (n + 15) / 16 * 16)
         }
         bare_heap_note(true, 16 + class_size(c))
+        rt_note_alloc(class_size(c))
         << head
     }
     fresh := alloc_fresh_small_ex(g, c, mt)
     if mt { spin_unlock(G_HEAP_LOCK) }
     bare_heap_note(true, 16 + class_size(c))
+    rt_note_alloc(class_size(c))
     << fresh
 }
 
@@ -653,12 +664,14 @@ fn alloc_small_raw(c int) int {
             if is_esp_bare() {
                 bare_heap_note(true, 16 + class_size(c))
             }
+            rt_note_alloc(class_size(c))
             << p
         }
         p = alloc_fresh_small(g, c)
         if is_esp_bare() {
             bare_heap_note(true, 16 + class_size(c))
         }
+        rt_note_alloc(class_size(c))
         << p
     }
     mc := rt_mcache_current()
@@ -673,11 +686,13 @@ fn alloc_small_raw(c int) int {
         rt_store(p - 8, 8, TAG_LIVE)
         spin_unlock(G_HEAP_LOCK)
         bare_heap_note(true, 16 + class_size(c))
+        rt_note_alloc(class_size(c))
         << p
     }
     p = alloc_fresh_small_ex(g, c, true)
     spin_unlock(G_HEAP_LOCK)
     bare_heap_note(true, 16 + class_size(c))
+    rt_note_alloc(class_size(c))
     << p
 }
 
@@ -731,11 +746,13 @@ fn alloc_unzeroed(size int) int {
         rt_store(head - 8, 8, TAG_LIVE)
         if mt { spin_unlock(G_HEAP_LOCK) }
         bare_heap_note(true, 16 + class_size(c))
+        rt_note_alloc(class_size(c))
         << head
     }
     fresh := alloc_fresh_small_ex(g, c, mt)
     if mt { spin_unlock(G_HEAP_LOCK) }
     bare_heap_note(true, 16 + class_size(c))
+    rt_note_alloc(class_size(c))
     << fresh
 }
 
@@ -756,6 +773,7 @@ fn alloc_big(n int, clear bool) int {
     if n < 0 || n > 9223372036854775807 - 16 - 16383 {
         fatal_no_memory()
     }
+    rt_note_alloc(n)
     if xu_target_os() == OS_WASI {
         << wasi_alloc_big(n, clear)
     }
@@ -763,7 +781,7 @@ fn alloc_big(n int, clear bool) int {
     if is_esp_bare() {
         total = (n + 16 + 15) / 16 * 16
     }
-    if total <= MEDIUM_MAX {
+    if medium_enabled() && total <= MEDIUM_MAX {
         reused := medium_try_alloc(total, n, clear)
         if reused != 0 {
             << reused

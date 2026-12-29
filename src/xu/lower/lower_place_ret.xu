@@ -1,0 +1,98 @@
+@xu/lower
+// Guaranteed in-place placement construction and return for large aggregates
+// (> 16 bytes, never interfering with 2-register sret promotion on <= 16B).
+
+#xu/ast
+#xu/mir
+#xu/types
+
+const PLACEMENT_MIN_BYTES = 17
+
+fn is_placement_agg(tp &types.TypedProgram, ty int) bool {
+    << ty > 0 && is_wide(tp, ty) && !types.is_vec_type(ty) && !types.is_ref_type(ty) && tp.size_of(ty) >= PLACEMENT_MIN_BYTES
+}
+
+fn (w $&Lw) can_place_init_expr(p &ast.Program, tp &types.TypedProgram, e int, want_ty int, for_sret bool) bool {
+    if e < 0 || !is_placement_agg(tp, want_ty) || tp.type_of(e) != want_ty {
+        << false
+    }
+    if tp.box_of(e) != 0 || e == w.unboxed || w.wants_clone(p, tp, e) {
+        << false
+    }
+    if for_sret && expr_chain_may_unwind(p, tp, e) {
+        << false
+    }
+    ek := p.nodes[e].kind
+    if ek == ast.NK_STRUCT_INIT {
+        << true
+    }
+    if (ek == ast.NK_ARRAY_LIT || ek == ast.NK_EMPTY_ARRAY) && fixed_len_of(tp, want_ty) > 0 {
+        << true
+    }
+    if ek == ast.NK_CALL || ek == ast.NK_METHOD_CALL {
+        fi := tp.call_of(e)
+        << fi >= 0 && fi < tp.fns.len && !tp.fns[fi].is_extern && !fn_throws(tp, fi) && tp.fns[fi].ret == want_ty
+    }
+    << false
+}
+
+fn (w $&Lw) finish_call_into(tp &types.TypedProgram, callee int, args &[]int, dst int) {
+    $all := []int{}
+    all.push(dst)
+    for i in 0:args.len {
+        all.push(args[i])
+    }
+    w.call(tp.fns[callee].label, &all)
+}
+
+fn (w $&Lw) lower_fixed_array_lit_into(p &ast.Program, tp &types.TypedProgram, n int, ty int, out int) {
+    fl := fixed_len_of(tp, ty)
+    $full_init := false
+    if p.nodes[n].kind == ast.NK_ARRAY_LIT && fl > 0 && (!w.needs_drop(tp, tp.elem_of(ty)) || (w.okp < 0 && !(p.nodes[n].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[n].a)))) {
+        $ec := 0
+        $ae := p.nodes[n].a
+        while ae >= 0 {
+            ec += 1
+            ae = p.nodes[ae].next
+        }
+        if ec >= fl { full_init = true }
+    }
+    if !full_init {
+        w.zero_mem(out, tp.size_of(ty))
+    }
+    if p.nodes[n].kind == ast.NK_ARRAY_LIT {
+        w.lower_fixed_array_elems_into(p, tp, n, ty, out)
+    }
+}
+
+fn (w $&Lw) resolve_place_dst(dst_slot int, to_sret bool) int {
+    if to_sret {
+        << w.load_local(w.sret, 0)
+    }
+    << w.local_addr(dst_slot)
+}
+
+fn (w $&Lw) lower_expr_into(p &ast.Program, tp &types.TypedProgram, e int, want_ty int, dst_slot int, to_sret bool) {
+    ek := p.nodes[e].kind
+    if ek == ast.NK_STRUCT_INIT {
+        dst := w.resolve_place_dst(dst_slot, to_sret)
+        w.lower_struct_init_into(p, tp, e, dst)
+        <<
+    }
+    if ek == ast.NK_ARRAY_LIT || ek == ast.NK_EMPTY_ARRAY {
+        dst := w.resolve_place_dst(dst_slot, to_sret)
+        w.lower_fixed_array_lit_into(p, tp, e, want_ty, dst)
+        <<
+    }
+    fi := tp.call_of(e)
+    $args := []int{}
+    if ek == ast.NK_CALL {
+        $owned_uids := []int{}
+        w.lower_call_args(p, tp, p.nodes[e].a, fi, 0, $&args, $&owned_uids)
+        w.anf_consume_owned_list(&owned_uids)
+    } else {
+        w.prepare_user_method_call_args(p, tp, e, fi, $&args)
+    }
+    dst := w.resolve_place_dst(dst_slot, to_sret)
+    w.finish_call_into(tp, fi, &args, dst)
+}

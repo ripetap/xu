@@ -123,7 +123,7 @@ fn read_project_manifest(path &string) xun.Doc {
     for i in 0:doc.count(root) {
         key := doc.key(doc.at(root, i))
         if key != "module" && key != "version" && key != "xu" && key != "profile" &&
-           key != "require" && key != "native" && key != "deny_caps" && key != "allow_caps" {
+           key != "require" && key != "native" && key != "deny_caps" && key != "dep_deny_caps" && key != "allow_caps" {
             >> errors.new(*path + ": unknown xu.xun key '" + key + "'")
         }
     }
@@ -138,6 +138,9 @@ fn read_project_module(dir &string, required bool, is_root bool, requirements $&
     doc := read_project_manifest(&path) >>>
     root := doc.root()
     module_name := doc.as_str(doc.get(root, "module"))
+    if is_root {
+        record_root_cap_mod(requirements, &module_name)
+    }
     for i in 0:doc.count(root) {
         node := doc.at(root, i)
         key := doc.key(node)
@@ -151,6 +154,10 @@ fn read_project_module(dir &string, required bool, is_root bool, requirements $&
         }
         if key == "deny_caps" {
             read_manifest_deny_caps(&doc, node, &path, is_root, requirements) >>>
+            ->
+        }
+        if key == "dep_deny_caps" {
+            read_manifest_dep_deny_caps(&doc, node, &path, is_root, requirements) >>>
             ->
         }
         if key == "allow_caps" {
@@ -718,15 +725,20 @@ fn load_unit(files &[]string, count int, code int, link_core bool, xacp_port int
 }
 
 fn load_unit_cfg(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, program $&ast.Program, native $&NativeUnit) int {
+    << load_unit_cfg_nc(files, count, code, link_core, xacp_port, cfgs, false, program, native) >>>
+}
+
+fn load_unit_cfg_nc(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, no_cache bool, program $&ast.Program, native $&NativeUnit) int {
     $stdlib_mods := []string{}
-    << load_unit_cfg_ex(files, count, code, link_core, xacp_port, cfgs, false, program, native, $&stdlib_mods)
+    $no_timer := -1
+    << load_unit_cfg_ex_timed_nc(files, count, code, link_core, xacp_port, cfgs, false, no_cache, program, native, $&stdlib_mods, $&no_timer) >>>
 }
 
 fn load_unit_cfg_soft(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, program $&ast.Program, native $&NativeUnit, perr $&SoftParseErr) int {
     $stdlib_mods := []string{}
     empty_ov := ""
     $no_timer := -1
-    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, &empty_ov, &empty_ov, false, program, native, $&stdlib_mods, true, perr, false, $&no_timer) >>>
+    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, &empty_ov, &empty_ov, false, program, native, $&stdlib_mods, true, perr, false, false, $&no_timer) >>>
 }
 
 fn load_unit_cfg_ex(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, force_runtime bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string) int {
@@ -735,23 +747,27 @@ fn load_unit_cfg_ex(files &[]string, count int, code int, link_core bool, xacp_p
 }
 
 fn load_unit_cfg_ex_timed(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, force_runtime bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, parse_ns_out $&int) int {
+    << load_unit_cfg_ex_timed_nc(files, count, code, link_core, xacp_port, cfgs, force_runtime, false, program, native, stdlib_mods, parse_ns_out) >>>
+}
+
+fn load_unit_cfg_ex_timed_nc(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, force_runtime bool, no_cache bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, parse_ns_out $&int) int {
     empty_ov := ""
     $dummy := SoftParseErr{has_err: false, file: "", line: 0, col: 0, msg: ""}
-    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, &empty_ov, &empty_ov, false, program, native, stdlib_mods, false, $&dummy, force_runtime, parse_ns_out) >>>
+    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, &empty_ov, &empty_ov, false, program, native, stdlib_mods, false, $&dummy, force_runtime, no_cache, parse_ns_out) >>>
 }
 
 fn load_unit_cfg_override_soft(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, ov_path &string, ov_text &string, has_ov bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, perr $&SoftParseErr) int {
     $no_timer := -1
-    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, ov_path, ov_text, has_ov, program, native, stdlib_mods, true, perr, false, $&no_timer) >>>
+    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, ov_path, ov_text, has_ov, program, native, stdlib_mods, true, perr, false, false, $&no_timer) >>>
 }
 
 fn load_unit_cfg_override(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, ov_path &string, ov_text &string, has_ov bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string) int {
     $dummy := SoftParseErr{has_err: false, file: "", line: 0, col: 0, msg: ""}
     $no_timer := -1
-    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, ov_path, ov_text, has_ov, program, native, stdlib_mods, false, $&dummy, false, $&no_timer) >>>
+    << load_unit_cfg_core(files, count, code, link_core, xacp_port, cfgs, ov_path, ov_text, has_ov, program, native, stdlib_mods, false, $&dummy, false, false, $&no_timer) >>>
 }
 
-fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, ov_path &string, ov_text &string, has_ov bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, soft bool, perr $&SoftParseErr, force_runtime bool, parse_ns_out $&int) int {
+fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp_port int, cfgs &[]string, ov_path &string, ov_text &string, has_ov bool, program $&ast.Program, native $&NativeUnit, stdlib_mods $&[]string, soft bool, perr $&SoftParseErr, force_runtime bool, no_cache bool, parse_ns_out $&int) int {
     $work := []SourceInput{}
     $groups := []SourceGroup{}
     $roots := []SourceRoot{}
@@ -760,8 +776,11 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
     $seen_pkgs := ds.new_strmap()
     os_name := target.target_os_name(target.target_os(code))
     arch_name := target.target_arch_name(target.target_arch(code))
-    ast_cache := ast_cache_open(&os_name, &arch_name, cfgs)
-    allow_user_cache := ast_cache.enabled && !soft && !has_ov && !env_flag("XU_NO_USER_CACHE")
+    $ast_cache := empty_ast_cache_state()
+    if !no_cache {
+        ast_cache = ast_cache_open(&os_name, &arch_name, cfgs)
+    }
+    allow_user_cache := ast_cache.enabled && !no_cache && !soft && !has_ov && !env_flag("XU_NO_USER_CACHE")
     for i in 0:count {
         input := ~files[i]
         if input.len == 0 {
@@ -1040,7 +1059,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
     if xacp_port >= 0 {
         insert_xacp_startup(program, xacp_port)
     }
-    if requirements.cap_policy.deny_mask != 0 || requirements.cap_policy.allow_mods.len > 0 {
+    if requirements.cap_policy.deny_mask != 0 || requirements.cap_policy.dep_deny_mask != 0 || requirements.cap_policy.allow_mods.len > 0 {
         program.materialize_all_lazy_bodies()
         cap_errs := risks.check_cap_policy(program, &requirements.cap_policy)
         if cap_errs.len > 0 {

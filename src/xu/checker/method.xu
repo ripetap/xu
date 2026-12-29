@@ -519,22 +519,8 @@ fn (c $&Checker) check_method_tparam(p &ast.Program, n int, ot int, base_ty int)
         if k < 0 || k >= c.tp_cons.len || c.tp_cons[k] == "" {
             << c.fail_expr(p, n, "type parameter has no method '" + p.nodes[n].sval + "' (no constraint)")
         }
-        $ii := -1
-        $hits := 0
-        for i in 0:c.env.iface_names.len {
-            if c.env.iface_names[i] == c.tp_cons[k] {
-                if c.env.iface_mods[i] == c.env.cur_mod {
-                    ii = i
-                    hits = 1
-                } else {
-                    if ii < 0 {
-                        ii = i
-                    }
-                    hits = hits + 1
-                }
-            }
-        }
-        if ii < 0 || (hits > 1 && c.env.iface_mods[ii] != c.env.cur_mod) {
+        ii := c.find_iface_global(~c.tp_cons[k], c.env.cur_mod)
+        if ii < 0 {
             << c.fail_expr(p, n, "unknown struct@ '" + c.tp_cons[k] + "'")
         }
         $found_mi := -1
@@ -550,19 +536,24 @@ fn (c $&Checker) check_method_tparam(p &ast.Program, n int, ot int, base_ty int)
         $argc := 0
         $arg := p.nodes[n].b
         while arg >= 0 {
-        aty := c.check_expr(p, arg)
+        $aty := c.check_expr(p, arg)
         if types.is_error_type(aty) || c.fn_failed() { << types.ERROR_TY }
         if argc < c.env.im_plen[found_mi] {
             want := subst_self_ty(c.env.im_ptys[c.env.im_poff[found_mi] + argc], self_ty)
+            aty = c.coerce_to(p, arg, aty, want)
+            if types.is_error_type(aty) || c.fn_failed() { << types.ERROR_TY }
             if aty != want {
                 << c.fail_expr(p, arg, "type mismatch: expected " + c.diag_type_display(want) + ", found " + c.diag_type_display(aty) + c.borrow_type_hint(p, arg, want, aty))
+            }
+            if !types.is_param_type(want) {
+                c.arg_pass(p, arg, aty, want)
             }
         }
         argc += 1
         arg = p.nodes[arg].next
         }
         if argc != c.env.im_plen[found_mi] {
-            << c.fail_expr(p, n, "wrong number of arguments")
+            << c.fail_expr(p, n, "method '" + p.nodes[n].sval + "' takes " + str(c.env.im_plen[found_mi]) + " argument(s)")
         }
         c.set_ncall(n, -72) // constraint method (M102); do not reuse -19 (str identity)
         si24 := subst_self_ty(c.env.im_ret[found_mi], self_ty)
@@ -595,6 +586,103 @@ fn (c $&Checker) check_method_less(p &ast.Program, n int, ot int, base_ty int) i
         << 2
 }
 
+fn builtin_method_alias_hint(base_ty int, is_map bool, mname &string) string {
+    if is_map {
+        if *mname == "contains" || *mname == "contains_key" {
+            << "\nhelp: maps use '.has(key)' to check key membership"
+        }
+        if *mname == "remove" || *mname == "erase" || *mname == "pop" {
+            << "\nhelp: maps use '.delete(key)' (or '.take(key)' to remove and return the value)"
+        }
+        if *mname == "get" {
+            << "\nhelp: index with 'm[key]' or use 'm.get_or(key, default)'"
+        }
+        if *mname == "size" || *mname == "count" {
+            << "\nhelp: maps use '.len()' for entry count"
+        }
+        << ""
+    }
+    if types.is_array_type(base_ty) {
+        if *mname == "append" || *mname == "add" {
+            << "\nhelp: slices use '.push(value)' to append an element"
+        }
+        if *mname == "len" || *mname == "length" || *mname == "size" {
+            << "\nhelp: use the '.len' field (without parentheses)"
+        }
+        if *mname == "is_empty" || *mname == "empty" {
+            << "\nhelp: check '.len == 0'"
+        }
+        << ""
+    }
+    if base_ty == 3 {
+        if *mname == "append" || *mname == "push" {
+            << "\nhelp: strings use '.push_str(s)' or '.push_byte(b)'"
+        }
+        if *mname == "len" || *mname == "length" || *mname == "size" {
+            << "\nhelp: use the '.len' field (without parentheses)"
+        }
+        if *mname == "is_empty" || *mname == "empty" {
+            << "\nhelp: check '.len == 0'"
+        }
+    }
+    << ""
+}
+
+fn (c $&Checker) check_method_arr_clear(p &ast.Program, n int, ot int, base_ty int) int {
+    if c.array_fixed_len_m(base_ty) == -1 {
+        << c.fail_expr(p, n, "cannot resize a borrowed slice view '[\$]T'")
+    }
+    if c.is_fixed_array_m(base_ty) {
+        << c.fail_expr(p, n, "cannot call 'clear' on a fixed-size array")
+    }
+    if p.nodes[n].b >= 0 {
+        << c.fail_expr(p, n, "clear takes no arguments")
+    }
+    if c.place_crosses_shared_ref(p, p.nodes[n].a) {
+        << c.fail_expr(p, n, "cannot call mut method 'clear' through a shared reference")
+    }
+    root := c.borrow_root_local(p, p.nodes[n].a)
+    if !types.is_mut_ref_type(ot) && (root < 0 || (c.env.lmut[root] == 0 && !types.is_mut_ref_type(c.env.ltype[root]))) {
+        $help := ""
+        if root >= 0 { help = binding_mut_help(c.env.lname[root]) }
+        << c.fail_expr(p, n, "cannot call mut method 'clear' on an immutable variable" + help)
+    }
+    if root >= 0 && root < c.llength_ok.len {
+        typeenv.checker_set_i($&c.llength_ok, root, 0)
+    }
+    c.set_ncall(n, types.NCALL_ARR_CLEAR)
+    c.set_ntype(n, 0)
+    << 0
+}
+
+fn (c $&Checker) check_method_arr_pop(p &ast.Program, n int, ot int, base_ty int) int {
+    if c.array_fixed_len_m(base_ty) == -1 {
+        << c.fail_expr(p, n, "cannot resize a borrowed slice view '[\$]T'")
+    }
+    if c.is_fixed_array_m(base_ty) {
+        << c.fail_expr(p, n, "cannot call 'pop' on a fixed-size array")
+    }
+    if p.nodes[n].b >= 0 {
+        << c.fail_expr(p, n, "pop takes no arguments")
+    }
+    if c.place_crosses_shared_ref(p, p.nodes[n].a) {
+        << c.fail_expr(p, n, "cannot call mut method 'pop' through a shared reference")
+    }
+    root := c.borrow_root_local(p, p.nodes[n].a)
+    if !types.is_mut_ref_type(ot) && (root < 0 || (c.env.lmut[root] == 0 && !types.is_mut_ref_type(c.env.ltype[root]))) {
+        $help := ""
+        if root >= 0 { help = binding_mut_help(c.env.lname[root]) }
+        << c.fail_expr(p, n, "cannot call mut method 'pop' on an immutable variable" + help)
+    }
+    if root >= 0 && root < c.llength_ok.len {
+        typeenv.checker_set_i($&c.llength_ok, root, 0)
+    }
+    ety := c.env.arrays[types.array_index(base_ty)].elem_ty
+    c.set_ncall(n, types.NCALL_ARR_POP)
+    c.set_ntype(n, ety)
+    << ety
+}
+
 fn (c $&Checker) check_method_special(p &ast.Program, n int, ot int, base_ty int) int {
     if base_ty == 3 && (p.nodes[n].sval == "bytes" || p.nodes[n].sval == "runes") {
         << c.check_method_bytes_runes(p, n)
@@ -616,6 +704,12 @@ fn (c $&Checker) check_method_special(p &ast.Program, n int, ot int, base_ty int
     }
     if types.is_array_type(base_ty) && p.nodes[n].sval == "resize_zero" {
         << c.check_method_arr_resize_zero(p, n, ot, base_ty)
+    }
+    if types.is_array_type(base_ty) && p.nodes[n].sval == "clear" {
+        << c.check_method_arr_clear(p, n, ot, base_ty)
+    }
+    if types.is_array_type(base_ty) && p.nodes[n].sval == "pop" {
+        << c.check_method_arr_pop(p, n, ot, base_ty)
     }
     if types.is_array_type(base_ty) && p.nodes[n].sval == "split_mut" {
         << c.check_method_arr_split_mut(p, n, ot, base_ty)
@@ -762,7 +856,7 @@ fn (c $&Checker) check_method_native_map(p &ast.Program, n int, ot int, mt int) 
             c.set_ntype(n, wantv)
             << wantv
         }
-    << c.fail_expr(p, n, "type " + c.ty_display(ot) + " has no method '" + mname + "'")
+    << c.fail_expr(p, n, "type " + c.ty_display(ot) + " has no method '" + mname + "'" + builtin_method_alias_hint(0, true, &mname))
 }
 
 fn (c $&Checker) check_method_expr(p &ast.Program, n int) int {
@@ -795,7 +889,7 @@ fn (c $&Checker) check_method_expr(p &ast.Program, n int) int {
     // method. Only an explicit &*local can take permission from it.
     recv := p.nodes[n].a
     m := p.nodes[n].sval
-    builtin_write := (base_ty == 3 && (m == "push_str" || m == "push_byte")) || (types.is_array_type(base_ty) && (m == "push" || m == "push4" || m == "reserve" || m == "resize_zero" || m == "split_mut")) || (types.is_map_type(base_ty) && (m == "delete" || m == "take"))
+    builtin_write := (base_ty == 3 && (m == "push_str" || m == "push_byte")) || (types.is_array_type(base_ty) && (m == "push" || m == "push4" || m == "reserve" || m == "resize_zero" || m == "clear" || m == "pop" || m == "split_mut")) || (types.is_map_type(base_ty) && (m == "delete" || m == "take"))
     if builtin_write && p.nodes[recv].kind == ast.NK_BORROW {
         want := c.make_ref_type(true, base_ty)
         if want >= 0 { ot = c.coerce_to(p, recv, ot, want) }
@@ -826,7 +920,7 @@ fn (c $&Checker) check_method_expr(p &ast.Program, n int) int {
     }
     $fi := c.find_method(base_ty, mname)
     if fi < 0 {
-        << c.fail_expr(p, n, "type " + c.ty_display(ot) + " has no method '" + p.nodes[n].sval + "'")
+        << c.fail_expr(p, n, "type " + c.ty_display(ot) + " has no method '" + p.nodes[n].sval + "'" + builtin_method_alias_hint(base_ty, false, &p.nodes[n].sval))
     }
     // Instantiate generic struct methods with the receiver's origin args.
     if c.env.fns[fi].is_template {
@@ -1138,6 +1232,9 @@ fn (c $&Checker) check_field_expr(p &ast.Program, n int) int {
             fty := c.env.structs[si].fields[fi].ty
             c.set_ntype(n, fty)
             << fty
+        }
+        if types.is_param_type(base_ty) {
+            << c.fail_expr(p, n, "type parameter '" + c.ty_display(base_ty) + "' has no fields (expose behavior via a struct@ constraint method or comptime @fields)")
         }
         << c.fail_expr(p, n, "type has no fields")
 }

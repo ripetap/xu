@@ -258,7 +258,7 @@ fn unroll_match_loop(f &mir.MFn, lp &mir.LoopInfo, addr_taken &[]bool, def_cnt &
         while ii >= 0 {
             ins := &f.instrs[ii]
             k := ins.kind
-            if !fold_known_kind(k) || k == mir.MI_CALL || k == mir.MI_CALL_IND || k == mir.MI_ADDR || k == mir.MI_VOLATILE_LOAD || k == mir.MI_VOLATILE_STORE {
+            if !fold_known_kind(k) || (k == mir.MI_CALL && !(pass == 1 && opt_is_pure_bits_call(f, ins))) || k == mir.MI_CALL_IND || k == mir.MI_ADDR || k == mir.MI_VOLATILE_LOAD || k == mir.MI_VOLATILE_STORE {
                 << unroll_bad_spec()
             }
             if pass == 0 {

@@ -1,0 +1,212 @@
+@xu/checker
+
+core #runtime/core
+#xu/ast
+#xu/typeenv
+#xu/types
+
+fn noalloc_is_heap_owned_type(c &Checker, ty int) bool {
+    if ty == 3 { << true }
+    if types.is_map_type(ty) { << true }
+    if types.is_array_type(ty) && c.env.array_fixed_len(ty) == 0 { << true }
+    << false
+}
+
+fn noalloc_is_alloc_builtin_name(nm &string) bool {
+    << *nm == "push" || *nm == "push_str" || *nm == "push_byte" || *nm == "reserve" ||
+       *nm == "resize" || *nm == "resize_zero" || *nm == "str" || *nm == "string_from_byte" ||
+       *nm == "println" || *nm == "eprintln" || *nm == "read_file" || *nm == "write_file" ||
+       *nm == "read_dir" || *nm == "concat" || *nm == "join" || *nm == "format" ||
+       *nm == "append"
+}
+
+fn noalloc_is_safe_builtin_name(nm &string) bool {
+    << *nm == "assert" || *nm == "sizeof" || *nm == "alignof" || *nm == "offsetof" ||
+       *nm == "volatile_load" || *nm == "volatile_load8" || *nm == "volatile_store" ||
+       *nm == "volatile_store8" || *nm == "volatile_read" || *nm == "volatile_write" ||
+       *nm == "split_mut" || *nm == "clear" || *nm == "min" || *nm == "max" || *nm == "abs" ||
+       *nm == "field_get" || *nm == "field_get_mut" || *nm == "field_set"
+}
+
+fn noalloc_push_stk(stk $&[]int, sp $&int, ni int) {
+    if ni < 0 { << }
+    if *sp < stk.len {
+        stk[*sp] = ni
+    } else {
+        stk.push(ni)
+    }
+    *sp += 1
+}
+
+fn (c $&Checker) noalloc_fail(p &ast.Program, node int, fn_name &string, reason string) {
+    c.env.fail_node_code(p, node, typeenv.ERR_NOALLOC, "@noalloc violation in '" + *fn_name + "': " + reason)
+}
+
+fn (c &Checker) noalloc_node_ty(fi int, node int) int {
+    if fi >= 0 && fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 {
+        r := c.inst_snap_row(fi, node)
+        if r >= 0 && fi < c.inst_snap_type.len && r < c.inst_snap_type[fi].len {
+            << c.inst_snap_type[fi][r]
+        }
+    }
+    if node < 0 || node >= c.env.ntype.len { << -1 }
+    << c.env.ntype[node]
+}
+
+fn (c &Checker) noalloc_node_call(fi int, node int) int {
+    if fi >= 0 && fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 {
+        r := c.inst_snap_row(fi, node)
+        if r >= 0 && fi < c.inst_snap_call.len && r < c.inst_snap_call[fi].len {
+            << c.inst_snap_call[fi][r]
+        }
+    }
+    if node < 0 || node >= c.env.ncall.len { << -1 }
+    << c.env.ncall[node]
+}
+
+fn (c &Checker) noalloc_node_box(fi int, node int) int {
+    if fi >= 0 && fi < c.env.is_inst.len && c.env.is_inst[fi] != 0 {
+        r := c.inst_snap_row(fi, node)
+        if r >= 0 && fi < c.inst_snap_box.len && r < c.inst_snap_box[fi].len {
+            << c.inst_snap_box[fi][r]
+        }
+    }
+    if node < 0 || node >= c.env.nbox.len { << 0 }
+    << c.env.nbox[node]
+}
+
+fn (c &Checker) noalloc_tpl_did_fail(dcl int) bool {
+    for i in 0:c.noalloc_tpl_failed.len {
+        if c.noalloc_tpl_failed[i] == dcl { << true }
+    }
+    << false
+}
+
+fn (c $&Checker) check_noalloc_fn(p &ast.Program, fi int, dcl int) {
+    body := p.nodes[dcl].c
+    if body < 0 || body >= p.nodes.len { << }
+    fn_name := core.str_clone_ref(&c.env.fns[fi].name)
+    c.env.set_cur_file(p, p.file_of(dcl))
+
+    $stk := []int{}
+    $sp := 0
+    noalloc_push_stk($&stk, $&sp, body)
+    $steps := 0
+    max_steps := p.nodes.len * 3 + 64
+    while sp > 0 && steps < max_steps {
+        steps += 1
+        sp -= 1
+        ni := stk[sp]
+        if ni < 0 || ni >= p.nodes.len { -> }
+        k := p.nodes[ni].kind
+        iv := p.nodes[ni].ival
+        na := p.nodes[ni].a
+        nb := p.nodes[ni].b
+        nc := p.nodes[ni].c
+        nd := p.nodes[ni].d
+        ne := p.nodes[ni].e
+        nxt := p.nodes[ni].next
+
+        if c.noalloc_node_box(fi, ni) != 0 {
+            c.noalloc_fail(p, ni, &fn_name, "interface or heap boxing is not allowed")
+        }
+
+        if k == ast.NK_EMPTY_ARRAY {
+            c.noalloc_fail(p, ni, &fn_name, "dynamic slice literal allocates on the heap (use fixed [N]T array)")
+        } else if k == ast.NK_ARRAY_LIT {
+            aty := c.noalloc_node_ty(fi, ni)
+            if types.is_array_type(aty) && c.env.array_fixed_len(aty) == 0 {
+                c.noalloc_fail(p, ni, &fn_name, "dynamic slice literal allocates on the heap (use fixed [N]T array)")
+            }
+        } else if k == ast.NK_MAP_INIT {
+            c.noalloc_fail(p, ni, &fn_name, "map literal allocates on the heap")
+        } else if k == ast.NK_CHAN_INIT {
+            c.noalloc_fail(p, ni, &fn_name, "channel initialization allocates on the heap")
+        } else if k == ast.NK_XU {
+            c.noalloc_fail(p, ni, &fn_name, "coroutine spawn ('xu') allocates a task/stack")
+        } else if k == ast.NK_CLONE {
+            cty := c.noalloc_node_ty(fi, ni)
+            if noalloc_is_heap_owned_type(c, cty) {
+                c.noalloc_fail(p, ni, &fn_name, "cloning heap-owned value ('~') allocates on the heap")
+            }
+        } else if k == ast.NK_BIN_OP && iv == ast.OP_ADD {
+            rty := c.noalloc_node_ty(fi, ni)
+            aty := c.noalloc_node_ty(fi, na)
+            if rty == 3 || aty == 3 {
+                c.noalloc_fail(p, ni, &fn_name, "string concatenation/interpolation allocates on the heap")
+            }
+        } else if k == ast.NK_ASSIGN {
+            if iv == ast.AS_ADD && c.noalloc_node_ty(fi, na) == 3 {
+                c.noalloc_fail(p, ni, &fn_name, "string append ('+=') allocates on the heap")
+            }
+            if na >= 0 && na < p.nodes.len && p.nodes[na].kind == ast.NK_INDEX {
+                idx_tgt := p.nodes[na].a
+                if types.is_map_type(c.noalloc_node_ty(fi, idx_tgt)) {
+                    c.noalloc_fail(p, ni, &fn_name, "map index assignment may allocate on the heap")
+                }
+            }
+        } else if k == ast.NT_FN_LIT {
+            cid := c.noalloc_node_call(fi, ni)
+            if cid >= 0 && cid < c.env.clos_caps.len && c.env.clos_caps[cid].len > 0 {
+                c.noalloc_fail(p, ni, &fn_name, "capturing closure allocates an environment")
+            }
+        } else if k == ast.NK_CALL || k == ast.NK_METHOD_CALL {
+            callee := c.noalloc_node_call(fi, ni)
+            cnm := core.str_clone_ref(&p.nodes[ni].sval)
+            if callee >= 0 {
+                $cdcl := -1
+                if callee < c.env.fndecl.len {
+                    cdcl = c.env.fndecl[callee]
+                }
+                if cdcl < 0 || !types.ffi_decl_has(p, cdcl, ast.FFI_NOALLOC) {
+                    $label := cnm
+                    if callee < c.env.fns.len && c.env.fns[callee].name.len > 0 {
+                        label = core.str_clone_ref(&c.env.fns[callee].name)
+                    }
+                    c.noalloc_fail(p, ni, &fn_name, "call to non-@noalloc function '" + label + "'")
+                }
+            } else if callee == -72 && c.env.fns[fi].is_template {
+                // Constraint method call on type parameter: verified on concrete instantiations.
+            } else if callee == -80 || callee == -93 || callee == -94 || callee == -98 {
+                c.noalloc_fail(p, ni, &fn_name, "indirect or interface call cannot be verified @noalloc")
+            } else if noalloc_is_alloc_builtin_name(&cnm) {
+                c.noalloc_fail(p, ni, &fn_name, "allocating builtin/method '" + cnm + "' is not allowed")
+            } else if callee < -1 && !noalloc_is_safe_builtin_name(&cnm) {
+                if callee == -21 || callee == -77 || callee == -78 || (callee <= -84 && callee >= -89) {
+                    c.noalloc_fail(p, ni, &fn_name, "allocating runtime operation '" + cnm + "' is not allowed")
+                }
+            }
+        }
+
+        if nxt >= 0 { noalloc_push_stk($&stk, $&sp, nxt) }
+        if ne >= 0 { noalloc_push_stk($&stk, $&sp, ne) }
+        if nd >= 0 { noalloc_push_stk($&stk, $&sp, nd) }
+        if nc >= 0 { noalloc_push_stk($&stk, $&sp, nc) }
+        if nb >= 0 { noalloc_push_stk($&stk, $&sp, nb) }
+        if na >= 0 { noalloc_push_stk($&stk, $&sp, na) }
+    }
+}
+
+pub fn (c $&Checker) check_noalloc_template_def(p &ast.Program, fi int, dcl int) {
+    if fi < 0 || fi >= c.env.fns.len || !c.env.fns[fi].is_template { << }
+    if dcl < 0 || dcl >= p.nodes.len || !types.ffi_decl_has(p, dcl, ast.FFI_NOALLOC) { << }
+    err_before := c.env.error_count
+    c.check_noalloc_fn(p, fi, dcl)
+    if c.env.error_count > err_before {
+        c.noalloc_tpl_failed.push(dcl)
+    }
+}
+
+pub fn (c $&Checker) check_noalloc_contracts(p &ast.Program) {
+    nf := c.env.fns.len
+    for fi in 0:nf {
+        if fi >= c.env.fndecl.len { -> }
+        if c.env.fns[fi].is_template { -> }
+        if c.lazy.active && fi < c.lazy.fn_checked.len && !c.lazy.fn_checked[fi] { -> }
+        dcl := c.env.fndecl[fi]
+        if dcl < 0 || dcl >= p.nodes.len { -> }
+        if !types.ffi_decl_has(p, dcl, ast.FFI_NOALLOC) { -> }
+        if c.noalloc_tpl_did_fail(dcl) { -> }
+        c.check_noalloc_fn(p, fi, dcl)
+    }
+}

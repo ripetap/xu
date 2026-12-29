@@ -1,0 +1,1855 @@
+@xu/opt
+
+#xu/mir
+
+#xu/rtabi
+
+// Interprocedural read-only constant slice backing-buffer element propagation.
+//
+// When a caller initializes a local 3-slot slice descriptor's backing buffer
+// (fresh heap allocation or unaliased local stack buffer <= 256 bytes) solely
+// with constant-offset constant writes along the acyclic entry spine and only
+// reads it or passes `&slice` to read-only callees (whose descriptor and data
+// buffer pointers are proven non-mutating and non-escaping), intersect the
+// 256-byte constant summary across all call sites (including pass-through
+// parameters) and fold constant-offset element `MI_LOAD_PTR`s inside callees
+// directly to sign/zero-extended constants.
+
+const ROB_MAX_BYTES = 256
+const ROB_MAX_BUFS = 64
+
+fn rob_is_desc_free_call(f &mir.MFn, ins &mir.MInstr) bool {
+    << opt_is_desc_free_call(f, ins)
+}
+
+fn rob_is_eq_cmp(op int) bool {
+    << op == mir.BIN_EQ || op == mir.BIN_NE
+}
+
+fn rob_mark_param_ro_pass(
+    u &mir.Mir,
+    ht &[]int,
+    ht_mask int,
+    skip_entries &[]bool,
+    fn_escaped &[]bool,
+    param_off &[]int,
+    param_ro $&[]bool
+) bool {
+    $changed := false
+    nfn := u.fns.len
+    for gi in 0:nfn {
+        g := &u.fns[gi]
+        if (gi < skip_entries.len && skip_entries[gi]) || fn_escaped[gi] ||
+           g.is_extern || g.is_weak || g.label == "_xu_main" ||
+           g.nparams <= 0 || g.nparams > 32 || g.blocks.len == 0 ||
+           g.param_locals.len != g.nparams {
+            ->
+        }
+        po := param_off[gi]
+        $any_ok := false
+        for pi in 0:g.nparams {
+            if param_ro[po + pi] {
+                any_ok = true
+                <-
+            }
+        }
+        if !any_ok { -> }
+
+        nt := g.temps.len
+        nb := g.blocks.len
+        $ndef := []int{}
+        $def_ii := []int{}
+        opt_collect_defs(g, $&ndef, $&def_ii)
+
+        $t_desc := []int{}
+        $t_doff := []int{}
+        $t_data := []int{}
+        for _ in 0:nt {
+            t_desc.push(-1)
+            t_doff.push(0)
+            t_data.push(-1)
+        }
+        for _ in 0:8 {
+            $prog := false
+            for bi in 0:nb {
+                $ii := g.blocks[bi].head
+                while ii >= 0 {
+                    ins := &g.instrs[ii]
+                    k := ins.kind
+                    if k == mir.MI_LOAD_LOCAL && ins.c == 0 && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 {
+                        for pi in 0:g.nparams {
+                            if param_ro[po + pi] && ins.b == g.param_locals[pi] {
+                                if t_desc[ins.a] < 0 {
+                                    t_desc[ins.a] = pi
+                                    t_doff[ins.a] = 0
+                                    prog = true
+                                }
+                                <-
+                            }
+                        }
+                    } else if k == mir.MI_COPY && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 && ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 && t_desc[ins.a] < 0 {
+                            t_desc[ins.a] = t_desc[ins.b]
+                            t_doff[ins.a] = t_doff[ins.b]
+                            prog = true
+                        } else if t_data[ins.b] >= 0 && t_data[ins.a] < 0 {
+                            t_data[ins.a] = t_data[ins.b]
+                            prog = true
+                        }
+                    } else if k == mir.MI_LOAD_PTR && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 &&
+                              ins.b >= 0 && ins.b < nt && t_desc[ins.b] >= 0 &&
+                              (t_doff[ins.b] + ins.c) == 0 && csa_wbytes(ins.d) == 8 {
+                        if t_data[ins.a] < 0 {
+                            t_data[ins.a] = t_desc[ins.b]
+                            prog = true
+                        }
+                    } else if k == mir.MI_BIN && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 {
+                        $cv := 0
+                        if (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
+                           ins.c >= 0 && ins.c < nt && t_desc[ins.c] >= 0 && opt_const_op(g, ins.d, $&cv) {
+                            $noff := t_doff[ins.c] + cv
+                            if ins.b == mir.BIN_SUB { noff = t_doff[ins.c] - cv }
+                            if noff >= 0 && noff <= ROB_MAX_BYTES && t_desc[ins.a] < 0 {
+                                t_desc[ins.a] = t_desc[ins.c]
+                                t_doff[ins.a] = noff
+                                prog = true
+                            }
+                        } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_desc[ins.d] >= 0 && opt_const_op(g, ins.c, $&cv) {
+                            noff := t_doff[ins.d] + cv
+                            if noff >= 0 && noff <= ROB_MAX_BYTES && t_desc[ins.a] < 0 {
+                                t_desc[ins.a] = t_desc[ins.d]
+                                t_doff[ins.a] = noff
+                                prog = true
+                            }
+                        } else if ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB {
+                            if ins.c >= 0 && ins.c < nt && t_data[ins.c] >= 0 && t_data[ins.a] < 0 {
+                                t_data[ins.a] = t_data[ins.c]
+                                prog = true
+                            } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_data[ins.d] >= 0 && t_data[ins.a] < 0 {
+                                t_data[ins.a] = t_data[ins.d]
+                                prog = true
+                            }
+                        }
+                    }
+                    ii = ins.next
+                }
+            }
+            if !prog { <- }
+        }
+
+        // Validate every use of tracked descriptor and data pointers.
+        for bi in 0:nb {
+            $ii := g.blocks[bi].head
+            while ii >= 0 {
+                ins := &g.instrs[ii]
+                k := ins.kind
+                if k == mir.MI_STORE_PTR || k == mir.MI_VOLATILE_STORE || k == mir.MI_VSTORE128 {
+                    if ins.a >= 0 && ins.a < nt {
+                        if t_desc[ins.a] >= 0 { param_ro[po + t_desc[ins.a]] = false  changed = true }
+                        if t_data[ins.a] >= 0 { param_ro[po + t_data[ins.a]] = false  changed = true }
+                    }
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                } else if k == mir.MI_STORE_LOCAL {
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                } else if k == mir.MI_COPY {
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_desc[ins.a] >= 0) {
+                            param_ro[po + t_desc[ins.b]] = false  changed = true
+                        }
+                        if t_data[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_data[ins.a] >= 0) {
+                            param_ro[po + t_data[ins.b]] = false  changed = true
+                        }
+                    }
+                } else if k == mir.MI_LOAD_PTR {
+                    if ins.b >= 0 && ins.b < nt && t_desc[ins.b] >= 0 && (t_doff[ins.b] + ins.c) == 0 {
+                        if ins.a < 0 || ins.a >= nt || t_data[ins.a] < 0 {
+                            param_ro[po + t_desc[ins.b]] = false  changed = true
+                        }
+                    }
+                } else if k == mir.MI_BIN {
+                    if !rob_is_eq_cmp(ins.b) {
+                        if ins.c >= 0 && ins.c < nt {
+                            if t_desc[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_desc[ins.a] >= 0) {
+                                param_ro[po + t_desc[ins.c]] = false  changed = true
+                            }
+                            if t_data[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_data[ins.a] >= 0) {
+                                param_ro[po + t_data[ins.c]] = false  changed = true
+                            }
+                        }
+                        if ins.d >= 0 && ins.d < nt {
+                            if t_desc[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_desc[ins.a] >= 0) {
+                                param_ro[po + t_desc[ins.d]] = false  changed = true
+                            }
+                            if t_data[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_data[ins.a] >= 0) {
+                                param_ro[po + t_data[ins.d]] = false  changed = true
+                            }
+                        }
+                    }
+                } else if k == mir.MI_CALL {
+                    hk := narrow_lookup_fn(u, ht, ht_mask, mir.mfn_sval_ref(g, ins.sym))
+                    cargs := narrow_call_args(g, ins.c)
+                    for ai in 0:cargs.len {
+                        av := cargs[ai]
+                        if av < 0 || av >= nt { -> }
+                        if t_data[av] >= 0 {
+                            param_ro[po + t_data[av]] = false  changed = true
+                        }
+                        if t_desc[av] >= 0 {
+                            pi := t_desc[av]
+                            ok_pt := hk >= 0 && hk < nfn && cargs.len == u.fns[hk].nparams &&
+                                     ai < u.fns[hk].nparams && t_doff[av] == 0 &&
+                                     param_ro[param_off[hk] + ai]
+                            if !ok_pt {
+                                param_ro[po + pi] = false  changed = true
+                            }
+                        }
+                    }
+                } else if k == mir.MI_CALL_IND || k == mir.MI_ASM {
+                    if k == mir.MI_CALL_IND && ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                    $ap := ins.c
+                    while ap >= 0 && ap < g.margs.len {
+                        av := g.margs[ap].v
+                        if av >= 0 && av < nt {
+                            if t_desc[av] >= 0 { param_ro[po + t_desc[av]] = false  changed = true }
+                            if t_data[av] >= 0 { param_ro[po + t_data[av]] = false  changed = true }
+                        }
+                        ap = g.margs[ap].next
+                    }
+                } else if k == mir.MI_VOLATILE_LOAD || k == mir.MI_VLOAD128 {
+                    if ins.b >= 0 && ins.b < nt && t_desc[ins.b] >= 0 {
+                        param_ro[po + t_desc[ins.b]] = false  changed = true
+                    }
+                } else if k == mir.MI_UN {
+                    if ins.c >= 0 && ins.c < nt {
+                        if t_desc[ins.c] >= 0 { param_ro[po + t_desc[ins.c]] = false  changed = true }
+                        if t_data[ins.c] >= 0 { param_ro[po + t_data[ins.c]] = false  changed = true }
+                    }
+                } else if k == mir.MI_VEXTRACT {
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                } else if k == mir.MI_VPACK128 {
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                    if ins.c >= 0 && ins.c < nt {
+                        if t_desc[ins.c] >= 0 { param_ro[po + t_desc[ins.c]] = false  changed = true }
+                        if t_data[ins.c] >= 0 { param_ro[po + t_data[ins.c]] = false  changed = true }
+                    }
+                } else if k == mir.MI_VBIN128 {
+                    if ins.c >= 0 && ins.c < nt {
+                        if t_desc[ins.c] >= 0 { param_ro[po + t_desc[ins.c]] = false  changed = true }
+                        if t_data[ins.c] >= 0 { param_ro[po + t_data[ins.c]] = false  changed = true }
+                    }
+                    if ins.d >= 0 && ins.d < nt {
+                        if t_desc[ins.d] >= 0 { param_ro[po + t_desc[ins.d]] = false  changed = true }
+                        if t_data[ins.d] >= 0 { param_ro[po + t_data[ins.d]] = false  changed = true }
+                    }
+                } else if k == mir.MI_SELECT || k == mir.MI_MADD || k == mir.MI_MSUB {
+                    if ins.b >= 0 && ins.b < nt {
+                        if t_desc[ins.b] >= 0 { param_ro[po + t_desc[ins.b]] = false  changed = true }
+                        if t_data[ins.b] >= 0 { param_ro[po + t_data[ins.b]] = false  changed = true }
+                    }
+                    if ins.c >= 0 && ins.c < nt {
+                        if t_desc[ins.c] >= 0 { param_ro[po + t_desc[ins.c]] = false  changed = true }
+                        if t_data[ins.c] >= 0 { param_ro[po + t_data[ins.c]] = false  changed = true }
+                    }
+                    if ins.d >= 0 && ins.d < nt {
+                        if t_desc[ins.d] >= 0 { param_ro[po + t_desc[ins.d]] = false  changed = true }
+                        if t_data[ins.d] >= 0 { param_ro[po + t_data[ins.d]] = false  changed = true }
+                    }
+                }
+                ii = ins.next
+            }
+            tk := g.blocks[bi].tkind
+            if tk == mir.TKIND_RETURN {
+                rv := g.blocks[bi].ta
+                if rv >= 0 && rv < nt {
+                    if t_desc[rv] >= 0 { param_ro[po + t_desc[rv]] = false  changed = true }
+                    if t_data[rv] >= 0 { param_ro[po + t_data[rv]] = false  changed = true }
+                }
+                rv2 := g.blocks[bi].tb
+                if rv2 >= 0 && rv2 < nt {
+                    if t_desc[rv2] >= 0 { param_ro[po + t_desc[rv2]] = false  changed = true }
+                    if t_data[rv2] >= 0 { param_ro[po + t_data[rv2]] = false  changed = true }
+                }
+            }
+        }
+    }
+    << changed
+}
+
+fn rob_intersect_summary(
+    dst_bytes $&[]int,
+    dst_known $&[]bool,
+    dst_base int,
+    src_bytes &[]int,
+    src_known &[]bool,
+    src_base int,
+    first bool
+) bool {
+    $ch := false
+    for k in 0:ROB_MAX_BYTES {
+        sk := src_known[src_base + k]
+        sb := src_bytes[src_base + k]
+        if first {
+            dst_known[dst_base + k] = sk
+            dst_bytes[dst_base + k] = sb
+            ch = true
+        } else if dst_known[dst_base + k] && (!sk || dst_bytes[dst_base + k] != sb) {
+            dst_known[dst_base + k] = false
+            dst_bytes[dst_base + k] = 0
+            ch = true
+        }
+    }
+    << ch
+}
+
+fn rob_has_any_known(known &[]bool, base int) bool {
+    for k in 0:ROB_MAX_BYTES {
+        if known[base + k] { << true }
+    }
+    << false
+}
+
+fn rob_extract_caller_bufs(
+    u &mir.Mir,
+    ht &[]int,
+    ht_mask int,
+    param_off &[]int,
+    param_ro &[]bool,
+    fi int,
+    out_sl_bid $&[]int,
+    out_buf_ok $&[]bool,
+    out_buf_bytes $&[]int,
+    out_buf_known $&[]bool
+) {
+    f := &u.fns[fi]
+    nb := f.blocks.len
+    nt := f.temps.len
+    nl := f.locals.len
+    for _ in 0:nl { out_sl_bid.push(-1) }
+    if nb == 0 || nt < 2 || f.instrs.len > 24000 { << }
+    spine := csa_build_init_spine(f)
+    if spine.len == 0 { << }
+    $is_spine := []bool{}
+    for _ in 0:nb { is_spine.push(false) }
+    for si in 0:spine.len { is_spine[spine[si]] = true }
+
+    $ndef := []int{}
+    $def_ii := []int{}
+    opt_collect_defs(f, $&ndef, $&def_ii)
+
+    // Track local 3-slot slice descriptor addresses (`t_sl[t] = sl`).
+    $t_sl := []int{}
+    $t_sl_off := []int{}
+    $t_sl_data := []int{}
+    $t_sl_ro := []int{}
+    $t_buf := []int{}
+    $t_buf_off := []int{}
+    $t_buf_ro := []int{}
+    for _ in 0:nt {
+        t_sl.push(-1)
+        t_sl_off.push(0)
+        t_sl_data.push(-1)
+        t_sl_ro.push(-1)
+        t_buf.push(-1)
+        t_buf_off.push(0)
+        t_buf_ro.push(-1)
+    }
+    $loc_bid := []int{}
+    $sl_ok := []bool{}
+    $sl_init_cnt := []int{}
+    $sl_buf := []int{}
+    $sl_call_seen := []bool{}
+    for lc in 0:nl {
+        loc_bid.push(-1)
+        sl_ok.push(lc >= f.nparams && lc < f.locals_nslots.len && f.locals_nslots[lc] == 3)
+        sl_init_cnt.push(0)
+        sl_buf.push(-1)
+        sl_call_seen.push(false)
+    }
+    $free_sl := []int{}
+    $free_bid := []int{}
+    $free_blk := []int{}
+    $free_ord := []int{}
+
+    $buf_is_loc := []bool{}
+    $buf_loc := []int{}
+    $buf_sz := []int{}
+    $buf_ok := []bool{}
+
+    for si in 0:spine.len {
+        sbi := spine[si]
+        $ii := f.blocks[sbi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            if ins.kind == mir.MI_ADDR && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 && ins.b >= 0 && ins.b < nl && ins.c <= 0 {
+                loc := ins.b
+                if loc >= f.nparams && loc < f.locals_nslots.len && f.locals_nslots[loc] == 3 {
+                    t_sl[ins.a] = loc
+                    t_sl_off[ins.a] = 0
+                } else if loc_bid[loc] < 0 && buf_ok.len < ROB_MAX_BUFS {
+                    bid := buf_ok.len
+                    buf_is_loc.push(true)
+                    buf_loc.push(loc)
+                    buf_sz.push(ROB_MAX_BYTES)
+                    buf_ok.push(true)
+                    for _ in 0:ROB_MAX_BYTES {
+                        out_buf_bytes.push(0)
+                        out_buf_known.push(false)
+                    }
+                    loc_bid[loc] = bid
+                    t_buf[ins.a] = bid
+                    t_buf_off[ins.a] = 0
+                } else if loc_bid[loc] >= 0 {
+                    buf_ok[loc_bid[loc]] = false
+                }
+            } else {
+                az := csa_alloc_zeroed(f, ins)
+                if az >= 0 && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 &&
+                   ins.c >= 0 && ins.c < f.margs.len && f.margs[ins.c].next == -1 {
+                    $szv := 0
+                    if opt_const_op(f, f.margs[ins.c].v, $&szv) && szv > 0 && szv <= ROB_MAX_BYTES && buf_ok.len < ROB_MAX_BUFS {
+                        bid := buf_ok.len
+                        buf_is_loc.push(false)
+                        buf_loc.push(-1)
+                        buf_sz.push(szv)
+                        buf_ok.push(true)
+                        for k in 0:ROB_MAX_BYTES {
+                            out_buf_bytes.push(0)
+                            out_buf_known.push(az == 1 && k < szv)
+                        }
+                        t_buf[ins.a] = bid
+                        t_buf_off[ins.a] = 0
+                    }
+                }
+            }
+            ii = ins.next
+        }
+    }
+    if buf_ok.len == 0 { << }
+
+    // Also tag MI_ADDR of 3-slot descriptors outside the spine so escaping uses invalidate sl_ok.
+    for bi in 0:nb {
+        if is_spine[bi] { -> }
+        $ii := f.blocks[bi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            if ins.kind == mir.MI_ADDR && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 && ins.b >= 0 && ins.b < nl {
+                if ins.c <= 0 && ins.b >= f.nparams && ins.b < f.locals_nslots.len && f.locals_nslots[ins.b] == 3 {
+                    t_sl[ins.a] = ins.b
+                    t_sl_off[ins.a] = 0
+                } else if loc_bid[ins.b] >= 0 {
+                    buf_ok[loc_bid[ins.b]] = false
+                }
+            }
+            ii = ins.next
+        }
+    }
+
+    // Propagate derived descriptor and buffer pointers.
+    for _ in 0:6 {
+        $prog := false
+        for bi in 0:nb {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                k := ins.kind
+                if k == mir.MI_COPY && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 && ins.b >= 0 && ins.b < nt {
+                    if t_sl[ins.b] >= 0 && t_sl[ins.a] < 0 {
+                        t_sl[ins.a] = t_sl[ins.b]
+                        t_sl_off[ins.a] = t_sl_off[ins.b]
+                        prog = true
+                    } else if t_buf[ins.b] >= 0 && t_buf[ins.a] < 0 {
+                        t_buf[ins.a] = t_buf[ins.b]
+                        t_buf_off[ins.a] = t_buf_off[ins.b]
+                        prog = true
+                    } else if t_buf_ro[ins.b] >= 0 && t_buf_ro[ins.a] < 0 {
+                        t_buf_ro[ins.a] = t_buf_ro[ins.b]
+                        prog = true
+                    } else if t_sl_data[ins.b] >= 0 && t_sl_data[ins.a] < 0 {
+                        t_sl_data[ins.a] = t_sl_data[ins.b]
+                        prog = true
+                    } else if t_sl_ro[ins.b] >= 0 && t_sl_ro[ins.a] < 0 {
+                        t_sl_ro[ins.a] = t_sl_ro[ins.b]
+                        prog = true
+                    }
+                } else if k == mir.MI_LOAD_PTR && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 &&
+                          ins.b >= 0 && ins.b < nt && t_sl[ins.b] >= 0 && (t_sl_off[ins.b] + ins.c) == 0 &&
+                          csa_wbytes(ins.d) == 8 && t_sl_data[ins.a] < 0 {
+                    t_sl_data[ins.a] = t_sl[ins.b]
+                    prog = true
+                } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) && ins.a >= 0 && ins.a < nt && ndef[ins.a] == 1 {
+                    $cv := 0
+                    if ins.c >= 0 && ins.c < nt && t_sl[ins.c] >= 0 && opt_const_op(f, ins.d, $&cv) {
+                        $noff := t_sl_off[ins.c] + cv
+                        if ins.b == mir.BIN_SUB { noff = t_sl_off[ins.c] - cv }
+                        if noff >= 0 && noff <= 24 && t_sl[ins.a] < 0 {
+                            t_sl[ins.a] = t_sl[ins.c]
+                            t_sl_off[ins.a] = noff
+                            prog = true
+                        }
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_sl[ins.d] >= 0 && opt_const_op(f, ins.c, $&cv) {
+                        noff := t_sl_off[ins.d] + cv
+                        if noff >= 0 && noff <= 24 && t_sl[ins.a] < 0 {
+                            t_sl[ins.a] = t_sl[ins.d]
+                            t_sl_off[ins.a] = noff
+                            prog = true
+                        }
+                    } else if ins.c >= 0 && ins.c < nt && t_buf[ins.c] >= 0 {
+                        if opt_const_op(f, ins.d, $&cv) {
+                            $noff := t_buf_off[ins.c] + cv
+                            if ins.b == mir.BIN_SUB { noff = t_buf_off[ins.c] - cv }
+                            if noff >= 0 && noff < ROB_MAX_BYTES && t_buf[ins.a] < 0 {
+                                t_buf[ins.a] = t_buf[ins.c]
+                                t_buf_off[ins.a] = noff
+                                prog = true
+                            }
+                        } else if t_buf_ro[ins.a] < 0 {
+                            t_buf_ro[ins.a] = t_buf[ins.c]
+                            prog = true
+                        }
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_buf[ins.d] >= 0 {
+                        if opt_const_op(f, ins.c, $&cv) {
+                            noff := t_buf_off[ins.d] + cv
+                            if noff >= 0 && noff < ROB_MAX_BYTES && t_buf[ins.a] < 0 {
+                                t_buf[ins.a] = t_buf[ins.d]
+                                t_buf_off[ins.a] = noff
+                                prog = true
+                            }
+                        } else if t_buf_ro[ins.a] < 0 {
+                            t_buf_ro[ins.a] = t_buf[ins.d]
+                            prog = true
+                        }
+                    } else if ins.c >= 0 && ins.c < nt && t_buf_ro[ins.c] >= 0 && t_buf_ro[ins.a] < 0 {
+                        t_buf_ro[ins.a] = t_buf_ro[ins.c]
+                        prog = true
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_buf_ro[ins.d] >= 0 && t_buf_ro[ins.a] < 0 {
+                        t_buf_ro[ins.a] = t_buf_ro[ins.d]
+                        prog = true
+                    } else if ins.c >= 0 && ins.c < nt && t_sl_data[ins.c] >= 0 && t_sl_ro[ins.a] < 0 {
+                        t_sl_ro[ins.a] = t_sl_data[ins.c]
+                        prog = true
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_sl_data[ins.d] >= 0 && t_sl_ro[ins.a] < 0 {
+                        t_sl_ro[ins.a] = t_sl_data[ins.d]
+                        prog = true
+                    } else if ins.c >= 0 && ins.c < nt && t_sl_ro[ins.c] >= 0 && t_sl_ro[ins.a] < 0 {
+                        t_sl_ro[ins.a] = t_sl_ro[ins.c]
+                        prog = true
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && t_sl_ro[ins.d] >= 0 && t_sl_ro[ins.a] < 0 {
+                        t_sl_ro[ins.a] = t_sl_ro[ins.d]
+                        prog = true
+                    }
+                }
+                ii = ins.next
+            }
+        }
+        if !prog { <- }
+    }
+
+    // Track `buf_t` stores and descriptor binding strictly in spine order, rejecting post-call stores.
+    for si in 0:spine.len {
+        sbi := spine[si]
+        $ord := 0
+        $ii := f.blocks[sbi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_STORE_PTR {
+                $is_desc_bind := false
+                if ins.a >= 0 && ins.a < nt && t_sl[ins.a] >= 0 {
+                    sl := t_sl[ins.a]
+                    doff := t_sl_off[ins.a] + ins.c
+                    if sl_call_seen[sl] {
+                        sl_ok[sl] = false
+                    } else if doff == 0 && csa_wbytes(ins.d) == 8 && ins.b >= 0 && ins.b < nt && t_buf[ins.b] >= 0 && t_buf_off[ins.b] == 0 {
+                        bid := t_buf[ins.b]
+                        sl_init_cnt[sl] = sl_init_cnt[sl] + 1
+                        sl_buf[sl] = bid
+                        is_desc_bind = true
+                        if sl_init_cnt[sl] > 1 { sl_ok[sl] = false }
+                    } else if (doff == 8 || doff == 16) && csa_wbytes(ins.d) == 8 {
+                        $cv := 0
+                        if !opt_const_op(f, ins.b, $&cv) { sl_ok[sl] = false }
+                    } else if doff == 0 && csa_wbytes(ins.d) == 8 && sl_init_cnt[sl] == 0 {
+                        $zcv := -1
+                        if !opt_const_op(f, ins.b, $&zcv) || zcv != 0 {
+                            sl_ok[sl] = false
+                        }
+                    } else {
+                        sl_ok[sl] = false
+                    }
+                }
+                if !is_desc_bind && ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+                if ins.a >= 0 && ins.a < nt {
+                    if t_buf_ro[ins.a] >= 0 { buf_ok[t_buf_ro[ins.a]] = false }
+                    if t_sl_data[ins.a] >= 0 { sl_ok[t_sl_data[ins.a]] = false }
+                    if t_sl_ro[ins.a] >= 0 { sl_ok[t_sl_ro[ins.a]] = false }
+                    if t_buf[ins.a] >= 0 {
+                        bid := t_buf[ins.a]
+                        wb := csa_wbytes(ins.d)
+                        eff_off := t_buf_off[ins.a] + ins.c
+                        $sv := 0
+                        $any_call := false
+                        for sc in 0:nl {
+                            if sl_buf[sc] == bid && sl_call_seen[sc] { any_call = true  <- }
+                        }
+                        if any_call || wb <= 0 || eff_off < 0 || eff_off + wb > buf_sz[bid] || !opt_const_op(f, ins.b, $&sv) {
+                            buf_ok[bid] = false
+                        } else if buf_ok[bid] {
+                            base := bid * ROB_MAX_BYTES
+                            for b in 0:wb {
+                                out_buf_bytes[base + eff_off + b] = (sv >> (b * 8)) & 255
+                                out_buf_known[base + eff_off + b] = true
+                            }
+                        }
+                    }
+                }
+            } else if k == mir.MI_CALL {
+                is_dfree := rob_is_desc_free_call(f, ins)
+                is_bfree := csa_is_free_call(f, ins)
+                gi := narrow_lookup_fn(u, ht, ht_mask, mir.mfn_sval_ref(f, ins.sym))
+                cargs := narrow_call_args(f, ins.c)
+                for ai in 0:cargs.len {
+                    av := cargs[ai]
+                    if av < 0 || av >= nt { -> }
+                    if t_buf_ro[av] >= 0 { buf_ok[t_buf_ro[av]] = false }
+                    if t_sl_ro[av] >= 0 { sl_ok[t_sl_ro[av]] = false }
+                    if t_sl_data[av] >= 0 {
+                        if is_bfree && cargs.len == 1 {
+                            free_sl.push(t_sl_data[av])
+                            free_bid.push(-1)
+                            free_blk.push(sbi)
+                            free_ord.push(ord)
+                        } else {
+                            sl_ok[t_sl_data[av]] = false
+                        }
+                    }
+                    if t_buf[av] >= 0 {
+                        bid := t_buf[av]
+                        if is_bfree && cargs.len == 1 && t_buf_off[av] == 0 && !buf_is_loc[bid] {
+                            free_sl.push(-1)
+                            free_bid.push(bid)
+                            free_blk.push(sbi)
+                            free_ord.push(ord)
+                        } else {
+                            buf_ok[bid] = false
+                        }
+                    }
+                    if t_sl[av] >= 0 {
+                        sl := t_sl[av]
+                        if is_dfree && cargs.len == 1 && t_sl_off[av] == 0 {
+                            free_sl.push(sl)
+                            free_bid.push(-1)
+                            free_blk.push(sbi)
+                            free_ord.push(ord)
+                        } else if gi >= 0 && gi < u.fns.len && cargs.len == u.fns[gi].nparams &&
+                                  ai < u.fns[gi].nparams && t_sl_off[av] == 0 &&
+                                  param_ro[param_off[gi] + ai] {
+                            sl_call_seen[sl] = true
+                        } else {
+                            sl_ok[sl] = false
+                        }
+                    }
+                }
+            }
+            ord += 1
+            ii = ins.next
+        }
+    }
+
+    // Validate all non-spine blocks and non-load/store uses across the entire function.
+    for bi in 0:nb {
+        $ord := 0
+        $ii := f.blocks[bi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_LOAD_PTR {
+                if ins.b >= 0 && ins.b < nt && t_sl[ins.b] >= 0 && (t_sl_off[ins.b] + ins.c) == 0 {
+                    if ins.a < 0 || ins.a >= nt || t_sl_data[ins.a] != t_sl[ins.b] {
+                        sl_ok[t_sl[ins.b]] = false
+                    }
+                }
+            } else if k == mir.MI_STORE_LOCAL {
+                if ins.a >= 0 && ins.a < nl {
+                    if loc_bid[ins.a] >= 0 { buf_ok[loc_bid[ins.a]] = false }
+                    if sl_ok[ins.a] { sl_ok[ins.a] = false }
+                }
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+            } else if k == mir.MI_LOAD_LOCAL {
+                if ins.b >= 0 && ins.b < nl && loc_bid[ins.b] >= 0 {
+                    buf_ok[loc_bid[ins.b]] = false
+                }
+            } else if k == mir.MI_STORE_PTR && !is_spine[bi] {
+                if ins.a >= 0 && ins.a < nt {
+                    if t_buf[ins.a] >= 0 { buf_ok[t_buf[ins.a]] = false }
+                    if t_buf_ro[ins.a] >= 0 { buf_ok[t_buf_ro[ins.a]] = false }
+                    if t_sl[ins.a] >= 0 { sl_ok[t_sl[ins.a]] = false }
+                    if t_sl_data[ins.a] >= 0 { sl_ok[t_sl_data[ins.a]] = false }
+                    if t_sl_ro[ins.a] >= 0 { sl_ok[t_sl_ro[ins.a]] = false }
+                }
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+            } else if k == mir.MI_VOLATILE_STORE || k == mir.MI_VSTORE128 {
+                if ins.a >= 0 && ins.a < nt {
+                    if t_buf[ins.a] >= 0 { buf_ok[t_buf[ins.a]] = false }
+                    if t_buf_ro[ins.a] >= 0 { buf_ok[t_buf_ro[ins.a]] = false }
+                    if t_sl[ins.a] >= 0 { sl_ok[t_sl[ins.a]] = false }
+                    if t_sl_data[ins.a] >= 0 { sl_ok[t_sl_data[ins.a]] = false }
+                    if t_sl_ro[ins.a] >= 0 { sl_ok[t_sl_ro[ins.a]] = false }
+                }
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+            } else if k == mir.MI_COPY {
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_buf[ins.a] >= 0) { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_buf_ro[ins.a] >= 0) { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl[ins.a] >= 0) { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_data[ins.a] >= 0) { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_ro[ins.a] >= 0) { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+            } else if k == mir.MI_BIN && !rob_is_eq_cmp(ins.b) {
+                if ins.c >= 0 && ins.c < nt {
+                    if t_buf[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && (t_buf[ins.a] >= 0 || t_buf_ro[ins.a] >= 0)) { buf_ok[t_buf[ins.c]] = false }
+                    if t_buf_ro[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_buf_ro[ins.a] >= 0) { buf_ok[t_buf_ro[ins.c]] = false }
+                    if t_sl[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl[ins.a] >= 0) { sl_ok[t_sl[ins.c]] = false }
+                    if t_sl_data[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_ro[ins.a] >= 0) { sl_ok[t_sl_data[ins.c]] = false }
+                    if t_sl_ro[ins.c] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_ro[ins.a] >= 0) { sl_ok[t_sl_ro[ins.c]] = false }
+                }
+                if ins.d >= 0 && ins.d < nt {
+                    if t_buf[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && (t_buf[ins.a] >= 0 || t_buf_ro[ins.a] >= 0)) { buf_ok[t_buf[ins.d]] = false }
+                    if t_buf_ro[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_buf_ro[ins.a] >= 0) { buf_ok[t_buf_ro[ins.d]] = false }
+                    if t_sl[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl[ins.a] >= 0) { sl_ok[t_sl[ins.d]] = false }
+                    if t_sl_data[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_ro[ins.a] >= 0) { sl_ok[t_sl_data[ins.d]] = false }
+                    if t_sl_ro[ins.d] >= 0 && !(ins.a >= 0 && ins.a < nt && t_sl_ro[ins.a] >= 0) { sl_ok[t_sl_ro[ins.d]] = false }
+                }
+            } else if k == mir.MI_CALL && !is_spine[bi] {
+                is_dfree := rob_is_desc_free_call(f, ins)
+                is_bfree := csa_is_free_call(f, ins)
+                gi := narrow_lookup_fn(u, ht, ht_mask, mir.mfn_sval_ref(f, ins.sym))
+                cargs := narrow_call_args(f, ins.c)
+                for ai in 0:cargs.len {
+                    av := cargs[ai]
+                    if av < 0 || av >= nt { -> }
+                    if t_buf_ro[av] >= 0 { buf_ok[t_buf_ro[av]] = false }
+                    if t_sl_ro[av] >= 0 { sl_ok[t_sl_ro[av]] = false }
+                    if t_sl_data[av] >= 0 {
+                        if is_bfree && cargs.len == 1 {
+                            free_sl.push(t_sl_data[av])
+                            free_bid.push(-1)
+                            free_blk.push(bi)
+                            free_ord.push(ord)
+                        } else {
+                            sl_ok[t_sl_data[av]] = false
+                        }
+                    }
+                    if t_buf[av] >= 0 {
+                        bid := t_buf[av]
+                        if is_bfree && cargs.len == 1 && t_buf_off[av] == 0 && !buf_is_loc[bid] {
+                            free_sl.push(-1)
+                            free_bid.push(bid)
+                            free_blk.push(bi)
+                            free_ord.push(ord)
+                        } else {
+                            buf_ok[bid] = false
+                        }
+                    }
+                    if t_sl[av] >= 0 {
+                        sl := t_sl[av]
+                        if is_dfree && cargs.len == 1 && t_sl_off[av] == 0 {
+                            free_sl.push(sl)
+                            free_bid.push(-1)
+                            free_blk.push(bi)
+                            free_ord.push(ord)
+                        } else if gi >= 0 && gi < u.fns.len && cargs.len == u.fns[gi].nparams &&
+                                  ai < u.fns[gi].nparams && t_sl_off[av] == 0 &&
+                                  param_ro[param_off[gi] + ai] {
+                            // Read-only call; verified below against free events.
+                        } else {
+                            sl_ok[sl] = false
+                        }
+                    }
+                }
+            } else if k == mir.MI_VOLATILE_LOAD || k == mir.MI_VLOAD128 {
+                if ins.b >= 0 && ins.b < nt && t_sl[ins.b] >= 0 {
+                    sl_ok[t_sl[ins.b]] = false
+                }
+            } else if k == mir.MI_UN {
+                if ins.c >= 0 && ins.c < nt {
+                    if t_buf[ins.c] >= 0 { buf_ok[t_buf[ins.c]] = false }
+                    if t_buf_ro[ins.c] >= 0 { buf_ok[t_buf_ro[ins.c]] = false }
+                    if t_sl[ins.c] >= 0 { sl_ok[t_sl[ins.c]] = false }
+                    if t_sl_data[ins.c] >= 0 { sl_ok[t_sl_data[ins.c]] = false }
+                    if t_sl_ro[ins.c] >= 0 { sl_ok[t_sl_ro[ins.c]] = false }
+                }
+            } else if k == mir.MI_VEXTRACT {
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+            } else if k == mir.MI_VPACK128 {
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+                if ins.c >= 0 && ins.c < nt {
+                    if t_buf[ins.c] >= 0 { buf_ok[t_buf[ins.c]] = false }
+                    if t_buf_ro[ins.c] >= 0 { buf_ok[t_buf_ro[ins.c]] = false }
+                    if t_sl[ins.c] >= 0 { sl_ok[t_sl[ins.c]] = false }
+                    if t_sl_data[ins.c] >= 0 { sl_ok[t_sl_data[ins.c]] = false }
+                    if t_sl_ro[ins.c] >= 0 { sl_ok[t_sl_ro[ins.c]] = false }
+                }
+            } else if k == mir.MI_VBIN128 {
+                if ins.c >= 0 && ins.c < nt {
+                    if t_buf[ins.c] >= 0 { buf_ok[t_buf[ins.c]] = false }
+                    if t_buf_ro[ins.c] >= 0 { buf_ok[t_buf_ro[ins.c]] = false }
+                    if t_sl[ins.c] >= 0 { sl_ok[t_sl[ins.c]] = false }
+                    if t_sl_data[ins.c] >= 0 { sl_ok[t_sl_data[ins.c]] = false }
+                    if t_sl_ro[ins.c] >= 0 { sl_ok[t_sl_ro[ins.c]] = false }
+                }
+                if ins.d >= 0 && ins.d < nt {
+                    if t_buf[ins.d] >= 0 { buf_ok[t_buf[ins.d]] = false }
+                    if t_buf_ro[ins.d] >= 0 { buf_ok[t_buf_ro[ins.d]] = false }
+                    if t_sl[ins.d] >= 0 { sl_ok[t_sl[ins.d]] = false }
+                    if t_sl_data[ins.d] >= 0 { sl_ok[t_sl_data[ins.d]] = false }
+                    if t_sl_ro[ins.d] >= 0 { sl_ok[t_sl_ro[ins.d]] = false }
+                }
+            } else if k == mir.MI_SELECT || k == mir.MI_MADD || k == mir.MI_MSUB {
+                if ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+                if ins.c >= 0 && ins.c < nt {
+                    if t_buf[ins.c] >= 0 { buf_ok[t_buf[ins.c]] = false }
+                    if t_buf_ro[ins.c] >= 0 { buf_ok[t_buf_ro[ins.c]] = false }
+                    if t_sl[ins.c] >= 0 { sl_ok[t_sl[ins.c]] = false }
+                    if t_sl_data[ins.c] >= 0 { sl_ok[t_sl_data[ins.c]] = false }
+                    if t_sl_ro[ins.c] >= 0 { sl_ok[t_sl_ro[ins.c]] = false }
+                }
+                if ins.d >= 0 && ins.d < nt {
+                    if t_buf[ins.d] >= 0 { buf_ok[t_buf[ins.d]] = false }
+                    if t_buf_ro[ins.d] >= 0 { buf_ok[t_buf_ro[ins.d]] = false }
+                    if t_sl[ins.d] >= 0 { sl_ok[t_sl[ins.d]] = false }
+                    if t_sl_data[ins.d] >= 0 { sl_ok[t_sl_data[ins.d]] = false }
+                    if t_sl_ro[ins.d] >= 0 { sl_ok[t_sl_ro[ins.d]] = false }
+                }
+            } else if k == mir.MI_CALL_IND || k == mir.MI_ASM {
+                if k == mir.MI_CALL_IND && ins.b >= 0 && ins.b < nt {
+                    if t_buf[ins.b] >= 0 { buf_ok[t_buf[ins.b]] = false }
+                    if t_buf_ro[ins.b] >= 0 { buf_ok[t_buf_ro[ins.b]] = false }
+                    if t_sl[ins.b] >= 0 { sl_ok[t_sl[ins.b]] = false }
+                    if t_sl_data[ins.b] >= 0 { sl_ok[t_sl_data[ins.b]] = false }
+                    if t_sl_ro[ins.b] >= 0 { sl_ok[t_sl_ro[ins.b]] = false }
+                }
+                $ap := ins.c
+                while ap >= 0 && ap < f.margs.len {
+                    av := f.margs[ap].v
+                    if av >= 0 && av < nt {
+                        if t_buf[av] >= 0 { buf_ok[t_buf[av]] = false }
+                        if t_buf_ro[av] >= 0 { buf_ok[t_buf_ro[av]] = false }
+                        if t_sl[av] >= 0 { sl_ok[t_sl[av]] = false }
+                        if t_sl_data[av] >= 0 { sl_ok[t_sl_data[av]] = false }
+                        if t_sl_ro[av] >= 0 { sl_ok[t_sl_ro[av]] = false }
+                    }
+                    ap = f.margs[ap].next
+                }
+            }
+            ord += 1
+            ii = ins.next
+        }
+        tk := f.blocks[bi].tkind
+        if tk == mir.TKIND_RETURN {
+            rv := f.blocks[bi].ta
+            if rv >= 0 && rv < nt {
+                if t_buf[rv] >= 0 { buf_ok[t_buf[rv]] = false }
+                if t_buf_ro[rv] >= 0 { buf_ok[t_buf_ro[rv]] = false }
+                if t_sl[rv] >= 0 { sl_ok[t_sl[rv]] = false }
+                if t_sl_data[rv] >= 0 { sl_ok[t_sl_data[rv]] = false }
+                if t_sl_ro[rv] >= 0 { sl_ok[t_sl_ro[rv]] = false }
+            }
+            rv2 := f.blocks[bi].tb
+            if rv2 >= 0 && rv2 < nt {
+                if t_buf[rv2] >= 0 { buf_ok[t_buf[rv2]] = false }
+                if t_buf_ro[rv2] >= 0 { buf_ok[t_buf_ro[rv2]] = false }
+                if t_sl[rv2] >= 0 { sl_ok[t_sl[rv2]] = false }
+                if t_sl_data[rv2] >= 0 { sl_ok[t_sl_data[rv2]] = false }
+                if t_sl_ro[rv2] >= 0 { sl_ok[t_sl_ro[rv2]] = false }
+            }
+        }
+    }
+
+    // Ensure no buffer/descriptor free can reach a call passing `&sl`.
+    for sl in 0:nl {
+        if !sl_ok[sl] || sl_init_cnt[sl] != 1 || sl_buf[sl] < 0 { -> }
+        bid := sl_buf[sl]
+        if !buf_ok[bid] { -> }
+        for cbi in 0:nb {
+            $cord := 0
+            $ii := f.blocks[cbi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                if ins.kind == mir.MI_CALL && !rob_is_desc_free_call(f, ins) && !csa_is_free_call(f, ins) {
+                    cargs := narrow_call_args(f, ins.c)
+                    for ai in 0:cargs.len {
+                        av := cargs[ai]
+                        if av >= 0 && av < nt && t_sl[av] == sl {
+                            for fe in 0:free_blk.len {
+                                if free_sl[fe] == sl || free_bid[fe] == bid {
+                                    fbi := free_blk[fe]
+                                    ford := free_ord[fe]
+                                    if (fbi == cbi && ford <= cord) || imm_can_reach(f, fbi, cbi) {
+                                        sl_ok[sl] = false
+                                        <-
+                                    }
+                                }
+                            }
+                            if !sl_ok[sl] { <- }
+                        }
+                    }
+                    if !sl_ok[sl] { <- }
+                }
+                cord += 1
+                ii = ins.next
+            }
+            if !sl_ok[sl] { <- }
+        }
+        if sl_ok[sl] {
+            out_sl_bid[sl] = bid
+        }
+    }
+    for bi in 0:buf_ok.len {
+        out_buf_ok.push(buf_ok[bi])
+    }
+}
+
+pub fn opt_ro_buf_const_prop_unit(
+    u $&mir.Mir,
+    skip_fns &[]bool,
+    skip_entries &[]bool,
+    fn_hit &[]bool
+) []bool {
+    nfn := u.fns.len
+    $changed := []bool{}
+    for _ in 0:nfn { changed.push(false) }
+    if nfn < 2 { << changed }
+
+    $ht := []int{}
+    $ht_mask := 0
+    $fn_escaped := []bool{}
+    local_build_fn_index(u, skip_entries, $&ht, $&ht_mask, $&fn_escaped)
+
+    $param_off := []int{}
+    $param_ro := []bool{}
+    $param_cnt := 0
+    for fi in 0:nfn {
+        param_off.push(param_cnt)
+        np := u.fns[fi].nparams
+        ok_fn := !(fi < skip_entries.len && skip_entries[fi]) && !fn_escaped[fi] &&
+                 !u.fns[fi].is_extern && !u.fns[fi].is_weak && u.fns[fi].label != "_xu_main" &&
+                 np > 0 && np <= 32 && u.fns[fi].blocks.len > 0 && u.fns[fi].param_locals.len == np
+        for pi in 0:np {
+            $ploc := -1
+            if ok_fn { ploc = u.fns[fi].param_locals[pi] }
+            $pok := ok_fn && ploc >= 0 && ploc < u.fns[fi].locals_nslots.len && u.fns[fi].locals_nslots[ploc] == 1
+            if pok {
+                g := &u.fns[fi]
+                for bi in 0:g.blocks.len {
+                    $ii := g.blocks[bi].head
+                    while ii >= 0 {
+                        ins := &g.instrs[ii]
+                        if (ins.kind == mir.MI_STORE_LOCAL && ins.a == ploc) || (ins.kind == mir.MI_ADDR && ins.b == ploc) {
+                            pok = false
+                            <-
+                        }
+                        ii = ins.next
+                    }
+                    if !pok { <- }
+                }
+            }
+            param_ro.push(pok)
+            param_cnt += 1
+        }
+    }
+    for _ in 0:4 {
+        if !rob_mark_param_ro_pass(u, &ht, ht_mask, skip_entries, &fn_escaped, &param_off, $&param_ro) {
+            <-
+        }
+    }
+
+    $any_ro := false
+    for i in 0:param_cnt {
+        if param_ro[i] { any_ro = true  <- }
+    }
+    if !any_ro { << changed }
+
+    // Per-parameter intersected byte summary.
+    $sum_ok := []bool{}
+    $sum_has := []bool{}
+    $sum_bytes := []int{}
+    $sum_known := []bool{}
+    for i in 0:param_cnt {
+        sum_ok.push(param_ro[i])
+        sum_has.push(false)
+        for _ in 0:ROB_MAX_BYTES {
+            sum_bytes.push(0)
+            sum_known.push(false)
+        }
+    }
+
+    // Collect pass-through edges `(src_idx -> dst_idx)` and intersect direct caller buffers.
+    $pt_src := []int{}
+    $pt_dst := []int{}
+    for fi in 0:nfn {
+        if fi < skip_fns.len && skip_fns[fi] {
+            cf := &u.fns[fi]
+            for bi in 0:cf.blocks.len {
+                $ii := cf.blocks[bi].head
+                while ii >= 0 {
+                    if cf.instrs[ii].kind == mir.MI_CALL {
+                        gi := narrow_lookup_fn(u, &ht, ht_mask, mir.mfn_sval_ref(cf, cf.instrs[ii].sym))
+                        if gi >= 0 {
+                            for pi in 0:u.fns[gi].nparams { sum_ok[param_off[gi] + pi] = false }
+                        }
+                    }
+                    ii = cf.instrs[ii].next
+                }
+            }
+            ->
+        }
+        $sl_bid := []int{}
+        $buf_ok := []bool{}
+        $buf_bytes := []int{}
+        $buf_known := []bool{}
+        rob_extract_caller_bufs(u, &ht, ht_mask, &param_off, &param_ro, fi, $&sl_bid, $&buf_ok, $&buf_bytes, $&buf_known)
+
+        cf := &u.fns[fi]
+        nt := cf.temps.len
+        $ndef := []int{}
+        $def_ii := []int{}
+        opt_collect_defs(cf, $&ndef, $&def_ii)
+
+        for bi in 0:cf.blocks.len {
+            $ii := cf.blocks[bi].head
+            while ii >= 0 {
+                ins := &cf.instrs[ii]
+                if ins.kind == mir.MI_CALL {
+                    gi := narrow_lookup_fn(u, &ht, ht_mask, mir.mfn_sval_ref(cf, ins.sym))
+                    if gi >= 0 {
+                        cargs := narrow_call_args(cf, ins.c)
+                        g := &u.fns[gi]
+                        if cargs.len != g.nparams {
+                            for pi in 0:g.nparams { sum_ok[param_off[gi] + pi] = false }
+                        } else {
+                            for pi in 0:g.nparams {
+                                dst := param_off[gi] + pi
+                                if !sum_ok[dst] { -> }
+                                pav := opt_peel_copy(cf, &ndef, &def_ii, cargs[pi])
+                                if pav >= 0 && pav < nt && ndef[pav] == 1 && def_ii[pav] >= 0 {
+                                    p_dii := def_ii[pav]
+                                    dins := &cf.instrs[p_dii]
+                                    if dins.kind == mir.MI_ADDR && dins.c <= 0 && dins.b >= 0 && dins.b < sl_bid.len && sl_bid[dins.b] >= 0 {
+                                        bid := sl_bid[dins.b]
+                                        if buf_ok[bid] {
+                                            _ := rob_intersect_summary($&sum_bytes, $&sum_known, dst * ROB_MAX_BYTES, &buf_bytes, &buf_known, bid * ROB_MAX_BYTES, !sum_has[dst])
+                                            sum_has[dst] = true
+                                            ->
+                                        }
+                                    } else if dins.kind == mir.MI_LOAD_LOCAL && dins.c == 0 && gi != fi {
+                                        $src_pi := -1
+                                        for qp in 0:cf.nparams {
+                                            if qp < cf.param_locals.len && cf.param_locals[qp] == dins.b {
+                                                src_pi = qp
+                                                <-
+                                            }
+                                        }
+                                        if src_pi >= 0 && param_ro[param_off[fi] + src_pi] {
+                                            pt_src.push(param_off[fi] + src_pi)
+                                            pt_dst.push(dst)
+                                            ->
+                                        }
+                                    }
+                                }
+                                sum_ok[dst] = false
+                            }
+                        }
+                    }
+                }
+                ii = ins.next
+            }
+        }
+    }
+
+    // Fixed-point propagation across pass-through edges.
+    for _ in 0:6 {
+        $pt_ch := false
+        for ei in 0:pt_src.len {
+            s := pt_src[ei]
+            d := pt_dst[ei]
+            if !sum_ok[d] { -> }
+            if !sum_ok[s] {
+                sum_ok[d] = false
+                pt_ch = true
+                ->
+            }
+            if !sum_has[s] { -> }
+            if rob_intersect_summary($&sum_bytes, $&sum_known, d * ROB_MAX_BYTES, &sum_bytes, &sum_known, s * ROB_MAX_BYTES, !sum_has[d]) {
+                sum_has[d] = true
+                pt_ch = true
+            }
+        }
+        if !pt_ch { <- }
+    }
+    for ei in 0:pt_src.len {
+        s := pt_src[ei]
+        d := pt_dst[ei]
+        if sum_ok[d] && (!sum_ok[s] || !sum_has[s]) {
+            sum_ok[d] = false
+        }
+    }
+
+    // Fold constant-offset `MI_LOAD_PTR`s in active callees.
+    for gi in 0:nfn {
+        if (gi < skip_fns.len && skip_fns[gi]) || (gi < fn_hit.len && fn_hit[gi]) { -> }
+        g := $&u.fns[gi]
+        po := param_off[gi]
+        $any_p := false
+        for pi in 0:g.nparams {
+            idx := po + pi
+            if sum_ok[idx] && sum_has[idx] && rob_has_any_known(&sum_known, idx * ROB_MAX_BYTES) {
+                any_p = true
+                <-
+            }
+        }
+        if !any_p { -> }
+
+        g_nt := g.temps.len
+        $g_ndef := []int{}
+        $g_def := []int{}
+        opt_collect_defs(g, $&g_ndef, $&g_def)
+
+        $t_desc := []int{}
+        $t_doff := []int{}
+        $t_dparam := []int{}
+        $t_boff := []int{}
+        for _ in 0:g_nt {
+            t_desc.push(-1)
+            t_doff.push(0)
+            t_dparam.push(-1)
+            t_boff.push(0)
+        }
+        for _ in 0:12 {
+            $prog := false
+            for t in 0:g_nt {
+                if g_ndef[t] != 1 { -> }
+                dii := g_def[t]
+                if dii < 0 { -> }
+                ins := &g.instrs[dii]
+                if ins.kind == mir.MI_LOAD_LOCAL && ins.c == 0 {
+                    for pi in 0:g.nparams {
+                        idx := po + pi
+                        if sum_ok[idx] && sum_has[idx] && ins.b == g.param_locals[pi] && t_desc[t] < 0 {
+                            t_desc[t] = pi
+                            t_doff[t] = 0
+                            prog = true
+                            <-
+                        }
+                    }
+                } else if ins.kind == mir.MI_COPY && ins.b >= 0 && ins.b < g_nt {
+                    if t_desc[ins.b] >= 0 && t_desc[t] < 0 {
+                        t_desc[t] = t_desc[ins.b]
+                        t_doff[t] = t_doff[ins.b]
+                        prog = true
+                    } else if t_dparam[ins.b] >= 0 && t_dparam[t] < 0 {
+                        t_dparam[t] = t_dparam[ins.b]
+                        t_boff[t] = t_boff[ins.b]
+                        prog = true
+                    }
+                } else if ins.kind == mir.MI_LOAD_PTR && ins.b >= 0 && ins.b < g_nt && t_desc[ins.b] >= 0 &&
+                          (t_doff[ins.b] + ins.c) == 0 && csa_wbytes(ins.d) == 8 && t_dparam[t] < 0 {
+                    t_dparam[t] = t_desc[ins.b]
+                    t_boff[t] = 0
+                    prog = true
+                } else if ins.kind == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) {
+                    $cv := 0
+                    if ins.c >= 0 && ins.c < g_nt && t_dparam[ins.c] >= 0 && opt_const_op(g, ins.d, $&cv) {
+                        $noff := t_boff[ins.c] + cv
+                        if ins.b == mir.BIN_SUB { noff = t_boff[ins.c] - cv }
+                        if noff >= 0 && noff < ROB_MAX_BYTES && t_dparam[t] < 0 {
+                            t_dparam[t] = t_dparam[ins.c]
+                            t_boff[t] = noff
+                            prog = true
+                        }
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < g_nt && t_dparam[ins.d] >= 0 && opt_const_op(g, ins.c, $&cv) {
+                        noff := t_boff[ins.d] + cv
+                        if noff >= 0 && noff < ROB_MAX_BYTES && t_dparam[t] < 0 {
+                            t_dparam[t] = t_dparam[ins.d]
+                            t_boff[t] = noff
+                            prog = true
+                        }
+                    } else if ins.c >= 0 && ins.c < g_nt && t_desc[ins.c] >= 0 && opt_const_op(g, ins.d, $&cv) {
+                        $noff := t_doff[ins.c] + cv
+                        if ins.b == mir.BIN_SUB { noff = t_doff[ins.c] - cv }
+                        if noff >= 0 && noff <= ROB_MAX_BYTES && t_desc[t] < 0 {
+                            t_desc[t] = t_desc[ins.c]
+                            t_doff[t] = noff
+                            prog = true
+                        }
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < g_nt && t_desc[ins.d] >= 0 && opt_const_op(g, ins.c, $&cv) {
+                        noff := t_doff[ins.d] + cv
+                        if noff >= 0 && noff <= ROB_MAX_BYTES && t_desc[t] < 0 {
+                            t_desc[t] = t_desc[ins.d]
+                            t_doff[t] = noff
+                            prog = true
+                        }
+                    }
+                }
+            }
+            if !prog { <- }
+        }
+
+        $g_ch := false
+        for bi in 0:g.blocks.len {
+            $ii := g.blocks[bi].head
+            while ii >= 0 {
+                ins := &g.instrs[ii]
+                if ins.kind == mir.MI_LOAD_PTR && ins.b >= 0 && ins.b < g_nt && t_dparam[ins.b] >= 0 &&
+                   ins.a >= 0 && ins.a < g_nt && g.temps[ins.a] != 2 &&
+                   (ins.a >= g.temps_nslots.len || g.temps_nslots[ins.a] == 1) {
+                    pi := t_dparam[ins.b]
+                    wb := csa_wbytes(ins.d)
+                    off := t_boff[ins.b] + ins.c
+                    if wb > 0 && off >= 0 && off + wb <= ROB_MAX_BYTES {
+                        base := (po + pi) * ROB_MAX_BYTES
+                        $all_k := true
+                        $raw := 0
+                        for b in 0:wb {
+                            if !sum_known[base + off + b] {
+                                all_k = false
+                                <-
+                            }
+                            raw = raw | ((sum_bytes[base + off + b] & 255) << (b * 8))
+                        }
+                        if all_k {
+                            val := csf_ext_const(raw, ins.d)
+                            cv := mir.alloc_const(g, val)
+                            g.instrs[ii].kind = mir.MI_COPY
+                            g.instrs[ii].b = cv
+                            g.instrs[ii].c = -1
+                            g.instrs[ii].d = -1
+                            g.instrs[ii].scope_id = 0
+                            g.instrs[ii].sym = 0
+                            g_ch = true
+                        }
+                    }
+                }
+                ii = g.instrs[ii].next
+            }
+        }
+        if g_ch { changed[gi] = true }
+    }
+    << changed
+}
+
+fn dss_is_fill_call(f &mir.MFn, ins &mir.MInstr) bool {
+    << opt_is_mem_fill_call(f, ins)
+}
+
+fn dss_reachable_blocks(f &mir.MFn) []bool {
+    << opt_reachable_blocks(f)
+}
+
+fn dss_peel_copy(f &mir.MFn, ndef &[]int, def_ii &[]int, v0 int) int {
+    << opt_peel_copy(f, ndef, def_ii, v0)
+}
+
+fn dss_callee_write_only_stores(g &mir.MFn, pi int, out_stores $&[]int) bool {
+    if pi < 0 || pi >= g.param_locals.len { << false }
+    ploc := g.param_locals[pi]
+    if ploc < 0 || ploc >= g.locals_nslots.len || g.locals_nslots[ploc] != 1 { << false }
+    nb := g.blocks.len
+    nt := g.temps.len
+    nl := g.locals.len
+    if nb == 0 || nt == 0 { << false }
+    reach := dss_reachable_blocks(g)
+    if !reach[0] { << false }
+
+    $ndef := []int{}
+    for _ in 0:nt { ndef.push(0) }
+    $addr_taken := []bool{}
+    for _ in 0:nl { addr_taken.push(false) }
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := g.blocks[bi].head
+        while ii >= 0 {
+            ins := &g.instrs[ii]
+            k := ins.kind
+            if (k == mir.MI_STORE_LOCAL && ins.a == ploc) ||
+               (k == mir.MI_ADDR && ins.b == ploc) ||
+               (k == mir.MI_LOAD_LOCAL && ins.b == ploc && ins.c > 0) {
+                << false
+            }
+            if k == mir.MI_ADDR && ins.b >= 0 && ins.b < nl {
+                addr_taken[ins.b] = true
+            } else if k == mir.MI_LOAD_LOCAL && ins.c > 0 && ins.b >= 0 && ins.b < nl {
+                addr_taken[ins.b] = true
+            } else if k == mir.MI_STORE_LOCAL && ins.c > 0 && ins.a >= 0 && ins.a < nl {
+                addr_taken[ins.a] = true
+            }
+            if mir.fold_defines(k) && ins.a >= 0 && ins.a < nt {
+                ndef[ins.a] = ndef[ins.a] + 1
+            }
+            if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                ndef[ins.b] = ndef[ins.b] + 1
+            }
+            ii = ins.next
+        }
+    }
+
+    $is_desc := []bool{}
+    $desc_off := []int{}
+    $is_buf := []bool{}
+    for _ in 0:nt {
+        is_desc.push(false)
+        desc_off.push(-1)
+        is_buf.push(false)
+    }
+    $is_buf_loc := []bool{}
+    for _ in 0:nl { is_buf_loc.push(false) }
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := g.blocks[bi].head
+        while ii >= 0 {
+            ins := &g.instrs[ii]
+            if ins.kind == mir.MI_LOAD_LOCAL && ins.b == ploc && ins.c <= 0 && ins.a >= 0 && ins.a < nt {
+                if ndef[ins.a] != 1 { << false }
+                is_desc[ins.a] = true
+                desc_off[ins.a] = 0
+            }
+            ii = ins.next
+        }
+    }
+    for _ in 0:12 {
+        $prog := false
+        for bi in 0:nb {
+            if !reach[bi] { -> }
+            $ii := g.blocks[bi].head
+            while ii >= 0 {
+                ins := &g.instrs[ii]
+                k := ins.kind
+                if k == mir.MI_COPY && ins.a >= 0 && ins.a < nt && ins.b >= 0 && ins.b < nt {
+                    if is_desc[ins.b] && !is_desc[ins.a] {
+                        if ndef[ins.a] != 1 { << false }
+                        is_desc[ins.a] = true
+                        desc_off[ins.a] = desc_off[ins.b]
+                        prog = true
+                    } else if is_buf[ins.b] && !is_buf[ins.a] {
+                        if ndef[ins.a] != 1 { << false }
+                        is_buf[ins.a] = true
+                        prog = true
+                    }
+                } else if k == mir.MI_LOAD_PTR && ins.b >= 0 && ins.b < nt && is_desc[ins.b] &&
+                          (desc_off[ins.b] + ins.c) == 0 && csa_wbytes(ins.d) == 8 && ins.a >= 0 && ins.a < nt && !is_buf[ins.a] {
+                    if ndef[ins.a] != 1 { << false }
+                    is_buf[ins.a] = true
+                    prog = true
+                } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
+                          ins.a >= 0 && ins.a < nt {
+                    if !is_desc[ins.a] {
+                        $cv := 0
+                        $doff := -1
+                        if ins.c >= 0 && ins.c < nt && is_desc[ins.c] && opt_const_op(g, ins.d, $&cv) {
+                            if ins.b == mir.BIN_SUB { doff = desc_off[ins.c] - cv }
+                            else { doff = desc_off[ins.c] + cv }
+                        } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && is_desc[ins.d] && opt_const_op(g, ins.c, $&cv) {
+                            doff = desc_off[ins.d] + cv
+                        }
+                        if doff == 0 || doff == 8 || doff == 16 {
+                            if ndef[ins.a] != 1 { << false }
+                            is_desc[ins.a] = true
+                            desc_off[ins.a] = doff
+                            prog = true
+                        }
+                    }
+                    if !is_buf[ins.a] {
+                        c_buf := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
+                        d_buf := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
+                        if (c_buf && !d_buf) || (ins.b == mir.BIN_ADD && d_buf && !c_buf) {
+                            if ndef[ins.a] != 1 { << false }
+                            is_buf[ins.a] = true
+                            prog = true
+                        }
+                    }
+                } else if k == mir.MI_STORE_LOCAL && ins.c <= 0 && ins.a >= g.nparams && ins.a < nl &&
+                          !addr_taken[ins.a] && g.locals_nslots[ins.a] == 1 &&
+                          ins.b >= 0 && ins.b < nt && is_buf[ins.b] && !is_buf_loc[ins.a] {
+                    is_buf_loc[ins.a] = true
+                    prog = true
+                } else if k == mir.MI_LOAD_LOCAL && ins.c <= 0 && ins.b >= g.nparams && ins.b < nl &&
+                          is_buf_loc[ins.b] && ins.a >= 0 && ins.a < nt && !is_buf[ins.a] {
+                    if ndef[ins.a] != 1 { << false }
+                    is_buf[ins.a] = true
+                    prog = true
+                }
+                ii = ins.next
+            }
+        }
+        if !prog { <- }
+    }
+
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := g.blocks[bi].head
+        while ii >= 0 {
+            ins := &g.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_COPY {
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] && !(ins.a >= 0 && ins.a < nt && is_desc[ins.a]) { << false }
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] && !(ins.a >= 0 && ins.a < nt && is_buf[ins.a]) { << false }
+            } else if k == mir.MI_LOAD_PTR {
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] { << false }
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] {
+                    loff := desc_off[ins.b] + ins.c
+                    if csa_wbytes(ins.d) != 8 || (loff != 0 && loff != 8 && loff != 16) { << false }
+                }
+            } else if k == mir.MI_STORE_PTR || k == mir.MI_VSTORE128 {
+                if ins.a >= 0 && ins.a < nt && is_desc[ins.a] { << false }
+                if ins.b >= 0 && ins.b < nt && (is_desc[ins.b] || is_buf[ins.b]) { << false }
+                if ins.a >= 0 && ins.a < nt && is_buf[ins.a] {
+                    out_stores.push(ii)
+                }
+            } else if k == mir.MI_STORE_LOCAL {
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] { << false }
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] &&
+                   !(ins.c <= 0 && ins.a >= g.nparams && ins.a < nl && is_buf_loc[ins.a]) {
+                    << false
+                }
+            } else if k == mir.MI_BIN {
+                c_d := ins.c >= 0 && ins.c < nt && is_desc[ins.c]
+                d_d := ins.d >= 0 && ins.d < nt && is_desc[ins.d]
+                if c_d || d_d {
+                    if !(ins.a >= 0 && ins.a < nt && is_desc[ins.a]) { << false }
+                }
+                c_b := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
+                d_b := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
+                if c_b || d_b {
+                    is_cmp := ins.b == mir.BIN_EQ || ins.b == mir.BIN_NE || ins.b == mir.BIN_LT ||
+                              ins.b == mir.BIN_LE || ins.b == mir.BIN_GT || ins.b == mir.BIN_GE
+                    is_pdiff := ins.b == mir.BIN_SUB && c_b && d_b
+                    if !(ins.a >= 0 && ins.a < nt && is_buf[ins.a]) && !is_cmp && !is_pdiff { << false }
+                }
+            } else if k != mir.MI_NOP && k != mir.MI_ADDR && k != mir.MI_LOAD_LOCAL {
+                if ses_instr_touches_any(g, ins, &is_desc, &is_buf) { << false }
+            }
+            ii = ins.next
+        }
+        tk := g.blocks[bi].tkind
+        if tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN || tk == mir.TKIND_SWITCH {
+            ta := g.blocks[bi].ta
+            if ta >= 0 && ta < nt && (is_desc[ta] || is_buf[ta]) { << false }
+        }
+        if tk == mir.TKIND_RETURN {
+            tb := g.blocks[bi].tb
+            if tb >= 0 && tb < nt && (is_desc[tb] || is_buf[tb]) { << false }
+        }
+    }
+    << out_stores.len >= 1
+}
+
+fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi int) bool {
+    if s_loc < c.nparams || s_loc >= c.locals_nslots.len || c.locals_nslots[s_loc] != 3 { << false }
+    nb := c.blocks.len
+    nt := c.temps.len
+    nl := c.locals.len
+    if nb == 0 || nt == 0 { << false }
+    reach := dss_reachable_blocks(c)
+    if !reach[0] { << false }
+
+    $ndef := []int{}
+    for _ in 0:nt { ndef.push(0) }
+    $addr_taken := []bool{}
+    for _ in 0:nl { addr_taken.push(false) }
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := c.blocks[bi].head
+        while ii >= 0 {
+            ins := &c.instrs[ii]
+            k := ins.kind
+            if (k == mir.MI_LOAD_LOCAL && ins.b == s_loc) ||
+               (k == mir.MI_STORE_LOCAL && ins.a == s_loc) ||
+               (k == mir.MI_ADDR && ins.b == s_loc && ins.c > 0) {
+                << false
+            }
+            if k == mir.MI_ADDR && ins.b >= 0 && ins.b < nl {
+                addr_taken[ins.b] = true
+            } else if k == mir.MI_LOAD_LOCAL && ins.c > 0 && ins.b >= 0 && ins.b < nl {
+                addr_taken[ins.b] = true
+            } else if k == mir.MI_STORE_LOCAL && ins.c > 0 && ins.a >= 0 && ins.a < nl {
+                addr_taken[ins.a] = true
+            }
+            if mir.fold_defines(k) && ins.a >= 0 && ins.a < nt {
+                ndef[ins.a] = ndef[ins.a] + 1
+            }
+            if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
+                ndef[ins.b] = ndef[ins.b] + 1
+            }
+            ii = ins.next
+        }
+    }
+
+    $is_desc := []bool{}
+    $desc_off := []int{}
+    $is_buf := []bool{}
+    for _ in 0:nt {
+        is_desc.push(false)
+        desc_off.push(-1)
+        is_buf.push(false)
+    }
+    $is_buf_loc := []bool{}
+    for _ in 0:nl { is_buf_loc.push(false) }
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := c.blocks[bi].head
+        while ii >= 0 {
+            ins := &c.instrs[ii]
+            if ins.kind == mir.MI_ADDR && ins.b == s_loc && ins.c <= 0 && ins.a >= 0 && ins.a < nt {
+                if ndef[ins.a] != 1 { << false }
+                is_desc[ins.a] = true
+                desc_off[ins.a] = 0
+            }
+            ii = ins.next
+        }
+    }
+    for _ in 0:12 {
+        $prog := false
+        for bi in 0:nb {
+            if !reach[bi] { -> }
+            $ii := c.blocks[bi].head
+            while ii >= 0 {
+                ins := &c.instrs[ii]
+                k := ins.kind
+                if k == mir.MI_COPY && ins.a >= 0 && ins.a < nt && ins.b >= 0 && ins.b < nt {
+                    if is_desc[ins.b] && !is_desc[ins.a] {
+                        if ndef[ins.a] != 1 { << false }
+                        is_desc[ins.a] = true
+                        desc_off[ins.a] = desc_off[ins.b]
+                        prog = true
+                    } else if is_buf[ins.b] && !is_buf[ins.a] {
+                        if ndef[ins.a] != 1 { << false }
+                        is_buf[ins.a] = true
+                        prog = true
+                    }
+                } else if k == mir.MI_LOAD_PTR && ins.b >= 0 && ins.b < nt && is_desc[ins.b] &&
+                          (desc_off[ins.b] + ins.c) == 0 && csa_wbytes(ins.d) == 8 && ins.a >= 0 && ins.a < nt && !is_buf[ins.a] {
+                    if ndef[ins.a] != 1 { << false }
+                    is_buf[ins.a] = true
+                    prog = true
+                } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
+                          ins.a >= 0 && ins.a < nt {
+                    if !is_desc[ins.a] {
+                        $cv := 0
+                        $doff := -1
+                        if ins.c >= 0 && ins.c < nt && is_desc[ins.c] && opt_const_op(c, ins.d, $&cv) {
+                            if ins.b == mir.BIN_SUB { doff = desc_off[ins.c] - cv }
+                            else { doff = desc_off[ins.c] + cv }
+                        } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && is_desc[ins.d] && opt_const_op(c, ins.c, $&cv) {
+                            doff = desc_off[ins.d] + cv
+                        }
+                        if doff == 0 || doff == 8 || doff == 16 {
+                            if ndef[ins.a] != 1 { << false }
+                            is_desc[ins.a] = true
+                            desc_off[ins.a] = doff
+                            prog = true
+                        }
+                    }
+                    if !is_buf[ins.a] {
+                        c_buf := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
+                        d_buf := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
+                        if (c_buf && !d_buf) || (ins.b == mir.BIN_ADD && d_buf && !c_buf) {
+                            if ndef[ins.a] != 1 { << false }
+                            is_buf[ins.a] = true
+                            prog = true
+                        }
+                    }
+                } else if k == mir.MI_STORE_LOCAL && ins.c <= 0 && ins.a >= c.nparams && ins.a < nl &&
+                          !addr_taken[ins.a] && c.locals_nslots[ins.a] == 1 &&
+                          ins.b >= 0 && ins.b < nt && is_buf[ins.b] && !is_buf_loc[ins.a] {
+                    is_buf_loc[ins.a] = true
+                    prog = true
+                } else if k == mir.MI_LOAD_LOCAL && ins.c <= 0 && ins.b >= c.nparams && ins.b < nl &&
+                          is_buf_loc[ins.b] && ins.a >= 0 && ins.a < nt && !is_buf[ins.a] {
+                    if ndef[ins.a] != 1 { << false }
+                    is_buf[ins.a] = true
+                    prog = true
+                }
+                ii = ins.next
+            }
+        }
+        if !prog { <- }
+    }
+
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := c.blocks[bi].head
+        while ii >= 0 {
+            ins := &c.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_COPY {
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] && !(ins.a >= 0 && ins.a < nt && is_desc[ins.a]) { << false }
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] && !(ins.a >= 0 && ins.a < nt && is_buf[ins.a]) { << false }
+            } else if k == mir.MI_LOAD_PTR {
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] { << false }
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] {
+                    loff := desc_off[ins.b] + ins.c
+                    if csa_wbytes(ins.d) != 8 || (loff != 0 && loff != 8 && loff != 16) { << false }
+                }
+            } else if k == mir.MI_STORE_PTR || k == mir.MI_VSTORE128 {
+                if ins.b >= 0 && ins.b < nt && (is_desc[ins.b] || is_buf[ins.b]) { << false }
+                if ins.a >= 0 && ins.a < nt && is_desc[ins.a] {
+                    soff := desc_off[ins.a] + ins.c
+                    if k == mir.MI_VSTORE128 || csa_wbytes(ins.d) != 8 || (soff != 0 && soff != 8 && soff != 16) {
+                        << false
+                    }
+                }
+            } else if k == mir.MI_STORE_LOCAL {
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] { << false }
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] &&
+                   !(ins.c <= 0 && ins.a >= c.nparams && ins.a < nl && is_buf_loc[ins.a]) {
+                    << false
+                }
+            } else if k == mir.MI_BIN {
+                if (ins.c >= 0 && ins.c < nt && is_desc[ins.c]) || (ins.d >= 0 && ins.d < nt && is_desc[ins.d]) {
+                    if !(ins.a >= 0 && ins.a < nt && is_desc[ins.a]) { << false }
+                }
+                c_b := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
+                d_b := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
+                if c_b || d_b {
+                    is_cmp := ins.b == mir.BIN_EQ || ins.b == mir.BIN_NE || ins.b == mir.BIN_LT ||
+                              ins.b == mir.BIN_LE || ins.b == mir.BIN_GT || ins.b == mir.BIN_GE
+                    is_pdiff := ins.b == mir.BIN_SUB && c_b && d_b
+                    if !(ins.a >= 0 && ins.a < nt && is_buf[ins.a]) && !is_cmp && !is_pdiff { << false }
+                }
+            } else if k == mir.MI_CALL {
+                if ses_instr_touches_any(c, ins, &is_desc, &is_buf) {
+                    is_tgt := mir.mfn_sval_eq(c, ins.sym, *target_sym)
+                    is_push_res_free := mir.mfn_sval_eq(c, ins.sym, rtabi.RT_SLICE_PUSH) ||
+                                        mir.mfn_sval_eq(c, ins.sym, rtabi.RT_DESC_RESERVE) ||
+                                        mir.mfn_sval_eq(c, ins.sym, rtabi.RT_SLICE_FREE) ||
+                                        mir.mfn_sval_eq(c, ins.sym, rtabi.RT_STR_FREE)
+                    is_fill := dss_is_fill_call(c, ins)
+                    is_free := csa_is_free_call(c, ins)
+                    $ap := ins.c
+                    $ai := 0
+                    while ap >= 0 && ap < c.margs.len {
+                        av := c.margs[ap].v
+                        if av >= 0 && av < nt && (is_desc[av] || is_buf[av]) {
+                            if is_tgt && ai == target_pi && is_desc[av] && desc_off[av] == 0 {
+                            } else if is_push_res_free && ai == 0 && is_desc[av] && desc_off[av] == 0 {
+                            } else if (is_fill || is_free) && ai == 0 && is_buf[av] {
+                            } else {
+                                << false
+                            }
+                        }
+                        ai += 1
+                        ap = c.margs[ap].next
+                    }
+                }
+            } else if k != mir.MI_NOP && k != mir.MI_ADDR && k != mir.MI_LOAD_LOCAL {
+                if ses_instr_touches_any(c, ins, &is_desc, &is_buf) { << false }
+            }
+            ii = ins.next
+        }
+        tk := c.blocks[bi].tkind
+        if tk == mir.TKIND_BRANCH || tk == mir.TKIND_RETURN || tk == mir.TKIND_SWITCH {
+            ta := c.blocks[bi].ta
+            if ta >= 0 && ta < nt && (is_desc[ta] || is_buf[ta]) { << false }
+        }
+        if tk == mir.TKIND_RETURN {
+            tb := c.blocks[bi].tb
+            if tb >= 0 && tb < nt && (is_desc[tb] || is_buf[tb]) { << false }
+        }
+    }
+    << true
+}
+
+// Interprocedural dead write-only scratch-slice parameter store elimination:
+// when a private non-escaped callee only writes to a `$&[]T` parameter buffer
+// (zero loads/escapes) and every caller passes an exclusive local scratch
+// slice whose elements are never read or escaped, NOP the callee's dead stores
+// while preserving bounds checks.
+pub fn opt_dead_scratch_slice_param_stores(
+    u $&mir.Mir,
+    skip_fns &[]bool,
+    skip_entries &[]bool,
+    fn_hit &[]bool
+) []bool {
+    nfn := u.fns.len
+    $changed := []bool{}
+    for _ in 0:nfn { changed.push(false) }
+    if nfn < 2 { << changed }
+
+    $ht := []int{}
+    $ht_mask := 0
+    $fn_escaped := []bool{}
+    local_build_fn_index(u, skip_entries, $&ht, $&ht_mask, $&fn_escaped)
+
+    $call_cnt := []int{}
+    for _ in 0:nfn { call_cnt.push(0) }
+    for fi in 0:nfn {
+        f := &u.fns[fi]
+        f_reach := dss_reachable_blocks(f)
+        for bi in 0:f.blocks.len {
+            if !f_reach[bi] { -> }
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                if ins.kind == mir.MI_CALL {
+                    tfi := narrow_lookup_fn(u, &ht, ht_mask, mir.mfn_sval_ref(f, ins.sym))
+                    if tfi >= 0 { call_cnt[tfi] = call_cnt[tfi] + 1 }
+                }
+                ii = ins.next
+            }
+        }
+    }
+
+    for gi in 0:nfn {
+        if call_cnt[gi] == 0 || fn_escaped[gi] { -> }
+        if (gi < skip_fns.len && skip_fns[gi]) ||
+           (gi < skip_entries.len && skip_entries[gi]) ||
+           (gi < fn_hit.len && fn_hit[gi]) { -> }
+        g_lbl := u.fns[gi].label
+        g_np := u.fns[gi].nparams
+        if g_lbl == "_xu_main" || u.fns[gi].is_pub || u.fns[gi].is_weak || u.fns[gi].is_exported ||
+           u.fns[gi].is_extern || u.fns[gi].blocks.len == 0 || g_np == 0 || u.fns[gi].param_locals.len != g_np {
+            ->
+        }
+        for pi in 0:g_np {
+            $store_iis := []int{}
+            if !dss_callee_write_only_stores(&u.fns[gi], pi, $&store_iis) {
+                ->
+            }
+            $all_callers_ok := true
+            for ci in 0:nfn {
+                c := &u.fns[ci]
+                c_reach := dss_reachable_blocks(c)
+                $c_ndef := []int{}
+                $c_def_ii := []int{}
+                $built_du := false
+                for bi in 0:c.blocks.len {
+                    if !c_reach[bi] { -> }
+                    $ii := c.blocks[bi].head
+                    while ii >= 0 {
+                        ins := &c.instrs[ii]
+                        if ins.kind == mir.MI_CALL && mir.mfn_sval_eq(c, ins.sym, g_lbl) {
+                            if ci == gi {
+                                all_callers_ok = false
+                                <-
+                            }
+                            if !built_du {
+                                cnt_t := c.temps.len
+                                for _ in 0:cnt_t {
+                                    c_ndef.push(0)
+                                    c_def_ii.push(-1)
+                                }
+                                for b2 in 0:c.blocks.len {
+                                    if !c_reach[b2] { -> }
+                                    $j2 := c.blocks[b2].head
+                                    while j2 >= 0 {
+                                        in2 := &c.instrs[j2]
+                                        if mir.fold_defines(in2.kind) && in2.a >= 0 && in2.a < cnt_t {
+                                            c_ndef[in2.a] = c_ndef[in2.a] + 1
+                                            c_def_ii[in2.a] = j2
+                                        }
+                                        if in2.kind == mir.MI_CALL && in2.b >= 0 && in2.b < cnt_t {
+                                            c_ndef[in2.b] = c_ndef[in2.b] + 1
+                                            c_def_ii[in2.b] = j2
+                                        }
+                                        j2 = in2.next
+                                    }
+                                }
+                                built_du = true
+                            }
+                            $ap := ins.c
+                            $ai := 0
+                            $arg_v := -1
+                            while ap >= 0 && ap < c.margs.len {
+                                if ai == pi { arg_v = c.margs[ap].v  <- }
+                                ai += 1
+                                ap = c.margs[ap].next
+                            }
+                            pv := dss_peel_copy(c, &c_ndef, &c_def_ii, arg_v)
+                            if pv < 0 || pv >= c_ndef.len || c_ndef[pv] != 1 || c_def_ii[pv] < 0 {
+                                all_callers_ok = false
+                                <-
+                            }
+                            def_i := c_def_ii[pv]
+                            ains := &c.instrs[def_i]
+                            if ains.kind != mir.MI_ADDR || ains.c > 0 ||
+                               !dss_caller_local_unread(c, ains.b, &g_lbl, pi) {
+                                all_callers_ok = false
+                                <-
+                            }
+                        }
+                        ii = ins.next
+                    }
+                    if !all_callers_ok { <- }
+                }
+                if !all_callers_ok { <- }
+            }
+            if all_callers_ok {
+                for si in 0:store_iis.len {
+                    u.fns[gi].instrs[store_iis[si]].kind = mir.MI_NOP
+                    u.fns[gi].instrs[store_iis[si]].a = -1
+                    u.fns[gi].instrs[store_iis[si]].b = -1
+                    u.fns[gi].instrs[store_iis[si]].c = -1
+                    u.fns[gi].instrs[store_iis[si]].d = -1
+                }
+                changed[gi] = true
+            }
+        }
+    }
+    << changed
+}

@@ -14,6 +14,7 @@ pub struct RaInfo {
     pub remat_addr []int
     pub remat_const []int
     pub remat_aff_base []int
+    pub remat_aff_idx []int
     pub remat_aff_off []int
     pub remat_aff_sh []int
     pub fp_mask []bool
@@ -41,6 +42,7 @@ pub fn ra_none(f &mir.MFn) RaInfo {
         remat_addr: []int{},
         remat_const: []int{},
         remat_aff_base: []int{},
+        remat_aff_idx: []int{},
         remat_aff_off: []int{},
         remat_aff_sh: []int{},
         fp_mask: []bool{},
