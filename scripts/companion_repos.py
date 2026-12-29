@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECTS = {"examples": "examples", "bench": "bench", "site": "xulang-org", "packages": "packages", "vscode": "vscode", "xullm": "xullm"}
+PROJECTS = {"examples": "examples", "bench": "bench", "site": "website", "packages": "packages", "vscode": "vscode-xu", "xullm": "xullm"}
 LEGACY_NAMES = {"examples": "xu-examples", "bench": "xu-bench", "site": "xu-site", "packages": "xu-packages", "vscode": "xu-vscode", "xullm": "xllm"}
 EXAMPLES_SKIP_NAMES = {
     ".git",
@@ -68,11 +68,14 @@ def project_root(project: str, *, core_root: Path | None = None) -> Path:
     legacy = root.parent / LEGACY_NAMES[project]
     if current.is_dir():
         return current
-    if project == "site" and (root.parent / "xulanguage").is_dir():
-        return root.parent / "xulanguage"
+    if project == "site":
+        if (root.parent / "xulang-org").is_dir():
+            return root.parent / "xulang-org"
+        if (root.parent / "xulanguage").is_dir():
+            return root.parent / "xulanguage"
     if project == "vscode":
-        if (root.parent / "vscode-xu").is_dir():
-            return root.parent / "vscode-xu"
+        if (root.parent / "vscode").is_dir():
+            return root.parent / "vscode"
         if not legacy.is_dir() and (root / "editors/vscode").is_dir():
             return root / "editors/vscode"
     return legacy if legacy.is_dir() else current

@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xu/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xu?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xu/releases"><img src="https://img.shields.io/github/v/release/xu-language/xu?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://xulang.org"><img src="https://img.shields.io/badge/Docs-xulang.org-rose" alt="Docs"></a>
   <a href="https://xulang.org/benchmarks"><img src="https://img.shields.io/badge/Benchmarks-161%20Workloads%20%7C%206%20Platforms-amber" alt="Benchmarks"></a>
-  <a href="https://github.com/xulang-org/xu/actions/workflows/sdk.yml"><img src="https://github.com/xulang-org/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
+  <a href="https://github.com/xu-language/xu/actions/workflows/sdk.yml"><img src="https://github.com/xu-language/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
 </p>
 
 <p align="center">
@@ -26,12 +26,12 @@
   <a href="https://xulang.org/benchmarks">⚡ <b>6 プラットフォームベンチマーク看板</b></a> &nbsp;•&nbsp;
   <a href="#-クイックスタート">🚀 <b>30 秒クイックスタート</b></a> &nbsp;•&nbsp;
   <a href="RELEASES.md">📋 <b>リリースノート</b></a> &nbsp;•&nbsp;
-  <a href="https://github.com/xulang-org/xu/releases">📦 <b>インストーラをダウンロード</b></a>
+  <a href="https://github.com/xu-language/xu/releases">📦 <b>インストーラをダウンロード</b></a>
 </p>
 
 ---
 
-> **公式 SDK ダウンロード**：[GitHub Releases](https://github.com/xulang-org/xu/releases) — 変更履歴、プラットフォーム対応範囲、移行ガイドは [リリースノート](RELEASES.md) をご覧ください。
+> **公式 SDK ダウンロード**：[GitHub Releases](https://github.com/xu-language/xu/releases) — 変更履歴、プラットフォーム対応範囲、移行ガイドは [リリースノート](RELEASES.md) をご覧ください。
 
 ## ⚡ ひと目でわかる Xu
 
@@ -161,13 +161,13 @@ fn main() int {
 
 | プロジェクト | 実証内容 |
 | :--- | :--- |
-| [**XuOS (`xuos`)**](https://github.com/xulang-org/xuos) | 実機検証済みの 60 の XNU/Darwin + POSIX サブシステム（SMP、VFS、TCP/IP、Mach IPC、`.xex` ローダ）を備えた純 Xu フリースタンディング x86_64 ハイブリッドマイクロカーネル。 |
-| [**公式パッケージ (`packages`)**](https://github.com/xulang-org/packages) | **55 個の公式パッケージ（`v1.63.1`）**：MySQL、PostgreSQL、純 Xu `dlopen` SQLite、Redis、Kafka、S3、OpenAI/Anthropic/Gemini、MCP、A2A、Agent、RAG、Guardrails、Eval、`voice_tts`、マルチバックエンド GPU（`gpu`、`metal`、`llm_metal`、`cuda_native`、`vulkan_native`）。 |
-| [**XuMedia (`xum`)**](https://github.com/xulang-org/xum) | GPU ファーストの純 Xu マルチメディア・音声/映像処理・放送エンジン。 |
-| [**Nexus (`nexus`)**](https://github.com/xulang-org/nexus) | 純 Xu 2D/3D ゲームエンジン（`#gpu` + `#window`、PBR + CSM シャドウ、3D 衝突・物理、GLB/OBJ/STL、ネイティブエディタ）。 |
+| [**XuOS (`xuos`)**](https://github.com/xu-language/xuos) | 実機検証済みの 60 の XNU/Darwin + POSIX サブシステム（SMP、VFS、TCP/IP、Mach IPC、`.xex` ローダ）を備えた純 Xu フリースタンディング x86_64 ハイブリッドマイクロカーネル。 |
+| [**公式パッケージ (`packages`)**](https://github.com/xu-language/packages) | **55 個の公式パッケージ（`v1.63.1`）**：MySQL、PostgreSQL、純 Xu `dlopen` SQLite、Redis、Kafka、S3、OpenAI/Anthropic/Gemini、MCP、A2A、Agent、RAG、Guardrails、Eval、`voice_tts`、マルチバックエンド GPU（`gpu`、`metal`、`llm_metal`、`cuda_native`、`vulkan_native`）。 |
+| [**XuMedia (`xum`)**](https://github.com/xu-language/xum) | GPU ファーストの純 Xu マルチメディア・音声/映像処理・放送エンジン。 |
+| [**Nexus (`nexus`)**](https://github.com/xu-language/nexus) | 純 Xu 2D/3D ゲームエンジン（`#gpu` + `#window`、PBR + CSM シャドウ、3D 衝突・物理、GLB/OBJ/STL、ネイティブエディタ）。 |
 | [**Fatext (`fatext` / `fatext-cli`)**](https://fatext.com) | 人間 + AI エージェント向け連合型耐量子 E2EE ネットワーク（`ristretto255` リング署名、ハイブリッド `X25519 + ML-KEM-768` PQ-TreeKEM、純 Xu TLS 1.3 + ACME v2）。 |
-| [**Bench (`bench`)**](https://github.com/xulang-org/bench) | **161 種のクロス言語ワークロード**（Xu 失敗 0 件）を 6 つの OS × Arch CI プラットフォーム上で C（Clang）、Rust（`rustc`）、Go と比較計測 —— `macos-arm64` フルスイート幾何平均で C 比 `1.00x`、Rust 比 `0.92x`、Go 比 `0.59x`。 |
-| [**サンプル集**](https://github.com/xulang-org/examples) · [**VS Code / Cursor**](https://github.com/xulang-org/vscode-xu) · [**公式サイト**](https://github.com/xulang-org/xulang-org) | 実行可能なサンプル集（ローカル GGUF LLM 推論を含む）、`xu-lsp` エディタ連携、[xulang.org](https://xulang.org) のブラウザ WebAssembly Playground。 |
+| [**Bench (`bench`)**](https://github.com/xu-language/bench) | **161 種のクロス言語ワークロード**（Xu 失敗 0 件）を 6 つの OS × Arch CI プラットフォーム上で C（Clang）、Rust（`rustc`）、Go と比較計測 —— `macos-arm64` フルスイート幾何平均で C 比 `1.00x`、Rust 比 `0.92x`、Go 比 `0.59x`。 |
+| [**サンプル集**](https://github.com/xu-language/examples) · [**VS Code / Cursor**](https://github.com/xu-language/vscode-xu) · [**公式サイト**](https://github.com/xu-language/website) | 実行可能なサンプル集（ローカル GGUF LLM 推論を含む）、`xu-lsp` エディタ連携、[xulang.org](https://xulang.org) のブラウザ WebAssembly Playground。 |
 
 ---
 
@@ -187,7 +187,7 @@ fn main() int {
   ```powershell
   irm https://xulang.org/install.ps1 | iex
   ```
-  または [GitHub Releases](https://github.com/xulang-org/xu/releases) から `xu-setup-windows-x64.exe`（自己描画 GUI ウィザード）または `xu-setup-windows-arm64.exe`（`--yes`）をダウンロードしてください。
+  または [GitHub Releases](https://github.com/xu-language/xu/releases) から `xu-setup-windows-x64.exe`（自己描画 GUI ウィザード）または `xu-setup-windows-arm64.exe`（`--yes`）をダウンロードしてください。
 
 ### 3. 30 秒でビルド・実行・テスト・クロスコンパイル
 
@@ -239,7 +239,7 @@ xu init --baremetal my_os && cd my_os && make qemu
 
 - **ドキュメントとチュートリアル**：[はじめに](https://xulang.org/docs/start/) · [構文](https://xulang.org/docs/lang/syntax/) · [メモリモデル](https://xulang.org/docs/lang/memory/) · [並行性](https://xulang.org/docs/lang/concurrency/) · [CLI & XACP](https://xulang.org/docs/cli/) · [API リファレンス](https://xulang.org/api/) · [ネイティブ FFI](https://xulang.org/docs/native/)
 - **プロジェクトガバナンス**：[リリースノート](RELEASES.md) · [セキュリティポリシー (`XU-CT-CONTRACT v1`)](SECURITY.md) · [安定性・SemVer ポリシー](STABILITY.md) · [コントリビュートガイド](CONTRIBUTING.md)
-- **ベンチマーク**：[ライブ 6 プラットフォームダッシュボード](https://xulang.org/benchmarks) · [ベンチマークスイートソース](https://github.com/xulang-org/bench)
+- **ベンチマーク**：[ライブ 6 プラットフォームダッシュボード](https://xulang.org/benchmarks) · [ベンチマークスイートソース](https://github.com/xu-language/bench)
 
 ## 📖 参考文献と謝辞
 
@@ -247,8 +247,8 @@ Xu のセルフホストコンパイラ、所有権・借用チェッカ、MIR �
 
 ## 🤝 コミュニティとライセンス
 
-- ⭐ **[xulang-org/xu](https://github.com/xulang-org/xu) にスターを付けて**リリースやコンパイラのマイルストーンをフォローしましょう。
-- 💬 **不具合報告やアイデアの提案**は [GitHub Issues](https://github.com/xulang-org/xu/issues) までお願いします。
+- ⭐ **[xu-language/xu](https://github.com/xu-language/xu) にスターを付けて**リリースやコンパイラのマイルストーンをフォローしましょう。
+- 💬 **不具合報告やアイデアの提案**は [GitHub Issues](https://github.com/xu-language/xu/issues) までお願いします。
 - 🛠️ **コントリビュート**：リポジトリをフォークし、`dev` からブランチを作成して [CONTRIBUTING.md](CONTRIBUTING.md) に従い Pull Request を送信してください。
 
 [Xu Commercial License 1.0](LICENSE) の下で提供されています（個人・非商用・評価目的は無料。商用・本番利用および AI/ML 学習・データマイニングには書面による商用ライセンスが必要です。詳細は [xulang.org](https://xulang.org) をご覧ください）。

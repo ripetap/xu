@@ -19,7 +19,7 @@ else:
     from release_version import Version
     from sdk_seed import extract_seed
 
-REPO = 'xulang-org/xu'
+REPO = 'xu-language/xu'
 
 
 def list_published_releases() -> list[tuple[Version, str]]:

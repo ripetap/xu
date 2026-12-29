@@ -22,7 +22,7 @@ fn get_help() {
     println("then install dependencies into vendor/ and update xu.lock.")
     println("")
     println("Arguments:")
-    println("  <module>@<version>  module path and version to install (e.g. github.com/xulang-org/packages@v0.1.1)")
+    println("  <module>@<version>  module path and version to install (e.g. github.com/xu-language/packages@v0.1.1)")
     println("")
     println("Options:")
     println("  --offline           resolve dependencies from local cache/vendor; never download")

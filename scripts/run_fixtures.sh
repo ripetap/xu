@@ -166,7 +166,7 @@ for dir in tests/fixtures/*/; do
         continue
     fi
     external_packages=0
-    if [ "$requires" = 1 ] && grep -q 'github.com/xulang-org/packages' "$dir/xu.xun"; then external_packages=1; fi
+    if [ "$requires" = 1 ] && grep -q 'github.com/xu-language/packages' "$dir/xu.xun"; then external_packages=1; fi
 
     if [ "$SKIP_NET" = "1" ] && lang_gate_skip_fixture "$name"; then
         echo "SKIP $name (net package; not language-compiler gate)"

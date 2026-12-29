@@ -79,7 +79,7 @@ The following specialized subsystems remain under active evolution and may intro
 
 **Xu `1.0.0` Core** consists of the self-hosted compiler, runtime, Stable Core standard library listed above, and integrated toolchain (`xu` CLI, `lsp`, `fmt`, `doc`, and package/checksum tooling).
 
-Companion repositories in `xulang-org` (such as `xuos`, `nexus`, `xum`, `horizon`, `xullm`, `fatext`, and `xu-ui-design`) evolve independently under their own maturity labels and release cadences and are not covered by the Xu `1.0.0` core compatibility promise.
+Companion repositories in `xu-language` (such as `xuos`, `nexus`, `xum`, `horizon`, `xullm`, `fatext`, and `xu-ui-design`) evolve independently under their own maturity labels and release cadences and are not covered by the Xu `1.0.0` core compatibility promise.
 
 ## Deprecation Policy
 

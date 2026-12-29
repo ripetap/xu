@@ -82,7 +82,7 @@ jobs:
       - name: Checkout companion examples
         uses: actions/checkout@v4
         with:
-          repository: xulang-org/examples
+          repository: xu-language/examples
           ref: a847b01f6e1103cbabfe0769fa7b6b14dfb7a35b
           path: .ci/examples
           persist-credentials: false

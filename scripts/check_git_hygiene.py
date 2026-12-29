@@ -68,7 +68,7 @@ def local_reason(name: str) -> str | None:
         return None
     path = PurePosixPath(name)
     if path.parts[0] == "examples":
-        return "示例已迁移至独立仓库 xulang-org/examples，禁止上传至 xu 仓库"
+        return "示例已迁移至独立仓库 xu-language/examples，禁止上传至 xu 仓库"
     if path.parts[0] in LOCAL_ROOTS or name in LOCAL_FILES or name == "xu-site/xu-api-extract.md":
         return "本机文档或研发材料"
     if name.lower() == "readme.txt":

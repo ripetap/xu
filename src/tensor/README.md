@@ -63,7 +63,7 @@ when bounds and aliasing checks pass.
 
 ## Inference
 
-The [xullm](https://github.com/xulang-org/xullm) engine accepts F32, F16, BF16
+The [xullm](https://github.com/xu-language/xullm) engine accepts F32, F16, BF16
 and all four FP8 formats in Safetensors checkpoints. Dense F16, BF16 and
 E4M3FN GGUF weights also retain their on-disk widths in memory. CPU
 inference decodes low-precision values to F32 for arithmetic and accumulation.

@@ -307,7 +307,7 @@ def nonce_tcp_checks(app, port):
     print("XACP cross-connection nonce replay smoke: PASS")
 
 
-# The full example lives in https://github.com/xulang-org/examples/tree/main/xacp.
+# The full example lives in https://github.com/xu-language/examples/tree/main/xacp.
 # Keep only the launcher fixture and core session checks here so standalone Xu
 # checkouts can still exercise control/TCP without fetching a companion repo.
 FALLBACK_MAIN = """@main
@@ -393,7 +393,7 @@ def example_sources(tmp):
     core = fixture / "core/main.xu"
     main.write_text(FALLBACK_MAIN, encoding="utf-8")
     core.write_text(FALLBACK_CORE, encoding="utf-8")
-    print("XACP smoke sources: embedded temporary fixture (full example moved to xulang-org/examples)", flush=True)
+    print("XACP smoke sources: embedded temporary fixture (full example moved to xu-language/examples)", flush=True)
     return main, core
 
 

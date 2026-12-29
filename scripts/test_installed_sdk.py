@@ -1040,8 +1040,8 @@ fn main() int { << verify() >>> (err) { eprintln(err.msg())
     assert tooltip_output == "tooltip state and placement PASS", tooltip_output
     # Canonical bundled modules resolve from their installed manifest root.
     if (prefix / "packages/xu.xun").is_file():
-        (project / "xu.xun").write_text('module: main\nversion: !ver 0.1.0\nrequire:\n  "github.com/xulang-org/packages": file:' + (prefix / "packages").as_posix() + '\n', encoding="utf-8")
-        (project / "main.xu").write_text('@main\nredis #"github.com/xulang-org/packages/redis"\nfn main() int {\n    value := redis.int_value(42)\n    answer := value.as_int() >>> (err) { << 1 }\n    println(answer)\n    << 0\n}\n', encoding="utf-8")
+        (project / "xu.xun").write_text('module: main\nversion: !ver 0.1.0\nrequire:\n  "github.com/xu-language/packages": file:' + (prefix / "packages").as_posix() + '\n', encoding="utf-8")
+        (project / "main.xu").write_text('@main\nredis #"github.com/xu-language/packages/redis"\nfn main() int {\n    value := redis.int_value(42)\n    answer := value.as_int() >>> (err) { << 1 }\n    println(answer)\n    << 0\n}\n', encoding="utf-8")
         assert run([xu, "run", "main.xu"], cwd=project, env=active).strip() == "42"
         example = prefix / "examples/21_standalone_redis/main.xu"
         if example.is_file():

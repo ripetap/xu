@@ -13,7 +13,7 @@ def prepare(source: Path, destination: Path) -> None:
     if not (packages / 'xu.xun').is_file():
         raise ValueError('Official packages root module missing: ' + str(packages))
     manifest = (source / 'xu.xun').read_text()
-    pattern = r'(?m)^(\s*"?github\.com/xulang-org/packages"?\s*:\s*)file:[^\r\n]+'
+    pattern = r'(?m)^(\s*"?github\.com/xu-language/packages"?\s*:\s*)file:[^\r\n]+'
     updated, count = re.subn(pattern, lambda match: match[1] + 'file:' + packages.as_posix(), manifest)
     if count != 1:
         raise ValueError('Fixture must declare exactly one local official packages dependency')

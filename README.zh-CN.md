@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xu/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xu?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xu/releases"><img src="https://img.shields.io/github/v/release/xu-language/xu?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://xulang.org/zh"><img src="https://img.shields.io/badge/Docs-xulang.org-rose" alt="Docs"></a>
   <a href="https://xulang.org/zh/benchmarks"><img src="https://img.shields.io/badge/Benchmarks-161%20Workloads%20%7C%206%20Platforms-amber" alt="Benchmarks"></a>
-  <a href="https://github.com/xulang-org/xu/actions/workflows/sdk.yml"><img src="https://github.com/xulang-org/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
+  <a href="https://github.com/xu-language/xu/actions/workflows/sdk.yml"><img src="https://github.com/xu-language/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
 </p>
 
 <p align="center">
@@ -26,12 +26,12 @@
   <a href="https://xulang.org/zh/benchmarks">⚡ <b>六平台跨语言横测看板</b></a> &nbsp;•&nbsp;
   <a href="#-快速上手">🚀 <b>30 秒快速上手</b></a> &nbsp;•&nbsp;
   <a href="RELEASES.zh-CN.md">📋 <b>版本说明</b></a> &nbsp;•&nbsp;
-  <a href="https://github.com/xulang-org/xu/releases">📦 <b>下载安装包</b></a>
+  <a href="https://github.com/xu-language/xu/releases">📦 <b>下载安装包</b></a>
 </p>
 
 ---
 
-> **正式 SDK 下载**：[GitHub Releases](https://github.com/xulang-org/xu/releases) — 详细更新日志、平台边界与迁移指南见 [版本说明 (Release Notes)](RELEASES.zh-CN.md)。
+> **正式 SDK 下载**：[GitHub Releases](https://github.com/xu-language/xu/releases) — 详细更新日志、平台边界与迁移指南见 [版本说明 (Release Notes)](RELEASES.zh-CN.md)。
 
 ## ⚡ 一眼看懂 Xu
 
@@ -161,13 +161,13 @@ fn main() int {
 
 | 项目 | 工程验证方向 |
 | :--- | :--- |
-| [**XuOS (`xuos`)**](https://github.com/xulang-org/xuos) | 纯 Xu 编写的独立 x86_64 混合微内核操作系统，完成 60 项硬件实测的 XNU/Darwin + POSIX 子系统（SMP、VFS、TCP/IP、Mach IPC、`.xex` 加载器）。 |
-| [**官方扩展包 (`packages`)**](https://github.com/xulang-org/packages) | **55 个官方扩展包（`v1.63.1`）**：MySQL、PostgreSQL、纯 Xu `dlopen` SQLite、Redis、Kafka、S3、OpenAI/Anthropic/Gemini、MCP、A2A、Agent、RAG、Guardrails、Eval、`voice_tts` 及多后端 GPU（`gpu`、`metal`、`llm_metal`、`cuda_native`、`vulkan_native`）。 |
-| [**XuMedia (`xum`)**](https://github.com/xulang-org/xum) | GPU 优先的纯 Xu 多媒体音视频处理与广电级播控引擎。 |
-| [**Nexus (`nexus`)**](https://github.com/xulang-org/nexus) | 纯 Xu 2D/3D 游戏引擎（`#gpu` + `#window`，PBR + CSM 阴影、3D 碰撞物理、GLB/OBJ/STL 导入、原生编辑器）。 |
+| [**XuOS (`xuos`)**](https://github.com/xu-language/xuos) | 纯 Xu 编写的独立 x86_64 混合微内核操作系统，完成 60 项硬件实测的 XNU/Darwin + POSIX 子系统（SMP、VFS、TCP/IP、Mach IPC、`.xex` 加载器）。 |
+| [**官方扩展包 (`packages`)**](https://github.com/xu-language/packages) | **55 个官方扩展包（`v1.63.1`）**：MySQL、PostgreSQL、纯 Xu `dlopen` SQLite、Redis、Kafka、S3、OpenAI/Anthropic/Gemini、MCP、A2A、Agent、RAG、Guardrails、Eval、`voice_tts` 及多后端 GPU（`gpu`、`metal`、`llm_metal`、`cuda_native`、`vulkan_native`）。 |
+| [**XuMedia (`xum`)**](https://github.com/xu-language/xum) | GPU 优先的纯 Xu 多媒体音视频处理与广电级播控引擎。 |
+| [**Nexus (`nexus`)**](https://github.com/xu-language/nexus) | 纯 Xu 2D/3D 游戏引擎（`#gpu` + `#window`，PBR + CSM 阴影、3D 碰撞物理、GLB/OBJ/STL 导入、原生编辑器）。 |
 | [**Fatext (`fatext` / `fatext-cli`)**](https://fatext.com) | 面向人类与 AI Agent 的后量子端到端加密网络（`ristretto255` 环签名、混合 `X25519 + ML-KEM-768` PQ-TreeKEM、纯 Xu TLS 1.3 + ACME v2）。 |
-| [**跨语言基准 (`bench`)**](https://github.com/xulang-org/bench) | **161 项跨语言工作负载**（Xu 零失败），覆盖六大 OS × 架构 CI 平台，与 C（Clang）、Rust（`rustc`）、Go 同台实测（`macos-arm64` 全套几何均值：`1.00x` C、`0.92x` Rust、`0.59x` Go）。 |
-| [**官方示例**](https://github.com/xulang-org/examples) · [**VS Code / Cursor 插件**](https://github.com/xulang-org/vscode-xu) · [**官网**](https://github.com/xulang-org/xulang-org) | 可运行示例集（含本地 GGUF 大模型推理）、`xu-lsp` 编辑器集成与 [xulang.org](https://xulang.org/zh) WebAssembly 在线演练场。 |
+| [**跨语言基准 (`bench`)**](https://github.com/xu-language/bench) | **161 项跨语言工作负载**（Xu 零失败），覆盖六大 OS × 架构 CI 平台，与 C（Clang）、Rust（`rustc`）、Go 同台实测（`macos-arm64` 全套几何均值：`1.00x` C、`0.92x` Rust、`0.59x` Go）。 |
+| [**官方示例**](https://github.com/xu-language/examples) · [**VS Code / Cursor 插件**](https://github.com/xu-language/vscode-xu) · [**官网**](https://github.com/xu-language/website) | 可运行示例集（含本地 GGUF 大模型推理）、`xu-lsp` 编辑器集成与 [xulang.org](https://xulang.org/zh) WebAssembly 在线演练场。 |
 
 ---
 
@@ -187,7 +187,7 @@ fn main() int {
   ```powershell
   irm https://xulang.org/install.ps1 | iex
   ```
-  或前往 [GitHub Releases](https://github.com/xulang-org/xu/releases) 下载 `xu-setup-windows-x64.exe`（零依赖图形向导）或 `xu-setup-windows-arm64.exe`（`--yes`）。
+  或前往 [GitHub Releases](https://github.com/xu-language/xu/releases) 下载 `xu-setup-windows-x64.exe`（零依赖图形向导）或 `xu-setup-windows-arm64.exe`（`--yes`）。
 
 ### 3. 30 秒体验编译、测试与交叉编译
 
@@ -239,7 +239,7 @@ xu init --baremetal my_os && cd my_os && make qemu
 
 - **文档与教程**：[快速上手](https://xulang.org/zh/docs/start/) · [语法规范](https://xulang.org/zh/docs/lang/syntax/) · [内存模型](https://xulang.org/zh/docs/lang/memory/) · [并发模型](https://xulang.org/zh/docs/lang/concurrency/) · [CLI 与 XACP](https://xulang.org/zh/docs/cli/) · [API 文档](https://xulang.org/zh/api/) · [原生 FFI](https://xulang.org/zh/docs/native/)
 - **项目规范**：[版本说明](RELEASES.zh-CN.md) · [安全策略 (`XU-CT-CONTRACT v1`)](SECURITY.md) · [稳定性与兼容性策略](STABILITY.md) · [贡献指南](CONTRIBUTING.md)
-- **性能基准**：[六平台在线横测看板](https://xulang.org/zh/benchmarks) · [横测套件源码](https://github.com/xulang-org/bench)
+- **性能基准**：[六平台在线横测看板](https://xulang.org/zh/benchmarks) · [横测套件源码](https://github.com/xu-language/bench)
 
 ## 📖 参考文献与致谢
 
@@ -247,8 +247,8 @@ Xu 的自举编译器、所有权与借用检查器、MIR 优化器、寄存器�
 
 ## 🤝 社区与许可
 
-- ⭐ **点亮 Star**：关注 [xulang-org/xu](https://github.com/xulang-org/xu) 获取最新发布与编译器进展。
-- 💬 **反馈与讨论**：欢迎在 [GitHub Issues](https://github.com/xulang-org/xu/issues) 提交缺陷报告或需求建议。
+- ⭐ **点亮 Star**：关注 [xu-language/xu](https://github.com/xu-language/xu) 获取最新发布与编译器进展。
+- 💬 **反馈与讨论**：欢迎在 [GitHub Issues](https://github.com/xu-language/xu/issues) 提交缺陷报告或需求建议。
 - 🛠️ **参与贡献**：欢迎外部开发者 Fork 仓库、从 `dev` 分支开发并按 [CONTRIBUTING.md](CONTRIBUTING.md) 提交 Pull Request。
 
 本项目采用 [Xu Commercial License 1.0](LICENSE) 商业授权协议（个人学习、非商业与评估用途免费；任何商业、企业、生产环境使用及 AI/ML 训练与数据挖掘均需获取书面商业授权，详见 [xulang.org](https://xulang.org)）。

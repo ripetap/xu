@@ -338,7 +338,7 @@
   - 新增零拷贝主机 GPU 缓冲区绑定、共享缓冲区指针、`ComputePass.write_buffer` 与 `Mapping.advise_dontneed`。
   - 为 `core/sync` `WaitQueue` 新增中止门（Abort Gate）、$O(1)$ 批量摘除与分路唤醒机制。
 - **标准库与生态整合**：
-  - 新增 `ByteSet`/`SearchValues`、`FrozenMap`/`FrozenSet`、`BytePipe`、`RefSpan`、编译期 JSON/HTTP 编解码与静态路由、`IoStep`、`IndexedHeap`，并将 LLM 推理/基准测试入口衔接至独立仓库 `xulang-org/xullm`。
+  - 新增 `ByteSet`/`SearchValues`、`FrozenMap`/`FrozenSet`、`BytePipe`、`RefSpan`、编译期 JSON/HTTP 编解码与静态路由、`IoStep`、`IndexedHeap`，并将 LLM 推理/基准测试入口衔接至独立仓库 `xu-language/xullm`。
 - **优化器与代码生成专项（R43–R53）**：
   - 落地 16B `sret` 双寄存器（`reg2`）ABI、页凸集 LICM、过程间只读提升、只读字符串参数借用与 POD 切片生命周期复用、热叶子内联预算、XOR 树因式分解、混合结构体与直方图切片窄化、余归纳与 Arena 边界许可 VRP/BCE、`BIN_V32_SHUFFLE` SLP 融合、原生 `VF=16` `BIN_V16B_EQ` 字节相等计数规约发射器（ARM64 `uaddlv` / x64 `psadbw`）及 Z3 死陷阱探测。
 - **全仓代码质量审计与六波段去重**：
@@ -583,7 +583,7 @@
 - **UI 加固 — 密钥输入的渲染与复制**：
   - `secret_input` 现在启用 password 模式，屏幕渲染由明文改为掩码，并禁用复制其内容；XACP 的 `RAW` 权限仍按协议取回明文文本（`src/ui/widgets/screen_controls.xu`、`src/ui/widgets/screen_password.xu`）。
 - **仓库布局 — companion examples 扁平化**：
-  - `xulang-org/examples` 仓库扁平化（移除 `examples/` 前缀），并接收从核心仓库迁入的 `baremetal`、`esp32`、`llm_engine`、`phone` 与 `xacp` 示例；核心仓库不再携带 `examples/` 目录。companion 解析同时兼容扁平布局与旧布局（`scripts/companion_repos.py`）。
+  - `xu-language/examples` 仓库扁平化（移除 `examples/` 前缀），并接收从核心仓库迁入的 `baremetal`、`esp32`、`llm_engine`、`phone` 与 `xacp` 示例；核心仓库不再携带 `examples/` 目录。companion 解析同时兼容扁平布局与旧布局（`scripts/companion_repos.py`）。
 
 ## Xu 0.16.2
 
@@ -606,7 +606,7 @@
 ## Xu 0.16.0
 
 - **破坏性语法变更 — 强制顶层 `const` 声明置于文件顶部**：
-  - 在解析器中强制要求模块级 `const` 声明必须位于 `fn`、`struct`、`enum`、`interface`、`impl` 及模块级 `let` 声明之前，提供明确诊断提示、更新 `xu-lsp`、新增 `scripts/check_const_placement.py` 检查并同步完成伴随仓库（`xulang-org/packages`）迁移（PR #319）。
+  - 在解析器中强制要求模块级 `const` 声明必须位于 `fn`、`struct`、`enum`、`interface`、`impl` 及模块级 `let` 声明之前，提供明确诊断提示、更新 `xu-lsp`、新增 `scripts/check_const_placement.py` 检查并同步完成伴随仓库（`xu-language/packages`）迁移（PR #319）。
 - **编译器、MIR 与运行时性能优化（Batches Q–T）**：
   - 引入无锁 MPMC 通道环形队列、ARM64 30 个浮点寄存器分配与 FP 溢出支持、扇出评分循环提升、模块化独立 M:N 调度器（无锁 `runq`/`gfree` 与常驻 netpoller）、Stage-3 M:N I/O 与唤醒/窃取调优（PR #313），以及 Windows 1 MiB 保护栈缓存上限控制。
   - 新增 SLP 多用 DAG 向量化与前向链攀爬、底测循环 BCE 与参数切片作用域 LICM/BCE、冷 `push` 循环辅助函数内联及 `opt_ptr_sr` 别名收敛加固（PR #315）；修复多线程定时器休眠、BCE GVN 与 `xuobj` 重定位问题（PR #314），隔离 FFI GOT 偏移（`2048 -> 2560`），并补齐 Loong64/RV64A 原子操作、POSIX `kqueue`/`signalfd` 信号及加盐 Map 哈希。
@@ -619,7 +619,7 @@
 - **标准库安全加固、`#flag` 扩展与文档**：
   - 全面加固并优化 `#crypto`（TLS/X.509/GMTLS/JWT/RSA/Ed25519/SM9/SHA3/Poly1305/GCM/PBKDF2）、`#net`/`#http`/`#http2`/`#sql`、`#encoding`/`#compress`/`#archive`/`#image`/`#regexp`/`#text`（解压炸弹与 ReDoS 防护、高速浮点/JSON/PNG/JPEG/CRC）、`#os`/`#sync`/`#timer`/`#math`/`#tensor`、`#core`/`#embedded`/`#gpu`/`#ui`（WebView XSS、字体排版与 `ByteBuilder` 缓冲区预留）及 XACP XUN v0.2.0-dev 冒烟测试（PR #310、PR #316）。
   - 为 `#flag` 新增 `allow_unknown`、冒号回退、可重复字符串列表、有序事件与 `parse_from`（PR #312），并在多语言 `README*.md` 中补充学术论文参考与致谢章节。
-- **平台与升级**：请一起更新编译器、标准库与 SDK 工具；若业务代码中存在位于 `fn`/`struct`/`enum`/`interface`/`impl` 或模块级 `let` 之后的顶层 `const` 声明，请将其移至文件顶部。另见[英文发行说明](https://github.com/xulang-org/xu/blob/v0.16.0/RELEASES.md#xu-0160)。
+- **平台与升级**：请一起更新编译器、标准库与 SDK 工具；若业务代码中存在位于 `fn`/`struct`/`enum`/`interface`/`impl` 或模块级 `let` 之后的顶层 `const` 声明，请将其移至文件顶部。另见[英文发行说明](https://github.com/xu-language/xu/blob/v0.16.0/RELEASES.md#xu-0160)。
 
 ## Xu 0.15.0
 
@@ -636,7 +636,7 @@
 - **独立裸机与操作系统内核原语（`#core`）**：
   - 新增 `#core/mmu`、`#core/backtrace`、`#core/net`（VirtIO PCI-Net、DHCP/TCP）、`#core/disk`、`#core/sync`（`Semaphore`）、GICv3、PSCI/SBI、`#core/elf` 的 PIE/RELRO 辅助与 `#core/pci` 的 BAR 大小/MSI-X 解析，并全面扩展 `mem`/`crc`/`ds`/`alloc`/`fdt`/`uart`/`uefi`。
   - 按芯片特性门控 x86-64/ARM64 `popcnt`/加密指令，修复 ARM64 `sti`，新增 ARM64 与 RV64 MMU+IRQ 裸机示例。
-- **平台与升级**：请一起更新编译器、标准库与 SDK 工具；若业务代码仍残留旧版 `or (err) { }` 或 `or >>`，请统一迁移为 `>>> (err) { }` / `>>>`（抛出错误使用 `>> expr`）。另见[英文发行说明](https://github.com/xulang-org/xu/blob/v0.15.0/RELEASES.md#xu-0150)。
+- **平台与升级**：请一起更新编译器、标准库与 SDK 工具；若业务代码仍残留旧版 `or (err) { }` 或 `or >>`，请统一迁移为 `>>> (err) { }` / `>>>`（抛出错误使用 `>> expr`）。另见[英文发行说明](https://github.com/xu-language/xu/blob/v0.15.0/RELEASES.md#xu-0150)。
 
 ## Xu 0.14.4
 
@@ -647,7 +647,7 @@
   - 为 M:N 调度器的 `task_drain()` 补充 `task_yield()` 休眠统计（`PARK_DRAIN_YIELD`），使在 `main` 返回后仅等待外部定时器或 I/O 的后台任务可干净退出，同时不影响活跃 I/O 互助任务与 `task_poll()` 计算循环。
 - **UI 组件与焦点语义**：
   - 为 `#ui/widgets` 非文本控件（`Button`、`Tabs`、`Select`、`ListBox`、`Slider`、`Stepper`、`Scroll` 及复合包装控件）引入 `:focus-visible`（`is_focus_visible()`）语义以区分指针与键盘 `ROUTE_FOCUS`，修复分段 `Tabs` 双焦点框问题并统一 `button`/`checkbox` 的 `focus_inset`（PR #304）。
-- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xulang-org/xu/blob/v0.14.4/RELEASES.md#xu-0144)。
+- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xu-language/xu/blob/v0.14.4/RELEASES.md#xu-0144)。
 
 ## Xu 0.14.3
 
@@ -666,7 +666,7 @@
   - 强化 `xu doctor` 对 SDK、桌面端与移动端环境的诊断能力，实施 `#ui/phone` 与 `xu phone` P0–P3 移动端运行时/网络/输入法/控件/CLI 与资源包加固，并更新 ESP32 BLE HID 与 ESP-IDF CYD 支持。
 - **发布与种子自举策略**：
   - 改造 CI 与发布脚本（`release.yml`、`restore_product_seed.py`），使每次正式发布强制自动选用上一正式发布版本作为自举种子（而非静态版本号或缓存），并提供从 `v0.14.2` 升级所需的一次性 `>>>` 语法与运行时原子原语桥接（`seed_error_syntax_bridge.py`）。
-- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xulang-org/xu/blob/v0.14.3/RELEASES.md#xu-0143)。
+- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xu-language/xu/blob/v0.14.3/RELEASES.md#xu-0143)。
 
 ## Xu 0.14.2
 
@@ -682,14 +682,14 @@
 - **AI 推理、张量与现代 GPU**：
   - 新增低精度张量存储与推理支持（`src/tensor`：`float`、`quant`、`view`）以及 P4K4 有符号 Q4/Q8 内核、`M=12` GEMM 与分页 SIMD 注意力内核（`src/xu/mir/ai`）。
   - 扩展 GPU/SDL 现代资源接口（`R32_UINT`、MRT `begin_render_targets`、存储纹理/缓冲绑定、间接绘制/派发），并为 `#ui/widgets` 新增无宿主 `Screen`/`Context` 支持以及 `TreeView` 多选与光标跟踪修复。
-- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xulang-org/xu/blob/v0.14.2/RELEASES.md#xu-0142)。
+- **平台与升级**：请一起更新编译器、标准库和 SDK 工具。另见[英文发行说明](https://github.com/xu-language/xu/blob/v0.14.2/RELEASES.md#xu-0142)。
 
 ## Xu 0.14.1
 
 - **AI 推理**。纯 Xu LLM 示例将 GGUF Q4_0 和 Q8_0 权重转换为内部 P4K4 布局，用于分组矩阵向量乘和矩阵乘内核。分页 KV 缓存支持批量预填充和逐 token 解码。示例可加载 F32 Safetensors 以及受支持的 Llama、Qwen2 架构 GGUF 模型。
 - **编译器**。可选的张量融合识别分页注意力打分、缩放 softmax 和 value 向量累加，根据目标选择可用的标量或 SIMD 内核。优化器继续改进循环不变量外提、循环展开、跨直接调用的全局值编号、寄存器合并及原生代码生成。
 - **运行时与标准库**。短字符串操作使用更快的路径，X25519 和模幂使用优化后的算术，TLS 1.3 支持更多握手组合，JSON 解析器增加节点数量检查。
-- **平台与升级**。macOS SDK 二进制和独立安装器附带 Ad-hoc 签名。 CLI 会为 Apple Silicon 本机运行和测试生成的临时程序签名。请一起更新编译器、标准库和 SDK 工具。GGUF 文件沿用原有格式，加载时在内存中完成权重打包。参见[版本发布文章](https://xulang.org/zh/blog/xu-0-14-1)和[英文发行说明](https://github.com/xulang-org/xu/blob/v0.14.1/RELEASES.md#xu-0141)。
+- **平台与升级**。macOS SDK 二进制和独立安装器附带 Ad-hoc 签名。 CLI 会为 Apple Silicon 本机运行和测试生成的临时程序签名。请一起更新编译器、标准库和 SDK 工具。GGUF 文件沿用原有格式，加载时在内存中完成权重打包。参见[版本发布文章](https://xulang.org/zh/blog/xu-0-14-1)和[英文发行说明](https://github.com/xu-language/xu/blob/v0.14.1/RELEASES.md#xu-0141)。
 
 ## Xu 0.14.0
 
@@ -988,8 +988,8 @@ macOS 原生静态链接保留子进程等待中断处理使用的 `___error` �
 
 **源码迁移：**移除旧写法 `mut name :=`、`let mut name: T = ...`、`mut &value` 和 `&mut T`，解析器以 H38 诊断拒绝这些语法。可变绑定使用 `$name :=` 或 `let $name: T = ...`，可写借用使用 `$&value`，可写引用类型使用 `$&T`。LSP 补全与高亮同步使用当前语法。
 
-- 编译器性能优化（[#84](https://github.com/xulang-org/xu/pull/84)）改进扫描/进位向量模式识别、小型单元 CFG 内联以及单字节字符串替换。
-- 常量数组字面量使用独立的拥有所有权的存储，修复共享 SHA-256 工作区竞态导致 macOS x64 上 RSA-PSS 与 TLS 验证损坏的问题（[#78](https://github.com/xulang-org/xu/pull/78)）。优化后的接口调用同时保留协程上下文与 ARM64 存活标量，修复 SQL 连接池崩溃。
+- 编译器性能优化（[#84](https://github.com/xu-language/xu/pull/84)）改进扫描/进位向量模式识别、小型单元 CFG 内联以及单字节字符串替换。
+- 常量数组字面量使用独立的拥有所有权的存储，修复共享 SHA-256 工作区竞态导致 macOS x64 上 RSA-PSS 与 TLS 验证损坏的问题（[#78](https://github.com/xu-language/xu/pull/78)）。优化后的接口调用同时保留协程上下文与 ARM64 存活标量，修复 SQL 连接池崩溃。
 - UI 新增按控件 ID 注册的类型化动作分发，将 Screen 外观与事件处理分离，并在桌面构建中包含拆分的项目源码。Chart 扩展至 30 种图表类型；绘图新增仿射变换、几何与路径辅助、命中测试、文本/图像适配及色板。菜单悬停与激活项在暗色、亮色和高对比度主题下使用对比鲜明的主题色。
 - HTTP/2 TCP 与 TLS 客户端要求响应完整，截断、复位、GOAWAY、无效帧与资源超限均返回错误并保留已接收的前缀。修正帧处理、SETTINGS/PING 确认与 HPACK 静态状态码索引；完整 HPACK 与流控仍不在已支持子集内。HTTP 新增 ServeMux、反向代理及转储辅助，扩展 WebSocket 与 HTTP 升级支持，并传播可失败操作的错误。
 - 标准库新增 HKDF、X25519 ECDH、PBKDF2、ChaCha20-Poly1305、CFB/OFB 模式、`sync.Map`、`sync.Pool`、并行读 RWMutex、时区/DST 回退、JSON `parse_max`、正则字符类及子进程 stderr 管道。另加入基础 TOML 解析与 Zstandard 原始/RLE 块支持，并改进 tar 与信号处理。
@@ -1056,7 +1056,7 @@ Windows 原生桌面打包显式调用打包脚本所需的 Git Bash/MSYS2 `sh`�
 
 SDK 工作流固定修正后的示例提交，并对安装后的工作坊及既有 UI、服务示例执行检查。原生 SDK 安装验收覆盖 macOS、Linux、Windows 的 ARM64/x64，不代表全部平台均完成桌面 GUI 验收；工作坊 GUI 验收在 macOS ARM64 上完成。Canvas 系统无障碍桥接、编辑器撤销历史与触摸长按仍属已说明的限制。LoongArch64 与 RISC-V SDK 为交叉构建。
 
-已发布二进制、源码提交及 SHA-256 摘要以 [GitHub Releases](https://github.com/xulang-org/xu/releases) 为准。
+已发布二进制、源码提交及 SHA-256 摘要以 [GitHub Releases](https://github.com/xu-language/xu/releases) 为准。
 
 ## Xu 0.10.7 正式版
 
@@ -1066,7 +1066,7 @@ SDK 工作流固定修正后的示例提交，并对安装后的工作坊及既�
 
 发行 SDK 在只读权限的 CI 作业中构建和验证，独立发布作业使用短期 GitHub Actions 令牌上传这些已经验证的原文件，不执行安装包中的工具或依赖。已发布的标签和附件保持不变。
 
-[下载 Xu v0.10.7](https://github.com/xulang-org/xu/releases/tag/v0.10.7)。旧版或安装不完整的 SDK 请重新运行[下载页面](https://xulang.org/zh/download/)上的安装命令。
+[下载 Xu v0.10.7](https://github.com/xu-language/xu/releases/tag/v0.10.7)。旧版或安装不完整的 SDK 请重新运行[下载页面](https://xulang.org/zh/download/)上的安装命令。
 
 ## Xu 0.10.6 正式版
 
@@ -1078,7 +1078,7 @@ SDK 工作流固定修正后的示例提交，并对安装后的工作坊及既�
 
 修正源码的全部 54 个官网引用示例已通过编译检查；SQLite 示例须按其 README 先构建原生桥接库。编译器、工具与 SDK 清单统一使用 0.10.6，请升级完整 SDK，保持组件版本一致。
 
-[下载 Xu v0.10.6](https://github.com/xulang-org/xu/releases/tag/v0.10.6)。原有 v0.10.5 标签与归档保持原样。
+[下载 Xu v0.10.6](https://github.com/xu-language/xu/releases/tag/v0.10.6)。原有 v0.10.5 标签与归档保持原样。
 
 ## Xu 0.10.5 正式版
 
@@ -1094,7 +1094,7 @@ SDK 工作流固定修正后的示例提交，并对安装后的工作坊及既�
 - **UI 屏幕抽象与控件硬化**：引入易用的 `Screen` 屏幕抽象，优化并硬化样式控件布局与槽位排布。
 - **ARM32 / Thumb-2 代码生成**：合并了 Thumb-2 虚拟寄存器分配、T16 紧凑窄指令编码与分支跳转松弛优化。
 
-下载请见 [Xu v0.10.2](https://github.com/xulang-org/xu/releases/tag/v0.10.2)。
+下载请见 [Xu v0.10.2](https://github.com/xu-language/xu/releases/tag/v0.10.2)。
 
 ## Xu 0.10.1 正式版
 
@@ -1102,7 +1102,7 @@ SDK 工作流固定修正后的示例提交，并对安装后的工作坊及既�
 
 **迁移要求：**正则匹配、查找、分割和替换 API 在工作预算耗尽时返回错误，调用方须处理错误。HTTP 处理器可以并发执行，共享可变状态须同步。Draw 相机平移须显式调用 `draw.set_pan_enabled(1)`。具体 API 与限制见下方开发记录。
 
-先前的 `0.11.0-dev.3` 预览版作为历史发行保留。本源码及 SDK 使用明确选定的正式版本 **0.10.1**。下载请见 [Xu v0.10.1](https://github.com/xulang-org/xu/releases/tag/v0.10.1)。
+先前的 `0.11.0-dev.3` 预览版作为历史发行保留。本源码及 SDK 使用明确选定的正式版本 **0.10.1**。下载请见 [Xu v0.10.1](https://github.com/xu-language/xu/releases/tag/v0.10.1)。
 
 ## Xu 0.11.0-dev.2
 
@@ -1169,7 +1169,7 @@ WebView 最多保留 64 个派发额度，单次 Invoke 请求体上限 1 MiB，
 - **SSA 循环优化**：标量 SSA 提升不再依赖按形状划分的白名单；ARM64 循环内核（scan、saxpy、CRC、二分查找、fill、stride、带谓词 scan）均有基于 SSA 的匹配器；以 `[]int` 长度为界的循环会被旋转以满足匹配条件。相对 0.9.3 实测：`bloom_filter` 约 12%、`chase_index` 9–11%、`f64_sum` 约 8%、`algorithm_search`（`-O3`）约 9% 的提速，无性能回退，自举编译也略快。
 - **模式诊断**：`--timings` 输出 `pattern-hits:` 以及每个函数的寄存器分配模式；`XU_PATTERNS_OFF` 可关闭具名后端模式，用于差分测试（`scripts/pattern_diff.sh`）。
 
-已发布的 SDK 与安装包请查看 [发布页面](https://github.com/xulang-org/xu/releases)。[基准页面](https://xulang.org/zh/benchmarks)保留每次实测的编译器版本与来源。
+已发布的 SDK 与安装包请查看 [发布页面](https://github.com/xu-language/xu/releases)。[基准页面](https://xulang.org/zh/benchmarks)保留每次实测的编译器版本与来源。
 
 产品自举链使用经过验证的 hosted seed，对源码清单计算哈希，并要求相邻代际达到固定点。当前仓库不宣称仅凭已提交源码完成无种子自举。
 

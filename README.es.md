@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xu/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xu?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xu/releases"><img src="https://img.shields.io/github/v/release/xu-language/xu?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://xulang.org"><img src="https://img.shields.io/badge/Docs-xulang.org-rose" alt="Docs"></a>
   <a href="https://xulang.org/benchmarks"><img src="https://img.shields.io/badge/Benchmarks-161%20Workloads%20%7C%206%20Platforms-amber" alt="Benchmarks"></a>
-  <a href="https://github.com/xulang-org/xu/actions/workflows/sdk.yml"><img src="https://github.com/xulang-org/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
+  <a href="https://github.com/xu-language/xu/actions/workflows/sdk.yml"><img src="https://github.com/xu-language/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
 </p>
 
 <p align="center">
@@ -26,12 +26,12 @@
   <a href="https://xulang.org/benchmarks">⚡ <b>Panel de Benchmarks en 6 Plataformas</b></a> &nbsp;•&nbsp;
   <a href="#-inicio-rápido">🚀 <b>Inicio Rápido en 30s</b></a> &nbsp;•&nbsp;
   <a href="RELEASES.md">📋 <b>Notas de Versión</b></a> &nbsp;•&nbsp;
-  <a href="https://github.com/xulang-org/xu/releases">📦 <b>Descargar Instaladores</b></a>
+  <a href="https://github.com/xu-language/xu/releases">📦 <b>Descargar Instaladores</b></a>
 </p>
 
 ---
 
-> **Descargas Oficiales del SDK**: [GitHub Releases](https://github.com/xulang-org/xu/releases) — Consulta las [Notas de Versión](RELEASES.md) para ver el registro de cambios, cobertura por plataforma y guías de migración.
+> **Descargas Oficiales del SDK**: [GitHub Releases](https://github.com/xu-language/xu/releases) — Consulta las [Notas de Versión](RELEASES.md) para ver el registro de cambios, cobertura por plataforma y guías de migración.
 
 ## ⚡ Xu de un Vistazo
 
@@ -161,13 +161,13 @@ Sistemas reales y repositorios del ecosistema desarrollados hoy en Xu:
 
 | Proyecto | Qué Demuestra |
 | :--- | :--- |
-| [**XuOS (`xuos`)**](https://github.com/xulang-org/xuos) | Microkernel híbrido x86_64 freestanding en Xu puro con 60 subsistemas XNU/Darwin + POSIX verificados en hardware (SMP, VFS, TCP/IP, Mach IPC, cargador `.xex`). |
-| [**Paquetes Oficiales (`packages`)**](https://github.com/xulang-org/packages) | **55 paquetes oficiales (`v1.63.1`)**: MySQL, PostgreSQL, SQLite `dlopen` en Xu puro, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts` y GPU multibackend (`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
-| [**XuMedia (`xum`)**](https://github.com/xulang-org/xum) | Motor multimedia, de procesamiento de audio/vídeo y broadcast GPU-first en Xu puro. |
-| [**Nexus (`nexus`)**](https://github.com/xulang-org/nexus) | Motor de videojuegos 2D/3D en Xu puro (`#gpu` + `#window`, PBR + sombras CSM, colisión y física 3D, GLB/OBJ/STL, editor nativo). |
+| [**XuOS (`xuos`)**](https://github.com/xu-language/xuos) | Microkernel híbrido x86_64 freestanding en Xu puro con 60 subsistemas XNU/Darwin + POSIX verificados en hardware (SMP, VFS, TCP/IP, Mach IPC, cargador `.xex`). |
+| [**Paquetes Oficiales (`packages`)**](https://github.com/xu-language/packages) | **55 paquetes oficiales (`v1.63.1`)**: MySQL, PostgreSQL, SQLite `dlopen` en Xu puro, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts` y GPU multibackend (`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
+| [**XuMedia (`xum`)**](https://github.com/xu-language/xum) | Motor multimedia, de procesamiento de audio/vídeo y broadcast GPU-first en Xu puro. |
+| [**Nexus (`nexus`)**](https://github.com/xu-language/nexus) | Motor de videojuegos 2D/3D en Xu puro (`#gpu` + `#window`, PBR + sombras CSM, colisión y física 3D, GLB/OBJ/STL, editor nativo). |
 | [**Fatext (`fatext` / `fatext-cli`)**](https://fatext.com) | Red federada E2EE poscuántica para humanos y agentes de IA (firmas de anillo `ristretto255`, PQ-TreeKEM híbrido `X25519 + ML-KEM-768`, TLS 1.3 + ACME v2 en Xu puro). |
-| [**Bench (`bench`)**](https://github.com/xulang-org/bench) | **161 cargas multilenguaje** (0 fallos en Xu) medidas en 6 plataformas CI SO × Arquitectura frente a C (Clang), Rust (`rustc`) y Go — p. ej. media geométrica `1.00x` C, `0.92x` Rust y `0.59x` Go en `macos-arm64`. |
-| [**Ejemplos**](https://github.com/xulang-org/examples) · [**VS Code / Cursor**](https://github.com/xulang-org/vscode-xu) · [**Sitio Web**](https://github.com/xulang-org/xulang-org) | Ejemplos ejecutables (incluida inferencia local de LLM GGUF), integración de editor `xu-lsp` y el playground WebAssembly en el navegador en [xulang.org](https://xulang.org). |
+| [**Bench (`bench`)**](https://github.com/xu-language/bench) | **161 cargas multilenguaje** (0 fallos en Xu) medidas en 6 plataformas CI SO × Arquitectura frente a C (Clang), Rust (`rustc`) y Go — p. ej. media geométrica `1.00x` C, `0.92x` Rust y `0.59x` Go en `macos-arm64`. |
+| [**Ejemplos**](https://github.com/xu-language/examples) · [**VS Code / Cursor**](https://github.com/xu-language/vscode-xu) · [**Sitio Web**](https://github.com/xu-language/website) | Ejemplos ejecutables (incluida inferencia local de LLM GGUF), integración de editor `xu-lsp` y el playground WebAssembly en el navegador en [xulang.org](https://xulang.org). |
 
 ---
 
@@ -187,7 +187,7 @@ Prueba Xu directamente en el **[Playground Online de xulang.org](https://xulang.
   ```powershell
   irm https://xulang.org/install.ps1 | iex
   ```
-  O descarga `xu-setup-windows-x64.exe` (asistente GUI autoredibujado) o `xu-setup-windows-arm64.exe` (`--yes`) desde [GitHub Releases](https://github.com/xulang-org/xu/releases).
+  O descarga `xu-setup-windows-x64.exe` (asistente GUI autoredibujado) o `xu-setup-windows-arm64.exe` (`--yes`) desde [GitHub Releases](https://github.com/xu-language/xu/releases).
 
 ### 3. Compilar, Ejecutar, Probar y Compilación Cruzada en 30 Segundos
 
@@ -239,7 +239,7 @@ Línea base: lanzamientos publicados del SDK. Consulta [Estado y Limitaciones](h
 
 - **Documentación y Tutoriales**: [Primeros Pasos](https://xulang.org/docs/start/) · [Sintaxis](https://xulang.org/docs/lang/syntax/) · [Modelo de Memoria](https://xulang.org/docs/lang/memory/) · [Concurrencia](https://xulang.org/docs/lang/concurrency/) · [CLI y XACP](https://xulang.org/docs/cli/) · [Referencia API](https://xulang.org/api/) · [FFI Nativo](https://xulang.org/docs/native/)
 - **Gobernanza del Proyecto**: [Notas de Versión](RELEASES.md) · [Política de Seguridad (`XU-CT-CONTRACT v1`)](SECURITY.md) · [Política de Estabilidad y SemVer](STABILITY.md) · [Contribuir](CONTRIBUTING.md)
-- **Benchmarks**: [Panel en Vivo de 6 Plataformas](https://xulang.org/benchmarks) · [Código Fuente de la Suite](https://github.com/xulang-org/bench)
+- **Benchmarks**: [Panel en Vivo de 6 Plataformas](https://xulang.org/benchmarks) · [Código Fuente de la Suite](https://github.com/xu-language/bench)
 
 ## 📖 Referencias y Agradecimientos
 
@@ -247,8 +247,8 @@ El compilador autohospedado de Xu, el verificador de propiedad y préstamos, el 
 
 ## 🤝 Comunidad y Licencia
 
-- ⭐ **Dale estrella a [xulang-org/xu](https://github.com/xulang-org/xu)** para seguir los lanzamientos e hitos del compilador.
-- 💬 **Reporta incidencias o propón ideas** en [GitHub Issues](https://github.com/xulang-org/xu/issues).
+- ⭐ **Dale estrella a [xu-language/xu](https://github.com/xu-language/xu)** para seguir los lanzamientos e hitos del compilador.
+- 💬 **Reporta incidencias o propón ideas** en [GitHub Issues](https://github.com/xu-language/xu/issues).
 - 🛠️ **Contribuye**: Haz fork del repositorio, crea una rama desde `dev` y abre un Pull Request siguiendo [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Distribuido bajo la [Xu Commercial License 1.0](LICENSE) (gratuito para uso personal, no comercial y de evaluación; el uso comercial, en producción y el entrenamiento de IA/ML requieren una licencia comercial por escrito — véase [xulang.org](https://xulang.org)).

@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xu/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xu?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xu/releases"><img src="https://img.shields.io/github/v/release/xu-language/xu?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://xulang.org"><img src="https://img.shields.io/badge/Docs-xulang.org-rose" alt="Docs"></a>
   <a href="https://xulang.org/benchmarks"><img src="https://img.shields.io/badge/Benchmarks-161%20Workloads%20%7C%206%20Platforms-amber" alt="Benchmarks"></a>
-  <a href="https://github.com/xulang-org/xu/actions/workflows/sdk.yml"><img src="https://github.com/xulang-org/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
+  <a href="https://github.com/xu-language/xu/actions/workflows/sdk.yml"><img src="https://github.com/xu-language/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
 </p>
 
 <p align="center">
@@ -26,12 +26,12 @@
   <a href="https://xulang.org/benchmarks">⚡ <b>6개 플랫폼 벤치마크 대시보드</b></a> &nbsp;•&nbsp;
   <a href="#-빠른-시작">🚀 <b>30초 빠른 시작</b></a> &nbsp;•&nbsp;
   <a href="RELEASES.md">📋 <b>릴리스 노트</b></a> &nbsp;•&nbsp;
-  <a href="https://github.com/xulang-org/xu/releases">📦 <b>설치 프로그램 다운로드</b></a>
+  <a href="https://github.com/xu-language/xu/releases">📦 <b>설치 프로그램 다운로드</b></a>
 </p>
 
 ---
 
-> **공식 SDK 다운로드**: [GitHub Releases](https://github.com/xulang-org/xu/releases) — 변경 내역, 플랫폼 지원 범위, 마이그레이션 안내는 [릴리스 노트](RELEASES.md)를 참조하세요.
+> **공식 SDK 다운로드**: [GitHub Releases](https://github.com/xu-language/xu/releases) — 변경 내역, 플랫폼 지원 범위, 마이그레이션 안내는 [릴리스 노트](RELEASES.md)를 참조하세요.
 
 ## ⚡ 한눈에 보는 Xu
 
@@ -161,13 +161,13 @@ fn main() int {
 
 | 프로젝트 | 입증 영역 |
 | :--- | :--- |
-| [**XuOS (`xuos`)**](https://github.com/xulang-org/xuos) | 하드웨어 검증을 거친 60개 XNU/Darwin + POSIX 서브시스템(SMP, VFS, TCP/IP, Mach IPC, `.xex` 로더)을 갖춘 순수 Xu 독립형 x86_64 하이브리드 마이크로커널. |
-| [**공식 패키지 (`packages`)**](https://github.com/xulang-org/packages) | **55개 공식 패키지 (`v1.63.1`)**: MySQL, PostgreSQL, 순수 Xu `dlopen` SQLite, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts`, 멀티 백엔드 GPU(`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
-| [**XuMedia (`xum`)**](https://github.com/xulang-org/xum) | GPU 우선 순수 Xu 멀티미디어, 오디오/비디오 처리 및 방송 엔진. |
-| [**Nexus (`nexus`)**](https://github.com/xulang-org/nexus) | 순수 Xu 2D/3D 게임 엔진(`#gpu` + `#window`, PBR + CSM 그림자, 3D 충돌 및 물리, GLB/OBJ/STL, 네이티브 에디터). |
+| [**XuOS (`xuos`)**](https://github.com/xu-language/xuos) | 하드웨어 검증을 거친 60개 XNU/Darwin + POSIX 서브시스템(SMP, VFS, TCP/IP, Mach IPC, `.xex` 로더)을 갖춘 순수 Xu 독립형 x86_64 하이브리드 마이크로커널. |
+| [**공식 패키지 (`packages`)**](https://github.com/xu-language/packages) | **55개 공식 패키지 (`v1.63.1`)**: MySQL, PostgreSQL, 순수 Xu `dlopen` SQLite, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts`, 멀티 백엔드 GPU(`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
+| [**XuMedia (`xum`)**](https://github.com/xu-language/xum) | GPU 우선 순수 Xu 멀티미디어, 오디오/비디오 처리 및 방송 엔진. |
+| [**Nexus (`nexus`)**](https://github.com/xu-language/nexus) | 순수 Xu 2D/3D 게임 엔진(`#gpu` + `#window`, PBR + CSM 그림자, 3D 충돌 및 물리, GLB/OBJ/STL, 네이티브 에디터). |
 | [**Fatext (`fatext` / `fatext-cli`)**](https://fatext.com) | 인간 + AI 에이전트를 위한 연합 양자내성 E2EE 네트워크(`ristretto255` 링 서명, 하이브리드 `X25519 + ML-KEM-768` PQ-TreeKEM, 순수 Xu TLS 1.3 + ACME v2). |
-| [**Bench (`bench`)**](https://github.com/xulang-org/bench) | **161개 크로스 언어 워크로드** (Xu 실패 0건) — 6개 OS × Arch CI 플랫폼에서 C(Clang), Rust(`rustc`), Go 대비 측정 (예: `macos-arm64` 전체 스위트 기하평균 C `1.00x`, Rust `0.92x`, Go `0.59x`). |
-| [**예제**](https://github.com/xulang-org/examples) · [**VS Code / Cursor**](https://github.com/xulang-org/vscode-xu) · [**웹사이트**](https://github.com/xulang-org/xulang-org) | 실행 가능한 예제(로컬 GGUF LLM 추론 포함), `xu-lsp` 에디터 통합, [xulang.org](https://xulang.org) 브라우저 WebAssembly Playground. |
+| [**Bench (`bench`)**](https://github.com/xu-language/bench) | **161개 크로스 언어 워크로드** (Xu 실패 0건) — 6개 OS × Arch CI 플랫폼에서 C(Clang), Rust(`rustc`), Go 대비 측정 (예: `macos-arm64` 전체 스위트 기하평균 C `1.00x`, Rust `0.92x`, Go `0.59x`). |
+| [**예제**](https://github.com/xu-language/examples) · [**VS Code / Cursor**](https://github.com/xu-language/vscode-xu) · [**웹사이트**](https://github.com/xu-language/website) | 실행 가능한 예제(로컬 GGUF LLM 추론 포함), `xu-lsp` 에디터 통합, [xulang.org](https://xulang.org) 브라우저 WebAssembly Playground. |
 
 ---
 
@@ -187,7 +187,7 @@ fn main() int {
   ```powershell
   irm https://xulang.org/install.ps1 | iex
   ```
-  또는 [GitHub Releases](https://github.com/xulang-org/xu/releases)에서 `xu-setup-windows-x64.exe`(자체 렌더링 GUI 마법사) 또는 `xu-setup-windows-arm64.exe`(`--yes`)를 다운로드하세요.
+  또는 [GitHub Releases](https://github.com/xu-language/xu/releases)에서 `xu-setup-windows-x64.exe`(자체 렌더링 GUI 마법사) 또는 `xu-setup-windows-arm64.exe`(`--yes`)를 다운로드하세요.
 
 ### 3. 30초 만에 빌드, 실행, 테스트 및 크로스 컴파일
 
@@ -239,7 +239,7 @@ xu init --baremetal my_os && cd my_os && make qemu
 
 - **문서 및 튜토리얼**: [시작하기](https://xulang.org/docs/start/) · [문법](https://xulang.org/docs/lang/syntax/) · [메모리 모델](https://xulang.org/docs/lang/memory/) · [동시성](https://xulang.org/docs/lang/concurrency/) · [CLI 및 XACP](https://xulang.org/docs/cli/) · [API 레퍼런스](https://xulang.org/api/) · [네이티브 FFI](https://xulang.org/docs/native/)
 - **프로젝트 거버넌스**: [릴리스 노트](RELEASES.md) · [보안 정책 (`XU-CT-CONTRACT v1`)](SECURITY.md) · [안정성 및 SemVer 정책](STABILITY.md) · [기여 안내](CONTRIBUTING.md)
-- **벤치마크**: [실시간 6개 플랫폼 대시보드](https://xulang.org/benchmarks) · [벤치마크 스위트 소스](https://github.com/xulang-org/bench)
+- **벤치마크**: [실시간 6개 플랫폼 대시보드](https://xulang.org/benchmarks) · [벤치마크 스위트 소스](https://github.com/xu-language/bench)
 
 ## 📖 참고 문헌 및 감사의 글
 
@@ -247,8 +247,8 @@ Xu의 셀프 호스트 컴파일러, 소유권 및 대여 검사기, MIR 최적�
 
 ## 🤝 커뮤니티 및 라이선스
 
-- ⭐ **[xulang-org/xu](https://github.com/xulang-org/xu)에 스타를 눌러** 릴리스와 컴파일러 마일스톤을 팔로우하세요.
-- 💬 **이슈 제보나 아이디어 제안**은 [GitHub Issues](https://github.com/xulang-org/xu/issues)에서 남길 수 있습니다.
+- ⭐ **[xu-language/xu](https://github.com/xu-language/xu)에 스타를 눌러** 릴리스와 컴파일러 마일스톤을 팔로우하세요.
+- 💬 **이슈 제보나 아이디어 제안**은 [GitHub Issues](https://github.com/xu-language/xu/issues)에서 남길 수 있습니다.
 - 🛠️ **기여하기**: 저장소를 포크하고 `dev` 브랜치에서 작업한 뒤 [CONTRIBUTING.md](CONTRIBUTING.md)에 따라 Pull Request를 열어 주세요.
 
 [Xu Commercial License 1.0](LICENSE)에 따라 제공됩니다(개인·비상업·평가 목적 무료. 상업적·프로덕션 사용 및 AI/ML 학습·데이터 마이닝에는 별도의 서면 상업 라이선스가 필요합니다. 자세한 내용은 [xulang.org](https://xulang.org) 참조).

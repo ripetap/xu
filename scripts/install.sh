@@ -82,7 +82,7 @@ DEFAULT_INSTALL_DIR="$HOME/.xu"
 INSTALL_DIR="${XU_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 PREFIX_EXPLICIT=0
 if [[ -n "${XU_INSTALL_DIR:-}" ]]; then PREFIX_EXPLICIT=1; fi
-DOWNLOAD_BASE_URL="${XU_DOWNLOAD_URL:-https://github.com/xulang-org/xu/releases/download}"
+DOWNLOAD_BASE_URL="${XU_DOWNLOAD_URL:-https://github.com/xu-language/xu/releases/download}"
 FALLBACK_VERSION="0.12.3"
 TARGET_VERSION="${XU_VERSION:-}"
 MODIFY_PATH=1
@@ -174,7 +174,7 @@ if [[ -z "$TARGET_VERSION" ]]; then
         TARGET_VERSION="$(cat "$SOURCE_DIR/VERSION" | tr -d '[:space:]')"
     else
         # Try resolving latest official release from GitHub with a fast 2s timeout
-        LATEST_TAG=$(curl -sSL --connect-timeout 2 -m 3 -H "Accept: application/vnd.github.v3+json" https://api.github.com/repos/xulang-org/xu/releases/latest 2>/dev/null | grep '"tag_name":' | head -n 1 | sed -E 's/.*"v?([^"]+)".*/\1/' || true)
+        LATEST_TAG=$(curl -sSL --connect-timeout 2 -m 3 -H "Accept: application/vnd.github.v3+json" https://api.github.com/repos/xu-language/xu/releases/latest 2>/dev/null | grep '"tag_name":' | head -n 1 | sed -E 's/.*"v?([^"]+)".*/\1/' || true)
         if [[ -n "$LATEST_TAG" && "$LATEST_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             TARGET_VERSION="$LATEST_TAG"
             log_info "Resolved latest release version: ${BOLD}v${TARGET_VERSION}${NC}"
@@ -483,7 +483,7 @@ if [[ -d "$INSTALL_DIR/examples" ]]; then
         done
         rewritten=$(mktemp "$manifest.XXXXXX")
         cp -p "$manifest" "$rewritten"
-        sed -E "s@^([[:space:]]*\"?github\\.com/xulang-org/packages\"?[[:space:]]*:[[:space:]]*)file:.*@\\1file:$package_path@" "$manifest" > "$rewritten"
+        sed -E "s@^([[:space:]]*\"?github\\.com/xu-language/packages\"?[[:space:]]*:[[:space:]]*)file:.*@\\1file:$package_path@" "$manifest" > "$rewritten"
         mv -f "$rewritten" "$manifest"
     done < <(find "$INSTALL_DIR/examples" -type f -name xu.xun -print0)
 fi
