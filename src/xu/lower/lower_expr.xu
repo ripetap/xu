@@ -701,12 +701,11 @@ fn (w $&Lw) lower_stmt(p &ast.Program, tp &types.TypedProgram, s int) {
                 slot := w.declare_local(tp, id, 0)
                 if !w.byref(slot) {
                     out := w.local_addr(slot)
-                    w.zero_mem(out, tp.size_of(lty))
-                    if ek == ast.NK_ARRAY_LIT {
-                        w.lower_fixed_array_elems_into(p, tp, e, lty, out)
-                    }
+                    w.lower_fixed_array_lit_into(p, tp, e, lty, out)
                     w.own_declare(tp, id)
-                    w.end_temp_scope(tm)
+                    if !w.type_contains_ref(tp, lty, 0) {
+                        w.end_temp_scope(tm)
+                    }
                     <<
                 }
             }

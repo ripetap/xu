@@ -1049,6 +1049,7 @@ pub fn opt_sret_const_prop_vrp(
     $all_fresh_nw := []int{}
     $all_fresh_lo := []int{}
     $all_fresh_hi := []int{}
+    $sret_fwd := []int{}
     $any_summary := false
 
     for gi in 0:nfn {
@@ -1056,6 +1057,7 @@ pub fn opt_sret_const_prop_vrp(
         fn_count.push(0)
         fn_fresh_start.push(all_fresh_offs.len)
         fn_fresh_count.push(0)
+        sret_fwd.push(-1)
         g := &u.fns[gi]
         if (gi < skip_fns.len && skip_fns[gi]) || g.is_pub || g.is_weak || g.is_exported || g.is_extern || g.is_naked || g.is_interrupt ||
            fn_escaped[gi] || g.blocks.len == 0 || g.nparams < 1 ||
@@ -1079,9 +1081,11 @@ pub fn opt_sret_const_prop_vrp(
         $g_ndef := []int{}
         $g_def := []int{}
         $is_sret := []bool{}
+        $sret_off := []int{}
         $is_laddr := []bool{}
         for _ in 0:g_nt {
             is_sret.push(false)
+            sret_off.push(0)
             is_laddr.push(false)
         }
         opt_collect_defs(g, $&g_ndef, $&g_def)
@@ -1094,6 +1098,7 @@ pub fn opt_sret_const_prop_vrp(
                 ins := &g.instrs[dii]
                 if ins.kind == mir.MI_LOAD_LOCAL && ins.b == 0 && ins.c == 0 && !is_sret[t] {
                     is_sret[t] = true
+                    sret_off[t] = 0
                     prog = true
                 } else if ins.kind == mir.MI_ADDR && ins.b >= g.nparams && !is_laddr[t] {
                     is_laddr[t] = true
@@ -1101,15 +1106,37 @@ pub fn opt_sret_const_prop_vrp(
                 } else if ins.kind == mir.MI_COPY && ins.b >= 0 && ins.b < g_nt {
                     if is_sret[ins.b] && !is_sret[t] {
                         is_sret[t] = true
+                        sret_off[t] = sret_off[ins.b]
                         prog = true
                     }
                     if is_laddr[ins.b] && !is_laddr[t] {
                         is_laddr[t] = true
                         prog = true
                     }
-                } else if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD && ins.c >= 0 && ins.c < g_nt && is_laddr[ins.c] && !is_laddr[t] {
-                    is_laddr[t] = true
-                    prog = true
+                } else if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD {
+                    if !is_sret[t] {
+                        cv_sr := opt_peel_copy(g, &g_ndef, &g_def, ins.c)
+                        dv_sr := opt_peel_copy(g, &g_ndef, &g_def, ins.d)
+                        if ins.c >= 0 && ins.c < g_nt && is_sret[ins.c] && dv_sr <= -2 {
+                            koff := g.consts[0 - dv_sr - 2]
+                            if koff >= 0 && sret_off[ins.c] + koff <= 1048576 {
+                                is_sret[t] = true
+                                sret_off[t] = sret_off[ins.c] + koff
+                                prog = true
+                            }
+                        } else if ins.d >= 0 && ins.d < g_nt && is_sret[ins.d] && cv_sr <= -2 {
+                            koff := g.consts[0 - cv_sr - 2]
+                            if koff >= 0 && sret_off[ins.d] + koff <= 1048576 {
+                                is_sret[t] = true
+                                sret_off[t] = sret_off[ins.d] + koff
+                                prog = true
+                            }
+                        }
+                    }
+                    if ins.c >= 0 && ins.c < g_nt && is_laddr[ins.c] && !is_laddr[t] {
+                        is_laddr[t] = true
+                        prog = true
+                    }
                 }
             }
             if !prog { <- }
@@ -1161,31 +1188,34 @@ pub fn opt_sret_const_prop_vrp(
                 k := ins.kind
                 if k == mir.MI_STORE_PTR {
                     if ins.a >= 0 && ins.a < g_nt && is_sret[ins.a] {
-                        if narrow_norm_w(ins.d) == 8 && ins.c >= 0 && (ins.c & 7) == 0 && ins.c <= 512 {
-                            bv := opt_peel_copy(g, &g_ndef, &g_def, ins.b)
-                            $pos := -1
-                            for pi in 0:rb_top {
-                                if rb_offs[pi] == ins.c { pos = pi  <- }
-                            }
-                            if bv <= -2 {
-                                cv := g.consts[0 - bv - 2]
-                                if pos >= 0 {
-                                    rb_vals[pos] = cv
-                                } else {
-                                    if rb_top < rb_offs.len {
-                                        rb_offs[rb_top] = ins.c
-                                        rb_vals[rb_top] = cv
-                                    } else {
-                                        rb_offs.push(ins.c)
-                                        rb_vals.push(cv)
-                                    }
-                                    rb_top += 1
+                        eff_off := sret_off[ins.a] + ins.c
+                        if narrow_norm_w(ins.d) == 8 && eff_off >= 0 && (eff_off & 7) == 0 {
+                            if eff_off <= 512 {
+                                bv := opt_peel_copy(g, &g_ndef, &g_def, ins.b)
+                                $pos := -1
+                                for pi in 0:rb_top {
+                                    if rb_offs[pi] == eff_off { pos = pi  <- }
                                 }
-                            } else if pos >= 0 {
-                                last := rb_top - 1
-                                rb_offs[pos] = rb_offs[last]
-                                rb_vals[pos] = rb_vals[last]
-                                rb_top = last
+                                if bv <= -2 {
+                                    cv := g.consts[0 - bv - 2]
+                                    if pos >= 0 {
+                                        rb_vals[pos] = cv
+                                    } else {
+                                        if rb_top < rb_offs.len {
+                                            rb_offs[rb_top] = eff_off
+                                            rb_vals[rb_top] = cv
+                                        } else {
+                                            rb_offs.push(eff_off)
+                                            rb_vals.push(cv)
+                                        }
+                                        rb_top += 1
+                                    }
+                                } else if pos >= 0 {
+                                    last := rb_top - 1
+                                    rb_offs[pos] = rb_offs[last]
+                                    rb_vals[pos] = rb_vals[last]
+                                    rb_top = last
+                                }
                             }
                         } else {
                             rb_top = 0
@@ -1243,13 +1273,142 @@ pub fn opt_sret_const_prop_vrp(
         }
 
         // Single-return sret constructor fresh-allocation field summary:
-        // detect distinct non-escaping fresh heap buffers written to [.sret + off].
+        // detect distinct non-escaping fresh heap buffers written to [.sret + off],
+        // and pure tail-sret call forwarders (`<< callee(...)`) across internal wrappers.
         if ret_cnt == 1 {
             $ret_bi := -1
             for bi in 0:g_nb {
                 if reach[bi] && g.blocks[bi].tkind == mir.TKIND_RETURN {
                     ret_bi = bi
                     <-
+                }
+            }
+            if ret_bi >= 0 && fn_count[gi] == 0 && fn_fresh_count[gi] == 0 {
+                $fwd_ok := true
+                $fwd_call_ii := -1
+                for bi in 0:g_nb {
+                    if !reach[bi] { -> }
+                    btk := g.blocks[bi].tkind
+                    if btk == mir.TKIND_SWITCH {
+                        fwd_ok = false
+                        <-
+                    }
+                    if btk == mir.TKIND_BRANCH || btk == mir.TKIND_RETURN {
+                        bta := g.blocks[bi].ta
+                        if bta >= 0 && bta < g_nt && is_sret[bta] {
+                            fwd_ok = false
+                            <-
+                        }
+                        if btk == mir.TKIND_RETURN {
+                            btb := g.blocks[bi].tb
+                            if btb >= 0 && btb < g_nt && is_sret[btb] {
+                                fwd_ok = false
+                                <-
+                            }
+                        }
+                    }
+                    $fii := g.blocks[bi].head
+                    while fii >= 0 {
+                        fins := &g.instrs[fii]
+                        fk := fins.kind
+                        if fk == mir.MI_LOAD_LOCAL {
+                            if fins.b == 0 && fins.c == 0 &&
+                               (fins.a < 0 || fins.a >= g_nt || g_ndef[fins.a] != 1) {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_COPY {
+                            if fins.b >= 0 && fins.b < g_nt && is_sret[fins.b] &&
+                               (fins.a < 0 || fins.a >= g_nt || !is_sret[fins.a]) {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_CALL {
+                            $fap := fins.c
+                            $fai := 0
+                            while fap >= 0 && fap < g.margs.len {
+                                fav := g.margs[fap].v
+                                if fav >= 0 && fav < g_nt && is_sret[fav] {
+                                    if bi != ret_bi || fai != 0 || fwd_call_ii >= 0 || sret_off[fav] != 0 {
+                                        fwd_ok = false
+                                        <-
+                                    }
+                                    fwd_call_ii = fii
+                                }
+                                fai += 1
+                                fap = g.margs[fap].next
+                            }
+                        } else if fk == mir.MI_STORE_LOCAL {
+                            if fins.b >= 0 && fins.b < g_nt && is_sret[fins.b] {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_LOAD_PTR {
+                            if fins.b >= 0 && fins.b < g_nt && is_sret[fins.b] {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_STORE_PTR || fk == mir.MI_VSTORE128 {
+                            if (fins.a >= 0 && fins.a < g_nt && is_sret[fins.a]) ||
+                               (fins.b >= 0 && fins.b < g_nt && is_sret[fins.b]) {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_BIN {
+                            if (fins.c >= 0 && fins.c < g_nt && is_sret[fins.c]) ||
+                               (fins.d >= 0 && fins.d < g_nt && is_sret[fins.d]) {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_UN {
+                            if fins.c >= 0 && fins.c < g_nt && is_sret[fins.c] {
+                                fwd_ok = false
+                                <-
+                            }
+                        } else if fk == mir.MI_CALL_IND || fk == mir.MI_ASM {
+                            if fk == mir.MI_CALL_IND && fins.b >= 0 && fins.b < g_nt && is_sret[fins.b] {
+                                fwd_ok = false
+                                <-
+                            }
+                            $fap := fins.c
+                            while fap >= 0 && fap < g.margs.len {
+                                fav := g.margs[fap].v
+                                if fav >= 0 && fav < g_nt && is_sret[fav] {
+                                    fwd_ok = false
+                                    <-
+                                }
+                                fap = g.margs[fap].next
+                            }
+                        } else if fk != mir.MI_NOP && fk != mir.MI_STR_CONST && fk != mir.MI_LOAD_FN_ADDR {
+                            if (fins.b >= 0 && fins.b < g_nt && is_sret[fins.b]) ||
+                               (fins.c >= 0 && fins.c < g_nt && is_sret[fins.c]) ||
+                               (fins.d >= 0 && fins.d < g_nt && is_sret[fins.d]) {
+                                fwd_ok = false
+                                <-
+                            }
+                        }
+                        fii = fins.next
+                    }
+                    if !fwd_ok { <- }
+                }
+                if fwd_ok && fwd_call_ii >= 0 {
+                    $fjj := g.instrs[fwd_call_ii].next
+                    while fjj >= 0 {
+                        rins := &g.instrs[fjj]
+                        rk := rins.kind
+                        if rk != mir.MI_NOP && rk != mir.MI_COPY && rk != mir.MI_LOAD_LOCAL &&
+                           !(rk == mir.MI_CALL && mir.mfn_sval_eq(g, rins.sym, rtabi.RT_FREE_OWNED)) {
+                            fwd_ok = false
+                            <-
+                        }
+                        fjj = rins.next
+                    }
+                    if fwd_ok {
+                        tgi := narrow_lookup_fn(u, &ht, ht_mask, mir.mfn_sval_ref(g, g.instrs[fwd_call_ii].sym))
+                        if tgi >= 0 && tgi != gi {
+                            sret_fwd[gi] = tgi
+                        }
+                    }
                 }
             }
             $g_in_loop := []bool{}
@@ -1583,8 +1742,12 @@ pub fn opt_sret_const_prop_vrp(
                                 if df > 0 {
                                     $ok_st := false
                                     if df == bf {
-                                        if bi == ret_bi && ins.a >= 0 && ins.a < g_nt && is_sret[ins.a] &&
-                                           narrow_norm_w(ins.d) == 8 && ins.c >= 0 && (ins.c & 7) == 0 && ins.c <= 512 {
+                                        $eff_off_st := -1
+                                        if ins.a >= 0 && ins.a < g_nt && is_sret[ins.a] {
+                                            eff_off_st = sret_off[ins.a] + ins.c
+                                        }
+                                        if bi == ret_bi && eff_off_st >= 0 &&
+                                           narrow_norm_w(ins.d) == 8 && (eff_off_st & 7) == 0 && eff_off_st <= 512 {
                                             ok_st = true
                                         } else if ins.a >= 0 && ins.a < g_nt && t_loc0[ins.a] >= 0 && ins.c == 0 && narrow_norm_w(ins.d) == 8 {
                                             ml := t_loc0[ins.a]
@@ -1653,18 +1816,21 @@ pub fn opt_sret_const_prop_vrp(
                         k := ins.kind
                         if k == mir.MI_STORE_PTR {
                             if ins.a >= 0 && ins.a < g_nt && is_sret[ins.a] {
-                                if narrow_norm_w(ins.d) == 8 && ins.c >= 0 && (ins.c & 7) == 0 && ins.c <= 512 {
-                                    $bf := 0
-                                    if ins.b >= 0 && ins.b < g_nt { bf = base_fid[ins.b] }
-                                    $fpos := -1
-                                    for fi2 in 0:sr_offs.len {
-                                        if sr_offs[fi2] == ins.c { fpos = fi2  <- }
-                                    }
-                                    if fpos >= 0 {
-                                        sr_fids[fpos] = bf
-                                    } else {
-                                        sr_offs.push(ins.c)
-                                        sr_fids.push(bf)
+                                eff_off_sr := sret_off[ins.a] + ins.c
+                                if narrow_norm_w(ins.d) == 8 && eff_off_sr >= 0 && (eff_off_sr & 7) == 0 {
+                                    if eff_off_sr <= 512 {
+                                        $bf := 0
+                                        if ins.b >= 0 && ins.b < g_nt { bf = base_fid[ins.b] }
+                                        $fpos := -1
+                                        for fi2 in 0:sr_offs.len {
+                                            if sr_offs[fi2] == eff_off_sr { fpos = fi2  <- }
+                                        }
+                                        if fpos >= 0 {
+                                            sr_fids[fpos] = bf
+                                        } else {
+                                            sr_offs.push(eff_off_sr)
+                                            sr_fids.push(bf)
+                                        }
                                     }
                                 } else {
                                     sr_offs = []int{}
@@ -1725,6 +1891,28 @@ pub fn opt_sret_const_prop_vrp(
                     }
                 }
             }
+        }
+    }
+
+    if any_summary {
+        for _ in 0:8 {
+            $fprog := false
+            for gi in 0:nfn {
+                tgi := sret_fwd[gi]
+                if tgi >= 0 && tgi < nfn {
+                    if fn_count[gi] == 0 && fn_count[tgi] > 0 {
+                        fn_start[gi] = fn_start[tgi]
+                        fn_count[gi] = fn_count[tgi]
+                        fprog = true
+                    }
+                    if fn_fresh_count[gi] == 0 && fn_fresh_count[tgi] > 0 {
+                        fn_fresh_start[gi] = fn_fresh_start[tgi]
+                        fn_fresh_count[gi] = fn_fresh_count[tgi]
+                        fprog = true
+                    }
+                }
+            }
+            if !fprog { <- }
         }
     }
 

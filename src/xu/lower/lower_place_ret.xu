@@ -7,9 +7,36 @@
 #xu/types
 
 const PLACEMENT_MIN_BYTES = 17
+const PLACEMENT_LOCAL_CALL_MIN_BYTES = 513
 
 fn is_placement_agg(tp &types.TypedProgram, ty int) bool {
     << ty > 0 && is_wide(tp, ty) && !types.is_vec_type(ty) && !types.is_ref_type(ty) && tp.size_of(ty) >= PLACEMENT_MIN_BYTES
+}
+
+fn is_sroa_word_clean_struct(tp &types.TypedProgram, ty int) bool {
+    if !types.is_struct_type(ty) || tp.align_of(ty) < 8 || (tp.size_of(ty) & 7) != 0 {
+        << false
+    }
+    si := types.struct_index(ty)
+    if si < 0 || si >= tp.structs.len || tp.structs[si].is_union {
+        << false
+    }
+    for i in 0:tp.structs[si].fields.len {
+        fld := &tp.structs[si].fields[i]
+        fty := fld.ty
+        fsz := tp.size_of(fty)
+        if fld.bit_width > 0 || (fld.offset & 7) != 0 || types.is_vec_type(fty) {
+            << false
+        }
+        if is_wide(tp, fty) {
+            if tp.align_of(fty) < 8 || (fsz & 7) != 0 || fsz > 512 {
+                << false
+            }
+        } else if width_of(tp, fty) != 8 {
+            << false
+        }
+    }
+    << true
 }
 
 fn (w $&Lw) can_place_init_expr(p &ast.Program, tp &types.TypedProgram, e int, want_ty int, for_sret bool) bool {
@@ -24,12 +51,19 @@ fn (w $&Lw) can_place_init_expr(p &ast.Program, tp &types.TypedProgram, e int, w
     }
     ek := p.nodes[e].kind
     if ek == ast.NK_STRUCT_INIT {
-        << true
+        if for_sret {
+            << true
+        }
+        << tp.size_of(want_ty) >= PLACEMENT_LOCAL_CALL_MIN_BYTES ||
+           (is_sroa_word_clean_struct(tp, want_ty) && !(w.needs_drop(tp, want_ty) && p.nodes[e].a >= 0 && expr_chain_may_unwind(p, tp, p.nodes[e].a)))
     }
     if (ek == ast.NK_ARRAY_LIT || ek == ast.NK_EMPTY_ARRAY) && fixed_len_of(tp, want_ty) > 0 {
         << true
     }
     if ek == ast.NK_CALL || ek == ast.NK_METHOD_CALL {
+        if !for_sret && tp.size_of(want_ty) < PLACEMENT_LOCAL_CALL_MIN_BYTES {
+            << false
+        }
         fi := tp.call_of(e)
         << fi >= 0 && fi < tp.fns.len && !tp.fns[fi].is_extern && !fn_throws(tp, fi) && tp.fns[fi].ret == want_ty
     }
