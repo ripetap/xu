@@ -4,8 +4,10 @@
 #os
 #internal/sdk
 #path/filepath
+#strings
 
-fn update_stage(root &string, stage &string, version &string, platform &string, archive &string) int {
+fn update_stage(root &string, stage &string, version &string, platform &string, archive &string, mirror &string, allow_http bool, ed25519_pub &string, sig_verified_out $&bool) int {
+    *sig_verified_out = false
     is_windows := xu_target_os() == 2
     $ext := ".tar.gz"
     if is_windows {
@@ -18,11 +20,34 @@ fn update_stage(root &string, stage &string, version &string, platform &string, 
         println("xu update: reading " + archive + "...")
         data = os.read(archive + "") >>>
     } else {
-        url := "https://github.com/xu-language/xu/releases/download/" + tag + "/" + name
+        $base := "https://github.com/xu-language/xu/releases/download/" + tag
+        if mirror.len > 0 {
+            base = strings.trim_right(mirror, "/") + "/download/" + tag
+        }
+        url := base + "/" + name
+        update_validate_url(&url, allow_http) >>>
         println("xu update: downloading " + url + "...")
         data = update_download(url, 300000000000) >>>
-        sums_url := "https://github.com/xu-language/xu/releases/download/" + tag + "/SHA256SUMS"
-        sums_text := update_try_get(sums_url, 15000000000)
+        sums_url := base + "/SHA256SUMS"
+        $sums_text := update_try_get(sums_url + "", 15000000000)
+        $used_sums_url := sums_url + ""
+        if sums_text.len == 0 {
+            sums_txt_url := base + "/SHA256SUMS.txt"
+            sums_text = update_try_get(sums_txt_url + "", 15000000000)
+            used_sums_url = sums_txt_url
+        }
+        if ed25519_pub.len > 0 {
+            if sums_text.len == 0 {
+                >> errors.new("Ed25519 verification requested but SHA256SUMS missing at " + base)
+            }
+            sig_url := used_sums_url + ".sig"
+            sig_text := update_try_get(sig_url, 15000000000)
+            if sig_text.len == 0 || !update_verify_sums_ed25519(&sums_text, &sig_text, ed25519_pub) {
+                >> errors.new("Ed25519 signature verification failed for " + used_sums_url)
+            }
+            *sig_verified_out = true
+            println("xu update: Ed25519 signature verified.")
+        }
         if sums_text.len > 0 {
             println("xu update: verifying release SHA-256 checksum...")
             sdk.verify_sha256_sums(&sums_text, &name, &data) >>>
@@ -41,12 +66,12 @@ fn update_stage(root &string, stage &string, version &string, platform &string, 
     << 0
 }
 
-fn update_install(root &string, version &string, platform &string, archive &string) int {
+fn update_install(root &string, version &string, platform &string, archive &string, mirror &string, allow_http bool, ed25519_pub &string, sig_verified_out $&bool) int {
     sdk.validate_target_prefix(root) >>>
     parent := filepath.dir(root)
     os.mkdir_all(parent + "") >>>
     stage := os.mkdir_temp(parent, ".xu-update-download-") >>>
-    update_stage(root, &stage, version, platform, archive) >>> (err) {
+    update_stage(root, &stage, version, platform, archive, mirror, allow_http, ed25519_pub, sig_verified_out) >>> (err) {
         update_cleanup(&stage)
         >> err
     }

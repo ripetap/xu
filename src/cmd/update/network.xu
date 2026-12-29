@@ -1,11 +1,42 @@
 @main
 
-#errors
+#crypto/ed25519
+#encoding/base64
 #encoding/json
+#errors
 #internal/sdk
 #net/http
 #os
 #strings
+
+fn update_is_loopback_http(raw_url &string) bool {
+    low := strings.to_lower(raw_url)
+    << strings.has_prefix(&low, "http://127.0.0.1:") ||
+       strings.has_prefix(&low, "http://127.0.0.1/") ||
+       strings.has_prefix(&low, "http://localhost:") ||
+       strings.has_prefix(&low, "http://localhost/") ||
+       strings.has_prefix(&low, "http://[::1]:") ||
+       strings.has_prefix(&low, "http://[::1]/") ||
+       low == "http://127.0.0.1" || low == "http://localhost" || low == "http://[::1]"
+}
+
+fn update_validate_url(raw_url &string, allow_insecure_http bool) int {
+    low := strings.to_lower(raw_url)
+    if strings.has_prefix(&low, "https://") { << 0 }
+    if strings.has_prefix(&low, "http://") && (allow_insecure_http || update_is_loopback_http(&low)) { << 0 }
+    >> errors.new("insecure or unsupported update URL refused (use https:// or --allow-insecure-http): " + *raw_url)
+}
+
+fn update_verify_sums_ed25519(sums_text &string, sig_b64 &string, pub_b64 &string) bool {
+    ps := strings.trim_space(pub_b64)
+    ss := strings.trim_space(sig_b64)
+    if ps.len == 0 || ss.len == 0 { << false }
+    pub_raw := base64.decode_string(ps) >>> (e) { << false }
+    sig_raw := base64.decode_string(ss) >>> (e) { << false }
+    if pub_raw.len != 32 || sig_raw.len != 64 { << false }
+    msg := "xu-release-sums-v1\n" + *sums_text
+    << ed25519.verify(&pub_raw, &msg, &sig_raw)
+}
 
 fn update_valid_version(version &string) string {
     << sdk.release_version(version) >>>
@@ -39,9 +70,14 @@ fn update_download(raw_url string, timeout_ns int) string {
     << data
 }
 
-fn update_fetch_latest_api() string {
+fn update_fetch_latest_api(mirror &string, allow_insecure_http bool) string {
     hdrs := update_github_headers()
-    body := sdk.get_extra("https://api.github.com/repos/xu-language/xu/releases/latest", 15000000000, hdrs) >>>
+    $api_url := "https://api.github.com/repos/xu-language/xu/releases/latest"
+    if mirror.len > 0 {
+        api_url = strings.trim_right(mirror, "/") + "/latest"
+    }
+    update_validate_url(&api_url, allow_insecure_http) >>>
+    body := sdk.get_extra(api_url, 15000000000, hdrs) >>>
     doc := json.parse(&body)
     if !doc.ok() || !doc.is_dict(doc.root()) { >> errors.new("invalid release response") }
     node := doc.get(doc.root(), "tag_name")
@@ -62,8 +98,11 @@ fn update_clean_redirect_tag(raw &string) string {
     << s
 }
 
-fn update_fetch_latest_tag() string {
-    << update_fetch_latest_api() >>> (api_error) {
+fn update_fetch_latest_tag(mirror &string, allow_insecure_http bool) string {
+    << update_fetch_latest_api(mirror, allow_insecure_http) >>> (api_error) {
+        if mirror.len > 0 {
+            >> errors.new("cannot query latest release from mirror " + *mirror + ": " + api_error.msg() + "; specify --version <VER>")
+        }
         // The public redirect remains usable when the API rate limit is hit.
         $client := http.new_client()
         client.set_timeout(15000000000)

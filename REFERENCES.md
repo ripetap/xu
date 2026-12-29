@@ -85,3 +85,7 @@ Xu's self-hosted compiler, ownership and borrow checker, MIR optimizer, register
 ### Embedded Storage & Database Drivers
 
 - **SQLite Security Hardening & Prepared Statements**: SQLite Consortium, [*Defense Against the Dark Arts*](https://www.sqlite.org/security.html) (`PRAGMA trusted_schema=OFF` and `sqlite3_enable_load_extension(db, 0)` safe defaults) and [*SQLite C/C++ Interface — Prepared Statement Reuse*](https://www.sqlite.org/c3ref/stmt.html) (`sqlite3_reset` / `sqlite3_clear_bindings`) — implemented in `src/database/sqlite/mod.xu` and `src/database/sqlite/options.xu`.
+
+### Verified Self-Update (`app/updater`, `cmd/update`)
+
+- **Cryptographic Integrity & Release Signatures**: NIST [*FIPS 180-4: Secure Hash Standard (SHA-256)*](https://csrc.nist.gov/pubs/fips/180-4/final) and Josefsson & Liusvaara, IETF [*RFC 8032: Edwards-Curve Digital Signature Algorithm (EdDSA)*](https://www.rfc-editor.org/rfc/rfc8032) (domain-separated `SHA256SUMS.sig` Ed25519 verification), alongside Semantic Versioning 2.0.0 ([*semver.org*](https://semver.org/)) — implemented in `src/app/updater/`, `src/cmd/update/`, and `tests/unit/test_app_updater.xu`.

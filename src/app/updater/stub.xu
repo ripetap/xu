@@ -1,0 +1,118 @@
+@app/updater
+$xuos
+
+pub struct TaskHost {
+    pub busy bool
+    pub op int
+    pub current_version string
+}
+
+pub fn task_new(current_version &string) TaskHost {
+    << TaskHost{busy: false, op: OP_NONE, current_version: *current_version + ""}
+}
+
+pub fn verify_sums_ed25519(sums_raw &string, sig_b64_raw &string, pub_b64_raw &string, domain &string) bool {
+    _ := sums_raw
+    _ := sig_b64_raw
+    _ := pub_b64_raw
+    _ := domain
+    << false
+}
+
+pub fn resolve_executable_path(spec &UpdaterSpec, install_dir_override &string) string {
+    _ := spec
+    _ := install_dir_override
+    << ""
+}
+
+pub fn is_macos_app_bundle(spec &UpdaterSpec) bool {
+    _ := spec
+    << false
+}
+
+pub fn has_rollback_backup(spec &UpdaterSpec, install_dir_override &string) bool {
+    _ := spec
+    _ := install_dir_override
+    << false
+}
+
+pub fn check_sync(
+    spec &UpdaterSpec,
+    requested_tag &string,
+    url_override &string,
+    cfg_mirror &string,
+    want_app_bundle bool,
+    allow_insecure_http bool,
+    out_err $&string
+) UpdateInfo {
+    _ := requested_tag
+    _ := url_override
+    _ := cfg_mirror
+    _ := want_app_bundle
+    _ := allow_insecure_http
+    *out_err = "self-update is unavailable on freestanding xuos target"
+    << empty_update_info(&spec.current_version)
+}
+
+pub fn apply_sync(
+    spec &UpdaterSpec,
+    requested_tag &string,
+    url_override &string,
+    cfg_mirror &string,
+    install_dir_override &string,
+    want_app_bundle bool,
+    force bool,
+    allow_insecure_http bool,
+    out_err $&string
+) UpdateApplyResult {
+    _ := requested_tag
+    _ := url_override
+    _ := cfg_mirror
+    _ := install_dir_override
+    _ := want_app_bundle
+    _ := force
+    _ := allow_insecure_http
+    *out_err = "self-update is unavailable on freestanding xuos target"
+    << empty_update_apply_result(&spec.current_version)
+}
+
+pub fn rollback_sync(spec &UpdaterSpec, install_dir_override &string, out_err $&string) string {
+    _ := spec
+    _ := install_dir_override
+    *out_err = "self-update rollback is unavailable on freestanding xuos target"
+    << ""
+}
+
+pub fn task_start_check(t $&TaskHost, spec &UpdaterSpec, cfg_mirror &string, allow_insecure bool) bool {
+    _ := t
+    _ := spec
+    _ := cfg_mirror
+    _ := allow_insecure
+    << false
+}
+
+pub fn task_start_apply(t $&TaskHost, spec &UpdaterSpec, cfg_mirror &string, force bool, allow_insecure bool) bool {
+    _ := t
+    _ := spec
+    _ := cfg_mirror
+    _ := force
+    _ := allow_insecure
+    << false
+}
+
+pub fn task_start_rollback(t $&TaskHost, spec &UpdaterSpec) bool {
+    _ := t
+    _ := spec
+    << false
+}
+
+pub fn task_poll(t $&TaskHost) UpdateAsyncEvent {
+    << empty_update_event(&t.current_version)
+}
+
+pub fn run_cli(spec &UpdaterSpec, args &[]string, cfg_mirror &string) int {
+    _ := spec
+    _ := args
+    _ := cfg_mirror
+    << 1
+}
