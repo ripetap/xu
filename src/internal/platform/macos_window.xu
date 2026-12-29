@@ -755,7 +755,7 @@ pub fn be_window_close(id int) int {
         del := ffi.read_ptr(w, WR_DEL)
         if !ffi.is_null(nswin) {
             msg_v1p(nswin, "setDelegate:", ffi.null())
-            msg_v0(nswin, "orderOut:")
+            msg_v1p(nswin, "orderOut:", ffi.null())
             msg_v0(nswin, "close")
             objc_release(nswin)
         }
@@ -1305,6 +1305,7 @@ pub fn be_cursor_set_rgba(pixels &[]u8, w_px int, h_px int, hot_x int, hot_y int
         nsimg := c_msg_ptr_img_size(msg_send_fn(), nsimg_alloc, objc_sel("initWithCGImage:size:"), cgimg, NSSize{width: f64(w_px), height: f64(h_px)})
         nscur_alloc := msg0(objc_cls("NSCursor"), "alloc")
         nscur := c_msg_ptr_cur_img_hot(msg_send_fn(), nscur_alloc, objc_sel("initWithImage:hotSpot:"), nsimg, NSPoint{x: f64(hot_x), y: f64(hot_y)})
+        objc_release(nsimg)
         if !ffi.is_null(nscur) {
             b := win_blob()
             prev := ffi.read_ptr(b, WB_CUSTOM_CUR)

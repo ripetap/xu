@@ -71,5 +71,5 @@ pub fn msg_size_0(obj c_ptr, sel string) NSSize {
     unsafe { << c_msg_size_0_x64(msg_send_fn(), obj, objc_sel(sel)) }
 }
 pub fn msg_f64_0(obj c_ptr, sel string) f64 {
-    unsafe { << c_msg_f64_0_fpret(msg_send_fpret_fn(), obj, objc_sel(sel)) }
+    unsafe { << c_msg_f64_0_fpret(msg_send_fn(), obj, objc_sel(sel)) }
 }

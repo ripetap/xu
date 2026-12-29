@@ -20,7 +20,8 @@ pub fn be_gpu_texture_create(dev_id int, desc &GpuTextureDesc, byte_size int) in
         } else if desc.tex_type == TEX_TYPE_2D_ARRAY {
             doa = desc.depth_or_layers
         } else if desc.tex_type == TEX_TYPE_CUBE {
-            doa = desc.depth_or_layers * 6
+            doa = desc.depth_or_layers
+            if doa < 6 { doa = 6 }
         }
         $flags := 0
         $init_st := D12_ST_COMMON
@@ -90,6 +91,8 @@ pub fn be_gpu_texture_close(dev_id int, tex_id int) int {
         d12_lut_clear(ffi.read_ptr(d, D12D_TEX_LUT), LUT_TEX_MASK, tex_id, r)
         if ffi.is_null(prev) { ffi.write_ptr(d, D12D_TEXS, ffi.read_ptr(r, D12TR_NEXT)) } else { ffi.write_ptr(prev, D12TR_NEXT, ffi.read_ptr(r, D12TR_NEXT)) }
         if ffi.read_i64(r, D12TR_SWAP_PROXY) == 0 {
+            rtv_idx := ffi.read_i64(r, D12TR_RTV_IDX)
+            if rtv_idx > 0 { d12_free_rtv(d, rtv_idx - 1) }
             ffi.write_i64(d, D12D_STAT_TEXS, ffi.read_i64(d, D12D_STAT_TEXS) - 1)
             ffi.write_i64(d, D12D_STAT_TEX_BYTES, ffi.read_i64(d, D12D_STAT_TEX_BYTES) - ffi.read_i64(r, D12TR_BYTES))
             d12_defer_rel(d, ffi.read_ptr(r, D12TR_RES))
@@ -227,6 +230,14 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
                 ffi.write_u32(psd, ro + 20, u32(2)) // ONE
                 ffi.write_u32(psd, ro + 24, u32(6))
                 ffi.write_u32(psd, ro + 28, u32(1))
+            } else if bm == BLEND_PREMULTIPLIED {
+                ffi.write_u32(psd, ro, u32(1))
+                ffi.write_u32(psd, ro + 8, u32(2))  // ONE
+                ffi.write_u32(psd, ro + 12, u32(6)) // INV_SRC_ALPHA
+                ffi.write_u32(psd, ro + 16, u32(1)) // ADD
+                ffi.write_u32(psd, ro + 20, u32(2)) // ONE
+                ffi.write_u32(psd, ro + 24, u32(6)) // INV_SRC_ALPHA
+                ffi.write_u32(psd, ro + 28, u32(1)) // ADD
             } else if bm == BLEND_ADDITIVE {
                 ffi.write_u32(psd, ro, u32(1))
                 ffi.write_u32(psd, ro + 8, u32(5))
@@ -337,6 +348,12 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
         ffi.write_i64(r, D12PR_ID, id)
         ffi.write_ptr(r, D12PR_PSO, pso)
         ffi.write_i64(r, D12PR_TOPO, ia_topo)
+        for bi in 0:desc.vertex_buffers.len {
+            vb := desc.vertex_buffers[bi]
+            if vb.slot >= 0 && vb.slot < 16 && vb.pitch > 0 {
+                ffi.write_u32(r, D12PR_STRIDES + vb.slot * 4, u32(vb.pitch))
+            }
+        }
         ffi.write_ptr(r, D12PR_NEXT, ffi.read_ptr(d, D12D_PIPES))
         ffi.write_ptr(d, D12D_PIPES, r)
         d12_lut_set(ffi.read_ptr(d, D12D_PIPE_LUT), LUT_PIPE_MASK, id, r)
@@ -1146,14 +1163,14 @@ fn d12_flush_compute_sets(d c_ptr, cmd c_ptr) {
                     ffi.write_u32(ud, 0, u32(43)) // R32_TYPELESS
                     ffi.write_u32(ud, 4, u32(1))  // BUFFER
                     ffi.write_u32(ud, 16, u32((ffi.read_i64(rp, D12BR_SIZE) + 3) / 4))
-                    ffi.write_u32(ud, 28, u32(1)) // RAW
+                    ffi.write_u32(ud, 32, u32(1)) // D3D12_BUFFER_UAV_FLAG_RAW (after 8B CounterOffsetInBytes @ 24)
                     d12_create_uav(d12_vt(dev, 19), dev, ffi.read_ptr(rp, D12BR_RES), ffi.null(), ud, slot_cpu)
                 } else {
                     ffi.memset(ud, 0, 48)
                     ffi.write_u32(ud, 0, u32(43))
                     ffi.write_u32(ud, 4, u32(1))
                     ffi.write_u32(ud, 16, u32(1))
-                    ffi.write_u32(ud, 28, u32(1))
+                    ffi.write_u32(ud, 32, u32(1))
                     d12_create_uav(d12_vt(dev, 19), dev, dres, ffi.null(), ud, slot_cpu)
                 }
             }
@@ -1251,10 +1268,17 @@ pub fn be_gpu_render_bind_vertex_buffer(dev_id int, cmd_id int, slot int, buf_id
     unsafe {
         cl := ffi.read_ptr(cmd, D12CR_CL)
         d12_trans_buf(cl, bf, D12_ST_VB_CB)
+        sh := ffi.read_ptr(cmd, D12CR_SHADOW)
+        pid := ffi.read_i64(sh, D12SH_PIPE)
+        $stride := u32(0)
+        if slot >= 0 && slot < 16 {
+            p := d12_find_pipe(d, pid)
+            if !ffi.is_null(p) { stride = ffi.read_u32(p, D12PR_STRIDES + slot * 4) }
+        }
         vw := ffi.calloc(16)
         ffi.write_u64(vw, 0, ffi.read_u64(bf, D12BR_GPUVA) + u64(offset))
         ffi.write_u32(vw, 8, u32(ffi.read_i64(bf, D12BR_SIZE) - offset))
-        ffi.write_u32(vw, 12, u32(0)) // StrideInBytes unused or updated from pipeline in full engine; 16B view
+        ffi.write_u32(vw, 12, stride)
         d12_cl_set_vb(d12_vt(cl, 44), cl, u32(slot), u32(1), vw)
         ffi.free(vw)
     }

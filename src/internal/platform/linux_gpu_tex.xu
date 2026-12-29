@@ -23,7 +23,8 @@ pub fn be_gpu_texture_create(dev_id int, desc &GpuTextureDesc, byte_size int) in
             layers = desc.depth_or_layers
         } else if desc.tex_type == TEX_TYPE_CUBE {
             cflags = u32(0x10)
-            layers = desc.depth_or_layers * 6
+            layers = desc.depth_or_layers
+            if layers < 6 { layers = 6 }
         }
         $u := 0x3 | 0x4 // TRANSFER_SRC | TRANSFER_DST | SAMPLED
         if (desc.usage & TEX_COLOR_TARGET) != 0 { u = u | 0x10 }

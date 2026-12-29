@@ -204,13 +204,14 @@ const D12HR_SBUFS = 40
 const D12HR_NEXT = 48
 const D12HR_REC_SIZE = 56
 
-// Pipeline record (48 bytes)
+// Pipeline record (104 bytes: stores 16 vertex buffer strides at +32..+95)
 const D12PR_ID = 0
 const D12PR_PSO = 8
 const D12PR_IS_COMP = 16
 const D12PR_TOPO = 24
-const D12PR_NEXT = 32
-const D12PR_REC_SIZE = 40
+const D12PR_STRIDES = 32   // 16 x u32 StrideInBytes
+const D12PR_NEXT = 96
+const D12PR_REC_SIZE = 104
 
 // Swapchain record (96 bytes)
 const D12SW_ID = 0
@@ -582,21 +583,21 @@ fn d12_find_fence(d c_ptr, id int) c_ptr {
 }
 
 fn d12_dxgi_format(fmt int) int {
-    if fmt == 1 { << 71 }  // BC1_UNORM
-    if fmt == 2 { << 72 }  // BC1_SRGB
-    if fmt == 3 { << 61 }  // R8_UNORM
-    if fmt == 4 { << 49 }  // R8G8_UNORM
+    if fmt == 1 { << 61 }  // R8_UNORM
+    if fmt == 2 { << 49 }  // R8G8_UNORM
+    if fmt == 3 { << 28 }  // R8G8B8A8_UNORM
+    if fmt == 4 { << 29 }  // R8G8B8A8_UNORM_SRGB
     if fmt == 5 { << 87 }  // B8G8R8A8_UNORM
-    if fmt == 6 { << 28 }  // R8G8B8A8_UNORM
-    if fmt == 7 { << 29 }  // R8G8B8A8_UNORM_SRGB
-    if fmt == 8 { << 91 }  // B8G8R8A8_UNORM_SRGB
-    if fmt == 9 { << 54 }  // R16_FLOAT
-    if fmt == 10 { << 34 } // R16G16_FLOAT
-    if fmt == 11 { << 10 } // R16G16B16A16_FLOAT
+    if fmt == 6 { << 91 }  // B8G8R8A8_UNORM_SRGB
+    if fmt == 7 { << 54 }  // R16_FLOAT
+    if fmt == 8 { << 34 }  // R16G16_FLOAT
+    if fmt == 9 { << 10 }  // R16G16B16A16_FLOAT
+    if fmt == 10 { << 41 } // R32_FLOAT
+    if fmt == 11 { << 16 } // R32G32_FLOAT
     if fmt == 12 { << 2 }  // R32G32B32A32_FLOAT
     if fmt == 13 { << 40 } // D32_FLOAT
-    if fmt == 14 { << 74 } // BC2_UNORM
-    if fmt == 15 { << 75 } // BC2_SRGB
+    if fmt == 14 { << 71 } // BC1_UNORM
+    if fmt == 15 { << 72 } // BC1_SRGB
     if fmt == 16 { << 77 } // BC3_UNORM
     if fmt == 17 { << 78 } // BC3_SRGB
     if fmt == 18 { << 83 } // BC5_UNORM
@@ -1309,6 +1310,14 @@ pub fn be_gpu_close(dev_id int) int {
                 ffi.free(cr)
                 cr = nxt
             }
+        }
+        $sw := ffi.read_ptr(d, D12D_SWAPS)
+        while !ffi.is_null(sw) {
+            nxt := ffi.read_ptr(sw, D12SW_NEXT)
+            d12_swap_drop_bufs(d, sw)
+            d12_rel(ffi.read_ptr(sw, D12SW_SC3))
+            ffi.free(sw)
+            sw = nxt
         }
         $p := ffi.read_ptr(d, D12D_PIPES)
         while !ffi.is_null(p) {

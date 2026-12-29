@@ -51,6 +51,8 @@ const WF_REL_DC = 312
 const WF_STRETCH_DIB = 320
 const WF_WIN_RECT = 328
 const WF_GET_DPI = 336
+const WB_CUR_VISIBLE = 344
+const WB_CUR_INIT = 352
 const WF_SIZE = 384
 
 // Window record offsets
@@ -150,7 +152,12 @@ extern "C" {
 pub fn win_blob() c_ptr {
     unsafe {
         p := platform_hub_slot(HUB_WIN, WF_SIZE)
-        if !ffi.is_null(p) { _ := atomic_cas(ffi.offset(p, WB_NEXT_ID), 0, 1) }
+        if !ffi.is_null(p) {
+            _ := atomic_cas(ffi.offset(p, WB_NEXT_ID), 0, 1)
+            if atomic_cas(ffi.offset(p, WB_CUR_INIT), 0, 1) {
+                ffi.write_i64(p, WB_CUR_VISIBLE, 1)
+            }
+        }
         << p
     }
 }
@@ -591,8 +598,8 @@ pub fn be_window_state(id int) WindowSnapshot {
             close_requested: false, minimized: false, maximized: false, visible: false, focused: false, bordered: false, resizable: false}
     }
     unsafe {
-        lw := ffi.read_i64(w, WWR_W)
-        lh := ffi.read_i64(w, WWR_H)
+        pw := ffi.read_i64(w, WWR_W)
+        ph := ffi.read_i64(w, WWR_H)
         $scale := 1.0
         b := win_blob()
         dpi_fn := ffi.read_ptr(b, WF_GET_DPI)
@@ -601,10 +608,10 @@ pub fn be_window_state(id int) WindowSnapshot {
             dpi := int(w32_get_dpi(dpi_fn, hwnd))
             if dpi >= 96 { scale = f64(dpi) / 96.0 }
         }
-        $pw := int(f64(lw) * scale)
-        $ph := int(f64(lh) * scale)
-        if pw < 1 && lw > 0 { pw = lw }
-        if ph < 1 && lh > 0 { ph = lh }
+        $lw := int(f64(pw) / scale)
+        $lh := int(f64(ph) / scale)
+        if lw < 1 && pw > 0 { lw = pw }
+        if lh < 1 && ph > 0 { lh = ph }
         << WindowSnapshot{
             width: lw, height: lh, pixel_width: pw, pixel_height: ph, scale: scale,
             close_requested: ffi.read_i64(w, WWR_CLOSE_REQ) != 0,
@@ -917,9 +924,14 @@ pub fn be_cursor_set_visible(visible bool) int {
     if !win_ensure() { << 0 }
     unsafe {
         b := win_blob()
-        $s := i32(0)
-        if visible { s = i32(1) }
-        _ := w32_show_cur(ffi.read_ptr(b, WF_SHOW_CUR), s)
+        was := ffi.read_i64(b, WB_CUR_VISIBLE) != 0
+        if visible && !was {
+            _ := w32_show_cur(ffi.read_ptr(b, WF_SHOW_CUR), i32(1))
+            ffi.write_i64(b, WB_CUR_VISIBLE, 1)
+        } else if !visible && was {
+            _ := w32_show_cur(ffi.read_ptr(b, WF_SHOW_CUR), i32(0))
+            ffi.write_i64(b, WB_CUR_VISIBLE, 0)
+        }
     }
     << 0
 }

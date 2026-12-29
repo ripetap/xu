@@ -1613,6 +1613,30 @@ pub fn be_gpu_close(dev_id int) int {
         vk_flush_pending_defers(d, u64(0))
         vk_reclaim_deferred(d)
 
+        $sw := ffi.read_ptr(d, VD_SWAPS)
+        while !ffi.is_null(sw) {
+            nxt := ffi.read_ptr(sw, VSW_NEXT)
+            cnt := ffi.read_i64(sw, VSW_IMG_CNT)
+            views := ffi.read_ptr(sw, VSW_VIEWS)
+            for i in 0:cnt {
+                if !ffi.is_null(views) { vk_destroy_res(ffi.read_ptr(d, VF_DESTROY_VIEW), dev, ffi.read_u64(views, i * 8), ffi.null()) }
+            }
+            if !ffi.is_null(views) { ffi.free(views) }
+            imgs := ffi.read_ptr(sw, VSW_IMGS)
+            if !ffi.is_null(imgs) { ffi.free(imgs) }
+            lays := ffi.read_ptr(sw, VSW_LAYOUTS)
+            if !ffi.is_null(lays) { ffi.free(lays) }
+            vk_destroy_res(ffi.read_ptr(d, VF_WSI_DESTROY_SW), dev, ffi.read_u64(sw, VSW_SW), ffi.null())
+            vk_destroy_res(ffi.read_ptr(d, VF_WSI_DESTROY_SURF), ffi.read_ptr(d, VD_INST), ffi.read_u64(sw, VSW_SURF), ffi.null())
+            ffi.free(sw)
+            sw = nxt
+        }
+        $fd := ffi.read_ptr(d, VD_FREE_DEFERS)
+        while !ffi.is_null(fd) {
+            nxt := ffi.read_ptr(fd, VDF_NEXT)
+            ffi.free(fd)
+            fd = nxt
+        }
         $df := ffi.read_ptr(d, VD_DEFER_HEAD)
         while !ffi.is_null(df) {
             nxt := ffi.read_ptr(df, VDF_NEXT)

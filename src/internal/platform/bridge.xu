@@ -160,7 +160,8 @@ pub fn window_text(id int, action int) int {
 }
 
 pub fn window_text_area(id int, area &[]int) int {
-    if area.len != 4 { << fail("text area requires four values") }
+    if area.len == 0 { << be_window_set_text_area(id, 0, 0, 1, 16) }
+    if area.len != 4 && area.len != 5 { << fail("text area requires zero, four, or five values") }
     << be_window_set_text_area(id, area[0], area[1], area[2], area[3])
 }
 

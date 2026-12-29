@@ -62,7 +62,8 @@ const LWL_CONNECT = 376
 const LWL_DISCONNECT = 384
 const LWL_DISPATCH_PEND = 392
 const LWL_FLUSH = 400
-const LWL_BLOB_SIZE = 832
+const LX_FREE_CUR = 832
+const LWL_BLOB_SIZE = 840
 
 // Window record offsets
 const LWR_ID = 0
@@ -151,6 +152,7 @@ extern "C" {
     fn lx_raise_win(fp c_ptr, d c_ptr, w u64) c_int = dynamic
     fn lx_create_font_cur(fp c_ptr, d c_ptr, shape u32) u64 = dynamic
     fn lx_define_cur(fp c_ptr, d c_ptr, w u64, cur u64) c_int = dynamic
+    fn lx_free_cur(fp c_ptr, d c_ptr, cur u64) c_int = dynamic
     fn lx_grab_ptr(fp c_ptr, d c_ptr, w u64, owner u8, mask u32, pmode c_int, kmode c_int, confine u64, cur u64, time u64) c_int = dynamic
     fn lx_ungrab_ptr(fp c_ptr, d c_ptr, time u64) c_int = dynamic
     fn lx_create_gc(fp c_ptr, d c_ptr, draw u64, mask u64, vals c_ptr) c_ptr = dynamic
@@ -233,6 +235,7 @@ pub fn linux_ensure_display() bool {
             ffi.write_ptr(b, LX_RAISE_WIN, ffi.dlsym(x11, &"XRaiseWindow"))
             ffi.write_ptr(b, LX_DEFINE_CUR, ffi.dlsym(x11, &"XDefineCursor"))
             ffi.write_ptr(b, LX_CREATE_FONT_CUR, ffi.dlsym(x11, &"XCreateFontCursor"))
+            ffi.write_ptr(b, LX_FREE_CUR, ffi.dlsym(x11, &"XFreeCursor"))
             ffi.write_ptr(b, LX_GRAB_PTR, ffi.dlsym(x11, &"XGrabPointer"))
             ffi.write_ptr(b, LX_UNGRAB_PTR, ffi.dlsym(x11, &"XUngrabPointer"))
             ffi.write_ptr(b, LX_CHANGE_PROP, ffi.dlsym(x11, &"XChangeProperty"))
@@ -393,7 +396,7 @@ pub fn be_window_open(cfg &WindowConfig) int {
     if mobile_host_is_android() {
         unsafe {
             b := linux_blob()
-            w := ffi.calloc(LWR_SIZE)
+            w := ffi.calloc(LWR_WL_TOTAL_SIZE)
             if ffi.is_null(w) { << fail("window record allocation failed") }
             id := ffi.read_i64(b, LW_NEXT_ID)
             ffi.write_i64(b, LW_NEXT_ID, id + 1)
@@ -461,7 +464,7 @@ pub fn be_window_open(cfg &WindowConfig) int {
         gc := lx_create_gc(ffi.read_ptr(b, LX_CREATE_GC), dpy, xwin, u64(0), ffi.null())
         _ := lx_flush(ffi.read_ptr(b, LX_FLUSH), dpy)
 
-        w := ffi.calloc(LWR_SIZE)
+        w := ffi.calloc(LWR_WL_TOTAL_SIZE)
         id := ffi.read_i64(b, LW_NEXT_ID)
         ffi.write_i64(b, LW_NEXT_ID, id + 1)
         ffi.write_i64(w, LWR_ID, id)
@@ -617,9 +620,11 @@ pub fn be_window_pump() int {
                 ffi.write_f64(target, LWR_X, x)
                 ffi.write_f64(target, LWR_Y, y)
                 if btn == 4 || btn == 5 {
-                    $wy := 1.0
-                    if btn == 5 { wy = -1.0 }
-                    lx_push_ev(target, EVENT_WHEEL, 0, 0, 0, 0, 0, x, y, 0.0, wy, 0, 0, 0)
+                    if ev_type == 4 {
+                        $wy := 1.0
+                        if btn == 5 { wy = -1.0 }
+                        lx_push_ev(target, EVENT_WHEEL, 0, 0, 0, 0, 0, x, y, 0.0, wy, 0, 0, 0)
+                    }
                 } else {
                     $ek := EVENT_POINTER_UP
                     if ev_type == 4 { ek = EVENT_POINTER_DOWN }
@@ -710,8 +715,11 @@ pub fn be_window_state(id int) WindowSnapshot {
     unsafe {
         lw := ffi.read_i64(w, LWR_W)
         lh := ffi.read_i64(w, LWR_H)
-        $sc := ffi.read_i64(w, LWR_WL_SCALE)
-        if sc < 1 { sc = 1 }
+        $sc := 1
+        if ffi.read_i64(linux_blob(), LW_IS_WL) != 0 {
+            sc = ffi.read_i64(w, LWR_WL_SCALE)
+            if sc < 1 { sc = 1 }
+        }
         << WindowSnapshot{
             width: lw, height: lh, pixel_width: lw * sc, pixel_height: lh * sc, scale: f64(sc),
             close_requested: ffi.read_i64(w, LWR_CLOSE_REQ) != 0,
@@ -1084,6 +1092,10 @@ pub fn be_cursor_set_system(kind int) int {
             w = ffi.read_ptr(w, LWR_NEXT)
         }
         _ := lx_flush(ffi.read_ptr(b, LX_FLUSH), dpy)
+        fc := ffi.read_ptr(b, LX_FREE_CUR)
+        if !ffi.is_null(fc) && cur != u64(0) {
+            _ := lx_free_cur(fc, dpy, cur)
+        }
     }
     << 0
 }

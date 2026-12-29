@@ -952,6 +952,8 @@ fn lwl_free_shm_slot(b c_ptr, slot c_ptr) {
 
 pub fn lwl_close_window(b c_ptr, w c_ptr) {
     unsafe {
+        if ffi.read_ptr(b, LWL_PTR_WIN) == w { ffi.write_ptr(b, LWL_PTR_WIN, ffi.null()) }
+        if ffi.read_ptr(b, LWL_KB_WIN) == w { ffi.write_ptr(b, LWL_KB_WIN, ffi.null()) }
         lwl_free_shm_slot(b, ffi.read_ptr(w, LWR_WL_SHM_0))
         lwl_free_shm_slot(b, ffi.read_ptr(w, LWR_WL_SHM_1))
         dec := ffi.read_ptr(w, LWR_WL_DECOR)

@@ -210,7 +210,7 @@ pub fn be_gpu_graphics_pipeline_create(dev_id int, desc &GpuGraphicsPipelineDesc
             if bm == BLEND_ALPHA || bm == BLEND_PREMULTIPLIED || bm == BLEND_ADDITIVE {
                 ffi.write_u32(cb_atts, off, u32(1))
                 $srgb := u32(6) // SRC_ALPHA
-                if bm == BLEND_PREMULTIPLIED || bm == BLEND_ADDITIVE { srgb = u32(1) }
+                if bm == BLEND_PREMULTIPLIED { srgb = u32(1) }
                 $drgb := u32(7) // ONE_MINUS_SRC_ALPHA
                 if bm == BLEND_ADDITIVE { drgb = u32(1) }
                 ffi.write_u32(cb_atts, off + 4, srgb)
@@ -874,7 +874,10 @@ fn vk_transition_tex(d c_ptr, cb c_ptr, tx c_ptr, new_l int) {
         $layers := 1
         tt := ffi.read_i64(tx, VTR_TYPE)
         if tt == TEX_TYPE_2D_ARRAY { layers = ffi.read_i64(tx, VTR_DEPTH) }
-        else if tt == TEX_TYPE_CUBE { layers = ffi.read_i64(tx, VTR_DEPTH) * 6 }
+        else if tt == TEX_TYPE_CUBE {
+            layers = ffi.read_i64(tx, VTR_DEPTH)
+            if layers < 6 { layers = 6 }
+        }
         vk_cmd_img_barrier(d, cb, ffi.read_u64(tx, VTR_IMG), asp, u32(old_l), u32(new_l), 0, ffi.read_i64(tx, VTR_LEVELS), 0, layers)
         ffi.write_i64(tx, VTR_LAYOUT, new_l)
     }
