@@ -1,0 +1,267 @@
+@main
+
+#encoding/json
+#errors
+#os
+#os/exec
+#path/filepath
+#strings
+
+fn print_inspect_help() {
+    println("Usage: xu-setup inspect <INSTALLER_PATH> [--verify] [--json]")
+    println("")
+    println("Inspect metadata, compression stats, and integrity of a packaged installer.")
+    println("Supports XUPACK02 binaries (.exe / ELF / Mach-O), macOS .app / .pkg / .dmg, and XUPACK01.")
+}
+
+fn pkg_json_esc(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        c := s[i] & 255
+        if c == 34 { out.push_str("\\\"") }
+        else if c == 92 { out.push_str("\\\\") }
+        else if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else { out.push_byte(c) }
+    }
+    << out
+}
+
+fn pkg_detect_special_format(path &string) string {
+    if is_dir(path) { << "" }
+    info := os_stat(path + "") >>> (err) { << "" }
+    fd := os_open(path + "", os.O_RDONLY) >>> (err) { << "" }
+    if info.size >= 4 {
+        head := os_fd_read(fd, 4) >>> (err) {
+            setup_close_fd(fd)
+            << ""
+        }
+        if head == "xar!" {
+            setup_close_fd(fd)
+            << "macos-pkg"
+        }
+    }
+    if info.size >= 512 {
+        os_fd_seek(fd, info.size - 512, 0) >>> (err) {
+            setup_close_fd(fd)
+            << ""
+        }
+        foot := os_fd_read(fd, 4) >>> (err) { << "" }
+        if foot == "koly" {
+            setup_close_fd(fd)
+            << "macos-dmg"
+        }
+    }
+    setup_close_fd(fd)
+    << ""
+}
+
+fn pkg_try_run_cmd_status(cmd &exec.Cmd) string {
+    _ := cmd.combined_output() >>> (err) { << err.msg() }
+    << ""
+}
+
+fn pkg_try_mktemp(pattern string) string {
+    << os.mkdir_temp(os.temp_dir(), pattern) >>> (err) { << "" }
+}
+
+fn pkg_try_verify_archive(data &string, compression &string, expected_sha256 &string, out_count $&int) string {
+    cnt := pkg_verify_payload_bytes(data, compression, expected_sha256) >>> (err) { << err.msg() }
+    *out_count = cnt
+    << ""
+}
+
+fn run_setup_inspect(args []string) int {
+    $target := ""
+    $verify := false
+    $as_json := false
+    for i in 0:args.len {
+        a := args[i]
+        if a == "-h" || a == "--help" {
+            print_inspect_help()
+            << 0
+        }
+        if a == "--verify" { verify = true }
+        else if a == "--json" { as_json = true }
+        else if strings.has_prefix(&a, "-") {
+            eprintln("xu-setup inspect: unknown option '" + a + "'")
+            << 1
+        } else if target.len == 0 {
+            target = a + ""
+        } else {
+            eprintln("xu-setup inspect: unexpected extra argument '" + a + "'")
+            << 1
+        }
+    }
+    if target.len == 0 {
+        eprintln("xu-setup inspect: missing installer path")
+        eprintln("run 'xu-setup inspect --help' for usage")
+        << 1
+    }
+    abs_path := filepath.abs(&target) >>> (err) {
+        eprintln("xu-setup inspect: " + err.msg())
+        << 1
+    }
+    if !path_exists(&abs_path) {
+        eprintln("xu-setup inspect: path not found: " + abs_path)
+        << 1
+    }
+
+    env := pkg_inspect_file(&abs_path)
+    if !env.found {
+        special := pkg_detect_special_format(&abs_path)
+        if special.len == 0 {
+            eprintln("xu-setup inspect: not a recognized xu-setup package: " + abs_path)
+            << 1
+        }
+        info := os_stat(abs_path) >>> (err) {
+            eprintln("xu-setup inspect: " + err.msg())
+            << 1
+        }
+        $v_status := "skipped"
+        $v_ok := true
+        if verify {
+            if special == "macos-dmg" && pkg_tool_exists("hdiutil") {
+                $cmd := exec.command("hdiutil", "verify", abs_path + "")
+                err_msg := pkg_try_run_cmd_status(&cmd)
+                if err_msg.len > 0 {
+                    v_status = "FAILED: " + err_msg
+                    v_ok = false
+                } else {
+                    v_status = "OK"
+                }
+            } else if special == "macos-pkg" && pkg_tool_exists("pkgutil") {
+                tmp := pkg_try_mktemp("xu-pkg-verify-")
+                if tmp.len == 0 {
+                    v_status = "FAILED: cannot create temp dir"
+                    v_ok = false
+                } else {
+                    exp_dir := tmp + "/expanded"
+                    $cmd := exec.command("pkgutil", "--expand-full", abs_path + "", exp_dir + "")
+                    err_msg := pkg_try_run_cmd_status(&cmd)
+                    if err_msg.len > 0 {
+                        v_status = "FAILED: " + err_msg
+                        v_ok = false
+                    } else {
+                        inner := exp_dir + "/Scripts/Setup.app"
+                        if is_dir(&inner) {
+                            inner_env := pkg_inspect_file(&inner)
+                            if inner_env.found {
+                                $pd_err := ""
+                                pd := pkg_read_payload_from_envelope_checked(&inner_env, &inner, $&pd_err)
+                                if pd_err.len > 0 {
+                                    v_status = "FAILED: " + pd_err
+                                    v_ok = false
+                                } else {
+                                    $vc := 0
+                                    verr := pkg_try_verify_archive(&pd, &inner_env.manifest.compression, &inner_env.manifest.payload_sha256, $&vc)
+                                    if verr.len > 0 {
+                                        v_status = "FAILED: " + verr
+                                        v_ok = false
+                                    }
+                                }
+                            }
+                        }
+                        if v_ok { v_status = "OK" }
+                    }
+                    setup_remove_all(&tmp)
+                }
+            } else {
+                v_status = "unavailable on host OS"
+            }
+        }
+        if as_json {
+            println("{\"format\":\"" + special + "\",\"path\":\"" + pkg_json_esc(&abs_path) + "\",\"size\":" + str(info.size) + ",\"verify\":\"" + pkg_json_esc(&v_status) + "\"}")
+        } else {
+            println("Format:      " + special)
+            println("Path:        " + abs_path)
+            println("Size:        " + pkg_format_bytes(info.size))
+            if verify { println("Verify:      " + v_status) }
+        }
+        if !v_ok { << 1 }
+        << 0
+    }
+
+    if env.kind == "xupack01" {
+        if as_json {
+            println("{\"format\":\"XUPACK01\",\"path\":\"" + pkg_json_esc(&abs_path) + "\",\"payload_offset\":" + str(env.payload_offset) + ",\"payload_len\":" + str(env.payload_len) + "}")
+        } else {
+            println("Format:      XUPACK01 (legacy Xu SDK offline installer)")
+            println("Path:        " + abs_path)
+            println("Stub size:   " + pkg_format_bytes(env.stub_len))
+            println("Payload:     " + pkg_format_bytes(env.payload_len) + " (offset " + str(env.payload_offset) + ")")
+        }
+        << 0
+    }
+
+    m := &env.manifest
+    $v_status := "skipped"
+    $v_ok := true
+    $verified_entries := 0
+    if verify {
+        $payload_data := ""
+        $p_err := ""
+        payload_data = pkg_read_payload_from_envelope_checked(&env, &abs_path, $&p_err)
+        if p_err.len > 0 {
+            v_status = "FAILED: " + p_err
+            v_ok = false
+        } else {
+            verr := pkg_try_verify_archive(&payload_data, &m.compression, &m.payload_sha256, $&verified_entries)
+            if verr.len > 0 {
+                v_status = "FAILED: " + verr
+                v_ok = false
+            } else {
+                v_status = "OK (" + str(verified_entries) + " archive entries)"
+            }
+        }
+    }
+
+    if as_json {
+        $j := "{"
+        j.push_str("\"format\":\"" + pkg_json_esc(&env.kind) + "\",")
+        j.push_str("\"name\":\"" + pkg_json_esc(&m.name) + "\",")
+        j.push_str("\"id\":\"" + pkg_json_esc(&m.id) + "\",")
+        j.push_str("\"version\":\"" + pkg_json_esc(&m.version) + "\",")
+        j.push_str("\"publisher\":\"" + pkg_json_esc(&m.publisher) + "\",")
+        j.push_str("\"target\":\"" + pkg_json_esc(&m.target) + "\",")
+        j.push_str("\"compression\":\"" + pkg_json_esc(&m.compression) + "\",")
+        j.push_str("\"compression_level\":" + str(m.compression_level) + ",")
+        j.push_str("\"payload_raw_size\":" + str(m.payload_raw_size) + ",")
+        j.push_str("\"payload_compressed_size\":" + str(env.payload_len) + ",")
+        j.push_str("\"file_count\":" + str(m.file_count) + ",")
+        j.push_str("\"icon_len\":" + str(env.icon_len) + ",")
+        j.push_str("\"sha256\":\"" + pkg_json_esc(&m.payload_sha256) + "\",")
+        j.push_str("\"verify\":\"" + pkg_json_esc(&v_status) + "\"")
+        j.push_str("}")
+        println(j)
+    } else {
+        println("Format:      XUPACK02 (" + env.kind + ")")
+        println("App:         " + m.name + " v" + m.version + " (" + m.id + ")")
+        if m.publisher.len > 0 { println("Publisher:   " + m.publisher) }
+        if m.description.len > 0 { println("Description: " + m.description) }
+        println("Target:      " + m.target)
+        println("Compression: " + m.compression + " level " + str(m.compression_level) + "  " + pkg_format_ratio(m.payload_raw_size, env.payload_len))
+        println("Files:       " + str(m.file_count))
+        if env.icon_len > 0 { println("Icon:        embedded (" + pkg_format_bytes(env.icon_len) + ")") }
+        else { println("Icon:        none (monogram fallback)") }
+        if m.app_bundle.len > 0 { println("App bundle:  " + m.app_bundle) }
+        if m.bins.len > 0 {
+            $bcopy := []string{}
+            for bi in 0:m.bins.len { bcopy.push(m.bins[bi] + "") }
+            println("Bins:        " + strings.join(bcopy, ", "))
+        }
+        println("PATH:        " + str(m.add_to_path) + " (dir: " + pkg_effective_path_dir(m) + ")")
+        println("Shortcuts:   " + str(m.shortcuts) + " (desktop: " + str(m.desktop_shortcut) + ")")
+        if m.env.len > 0 {
+            $ek := []string{}
+            for ei in 0:m.env.len { ek.push(m.env[ei].key + "=" + m.env[ei].val) }
+            println("Env:         " + strings.join(ek, ", "))
+        }
+        println("SHA-256:     " + m.payload_sha256)
+        if m.created_by.len > 0 { println("Created by:  " + m.created_by) }
+        if verify { println("Verify:      " + v_status) }
+    }
+    if !v_ok { << 1 }
+    << 0
+}

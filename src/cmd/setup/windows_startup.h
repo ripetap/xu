@@ -40,6 +40,11 @@ static int xu_setup_startup(void) {
     int count = 0;
     wchar_t **args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return 1;
+    if (count > 1 && (!wcscmp(args[1], L"pack") || !wcscmp(args[1], L"init") ||
+                      !wcscmp(args[1], L"inspect") || !wcscmp(args[1], L"help"))) {
+        LocalFree(args);
+        return -1;
+    }
     BOOL all_users = FALSE, launch_only = FALSE, help = FALSE;
     for (int i = 1; i < count; ++i) {
         /* Values are data, including a prefix literally named '--all-users'. */

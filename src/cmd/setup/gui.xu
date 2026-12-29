@@ -21,12 +21,175 @@ const SETUP_STEP_FAILED = 3
 
 const SETUP_CMD_CANCEL = 9001
 
+struct SetupBrand {
+    is_app bool
+    app_id string
+    name string
+    description string
+    accent_r int
+    accent_g int
+    accent_b int
+    icon_png string
+    add_to_path bool
+    shortcuts bool
+    app_bundle string
+    env PkgEnvelope
+    modify_env bool
+    do_shortcuts bool
+}
+
+fn default_sdk_brand() SetupBrand {
+    << SetupBrand{
+        is_app: false,
+        app_id: "",
+        name: "Xu",
+        description: "Compiler, standard library, and CLI toolchain",
+        accent_r: 251,
+        accent_g: 113,
+        accent_b: 133,
+        icon_png: "",
+        add_to_path: true,
+        shortcuts: false,
+        app_bundle: "",
+        env: empty_pkg_envelope(),
+        modify_env: true,
+        do_shortcuts: false
+    }
+}
+
+fn pkg_clone_manifest(m &PkgManifest) PkgManifest {
+    $files := []PkgFileEntry{}
+    for i in 0:m.files.len {
+        files.push(PkgFileEntry{src: m.files[i].src + "", dst: m.files[i].dst + "", exec: m.files[i].exec})
+    }
+    $bins := []string{}
+    for i in 0:m.bins.len { bins.push(m.bins[i] + "") }
+    $env_list := []PkgEnvEntry{}
+    for i in 0:m.env.len {
+        env_list.push(PkgEnvEntry{key: m.env[i].key + "", val: m.env[i].val + ""})
+    }
+    << PkgManifest{
+        name: m.name + "",
+        id: m.id + "",
+        version: m.version + "",
+        publisher: m.publisher + "",
+        description: m.description + "",
+        homepage: m.homepage + "",
+        license_file: m.license_file + "",
+        license_text: m.license_text + "",
+        icon_file: m.icon_file + "",
+        accent: m.accent + "",
+        target: m.target + "",
+        format: m.format + "",
+        compression: m.compression + "",
+        compression_level: m.compression_level,
+        source: m.source + "",
+        files: files,
+        app_bundle: m.app_bundle + "",
+        bins: bins,
+        path_dir: m.path_dir + "",
+        path_dir_set: m.path_dir_set,
+        add_to_path: m.add_to_path,
+        shortcuts: m.shortcuts,
+        desktop_shortcut: m.desktop_shortcut,
+        terminal: m.terminal,
+        app_category: m.app_category + "",
+        env: env_list,
+        prefix_macos: m.prefix_macos + "",
+        prefix_linux: m.prefix_linux + "",
+        prefix_windows_user: m.prefix_windows_user + "",
+        prefix_windows_system: m.prefix_windows_system + "",
+        payload_sha256: m.payload_sha256 + "",
+        payload_raw_size: m.payload_raw_size,
+        payload_compressed_size: m.payload_compressed_size,
+        file_count: m.file_count,
+        created_by: m.created_by + ""
+    }
+}
+
+fn pkg_clone_envelope(e &PkgEnvelope) PkgEnvelope {
+    << PkgEnvelope{
+        found: e.found,
+        kind: e.kind + "",
+        manifest: pkg_clone_manifest(&e.manifest),
+        manifest_raw: e.manifest_raw + "",
+        icon_png: e.icon_png + "",
+        payload_path: e.payload_path + "",
+        payload_offset: e.payload_offset,
+        payload_len: e.payload_len,
+        icon_offset: e.icon_offset,
+        icon_len: e.icon_len,
+        manifest_offset: e.manifest_offset,
+        manifest_len: e.manifest_len,
+        stub_len: e.stub_len,
+        section_base: e.section_base
+    }
+}
+
+fn pkg_brand_from_envelope(env &PkgEnvelope, modify_env bool, do_shortcuts bool) SetupBrand {
+    rgb := pkg_parse_hex_color(&env.manifest.accent)
+    $desc := env.manifest.description + ""
+    if desc.len == 0 { desc = env.manifest.name + " v" + env.manifest.version }
+    << SetupBrand{
+        is_app: true,
+        app_id: env.manifest.id + "",
+        name: env.manifest.name + "",
+        description: desc,
+        accent_r: rgb[0],
+        accent_g: rgb[1],
+        accent_b: rgb[2],
+        icon_png: env.icon_png + "",
+        add_to_path: env.manifest.add_to_path,
+        shortcuts: env.manifest.shortcuts,
+        app_bundle: env.manifest.app_bundle + "",
+        env: pkg_clone_envelope(env),
+        modify_env: modify_env,
+        do_shortcuts: do_shortcuts
+    }
+}
+
+fn pkg_try_add_icon_view(screen $&widgets.Screen, ready_event &ui.Event, icon_png &string) int {
+    ctx := draw.context_of(ready_event) >>> (err) { << -1 }
+    decoded := ctx.image_encoded(icon_png) >>> (err) { << -1 }
+    if decoded.width <= 0 || decoded.height <= 0 { << -1 }
+    id := screen.image_view(decoded) >>> (err) { << -1 }
+    _ := screen.set_image_radius(id, 13.0)
+    _ := screen.set_item_size(id, 52.0, 52.0)
+    << id
+}
+
+fn setup_initials_code(name &string) int {
+    trimmed := strings.trim_space(name)
+    if trimmed.len == 0 { << 65 }
+    $c0 := trimmed[0] & 255
+    if c0 >= 97 && c0 <= 122 { c0 -= 32 }
+    $c1 := 0
+    if trimmed.len >= 2 {
+        $b := trimmed[1] & 255
+        if b >= 97 && b <= 122 { b -= 32 }
+        if (b >= 65 && b <= 90) || (b >= 48 && b <= 57) { c1 = b }
+    }
+    << c0 * 256 + c1
+}
+
+fn setup_decode_initials(code int) string {
+    if code <= 0 { << "A" }
+    c0 := (code / 256) & 255
+    c1 := code & 255
+    $s := ""
+    if c0 > 0 { s.push_byte(c0) }
+    if c1 > 0 { s.push_byte(c1) }
+    if s.len == 0 { << "A" }
+    << s
+}
+
 struct SetupLaunch {
     target string
     self_exe string
     version string
     all_users bool
     auto_start bool
+    brand SetupBrand
 }
 
 struct SetupModel {
@@ -64,6 +227,7 @@ struct SetupModel {
     target string
     self_exe string
     version string
+    brand SetupBrand
     notices chan SetupNotice
 }
 
@@ -90,7 +254,7 @@ fn setup_expanded_height() int {
     << 440
 }
 
-fn setup_styles() widgets.Styles {
+fn setup_styles(accent draw.Color) widgets.Styles {
     $styles := widgets.dark_styles()
     styles.background = draw.rgb(12,12,15)
     styles.font.size = 13.5
@@ -107,9 +271,9 @@ fn setup_styles() widgets.Styles {
     styles.button.palette.pressed = draw.rgb(20,20,25)
     styles.button.palette.disabled = draw.rgb(22,22,27)
     styles.button.palette.border = draw.rgb(56,56,66)
-    styles.button.palette.accent = draw.rgb(251,113,133)
+    styles.button.palette.accent = accent
     styles.button.palette.on_accent = draw.rgb(24,5,10)
-    styles.button.palette.focus = draw.rgb(251,113,133)
+    styles.button.palette.focus = accent
     styles.button.palette.foreground = draw.rgb(244,244,245)
     styles.button.palette.muted = draw.rgb(161,161,170)
     styles.checkbox.min_height = 34.0
@@ -119,9 +283,9 @@ fn setup_styles() widgets.Styles {
     styles.checkbox.palette.normal = draw.rgb(20,20,26)
     styles.checkbox.palette.hovered = draw.rgb(30,30,39)
     styles.checkbox.palette.border = draw.rgb(82,82,94)
-    styles.checkbox.palette.accent = draw.rgb(251,113,133)
+    styles.checkbox.palette.accent = accent
     styles.checkbox.palette.on_accent = draw.rgb(24,5,10)
-    styles.checkbox.palette.focus = styles.button.palette.focus
+    styles.checkbox.palette.focus = accent
     styles.checkbox.palette.foreground = draw.rgb(236,236,241)
     styles.checkbox.palette.muted = styles.button.palette.muted
     styles.input.min_height = 38.0
@@ -130,7 +294,7 @@ fn setup_styles() widgets.Styles {
     styles.input.palette.read_only = draw.rgb(12,12,16)
     styles.input.palette.hovered = draw.rgb(16,16,21)
     styles.input.palette.border = draw.rgb(42,42,51)
-    styles.input.palette.focus = styles.button.palette.focus
+    styles.input.palette.focus = accent
     styles.input.palette.invalid = draw.rgb(244,63,94)
     styles.input.palette.invalid_fill = draw.rgb(46,18,26)
     styles.input.palette.foreground = draw.rgb(228,228,231)
@@ -147,7 +311,7 @@ fn setup_styles() widgets.Styles {
     styles.progress.min_height = 6.0
     styles.progress.border_width = 0.0
     styles.progress.palette.normal = draw.rgb(34,34,42)
-    styles.progress.palette.accent = draw.rgb(251,113,133)
+    styles.progress.palette.accent = accent
     styles.progress.palette.invalid = draw.rgb(244,63,94)
     << styles
 }
@@ -163,16 +327,31 @@ fn setup_band_patch(styles &widgets.Styles) widgets.ControlStylePatch {
 }
 
 fn setup_primary_patch(styles &widgets.Styles) widgets.ControlStylePatch {
-    _ := styles
+    acc := styles.button.palette.accent
+    $hr := acc.r() + 22
+    if hr > 255 { hr = 255 }
+    $hg := acc.g() + 22
+    if hg > 255 { hg = 255 }
+    $hb := acc.b() + 22
+    if hb > 255 { hb = 255 }
+    $pr := acc.r() - 18
+    if pr < 0 { pr = 0 }
+    $pg := acc.g() - 18
+    if pg < 0 { pg = 0 }
+    $pb := acc.b() - 18
+    if pb < 0 { pb = 0 }
+    lum := acc.r() * 299 + acc.g() * 587 + acc.b() * 114
+    $fg := draw.rgb(24,5,10)
+    if lum < 120000 { fg = draw.rgb(244,244,245) }
     $p := widgets.control_style_patch()
     p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_HOVERED | widgets.STYLE_PATCH_PRESSED |
         widgets.STYLE_PATCH_FOREGROUND | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH |
         widgets.STYLE_PATCH_FONT_WEIGHT | widgets.STYLE_PATCH_RADIUS | widgets.STYLE_PATCH_SHADOW
-    p.normal = draw.rgb(251,113,133)
-    p.hovered = draw.rgb(253,164,175)
-    p.pressed = draw.rgb(244,63,94)
-    p.foreground = draw.rgb(24,5,10)
-    p.border = draw.rgb(251,113,133)
+    p.normal = acc
+    p.hovered = draw.rgb(hr, hg, hb)
+    p.pressed = draw.rgb(pr, pg, pb)
+    p.foreground = fg
+    p.border = acc
     p.border_width = 1.0
     p.font_weight = 600
     p.radius = 8.0
@@ -304,14 +483,18 @@ fn setup_accent_patch(color draw.Color) widgets.ControlStylePatch {
 }
 
 fn setup_paint_top_rule(ctx &widgets.PaintHookContext, styles &widgets.Styles, frame $&draw.Frame) string {
-    _ := styles
-    frame.fill_rect(ctx.bounds.x, ctx.bounds.y, ctx.bounds.width, 2.0, draw.rgb(225,57,72)) >>> (err) { << err.msg() }
+    acc := styles.button.palette.accent
+    frame.fill_rect(ctx.bounds.x, ctx.bounds.y, ctx.bounds.width, 2.0, acc) >>> (err) { << err.msg() }
     << ""
 }
 
 fn setup_paint_logo_tile(ctx &widgets.PaintHookContext, styles &widgets.Styles, frame $&draw.Frame) string {
-    _ := styles
     b := &ctx.bounds
+    if ctx.surface_state > 0 {
+        initials := setup_decode_initials(ctx.surface_state)
+        setup_monogram_logo(frame, b, &initials, styles.button.palette.accent) >>> (err) { << err.msg() }
+        << ""
+    }
     frame.fill_round_rect(b.x, b.y, b.width, b.height, 13.0, draw.rgb(24,24,31)) >>> (err) { << err.msg() }
     frame.stroke_round_rect(b.x + 0.5, b.y + 0.5, b.width - 1.0, b.height - 1.0, 13.0, draw.rgba(225,57,72,72), 1.0) >>> (err) { << err.msg() }
     inset := layout.Rect{x: b.x + 9.0,y: b.y + 9.0,width: b.width - 18.0,height: b.height - 18.0}
@@ -320,15 +503,15 @@ fn setup_paint_logo_tile(ctx &widgets.PaintHookContext, styles &widgets.Styles, 
 }
 
 fn setup_paint_step_dot(ctx &widgets.PaintHookContext, styles &widgets.Styles, frame $&draw.Frame) string {
-    _ := styles
+    acc := styles.button.palette.accent
     cx := ctx.bounds.x + ctx.bounds.width * 0.5
     cy := ctx.bounds.y + ctx.bounds.height * 0.5
     st := ctx.surface_state
     if st == SETUP_STEP_DONE {
         frame.fill_circle(cx, cy, 4.0, draw.rgb(52,211,153)) >>> (err) { << err.msg() }
     } else if st == SETUP_STEP_ACTIVE {
-        frame.fill_circle(cx, cy, 4.5, draw.rgba(251,113,133,56)) >>> (err) { << err.msg() }
-        frame.fill_circle(cx, cy, 3.0, draw.rgb(251,113,133)) >>> (err) { << err.msg() }
+        frame.fill_circle(cx, cy, 4.5, draw.rgba(acc.r(), acc.g(), acc.b(), 56)) >>> (err) { << err.msg() }
+        frame.fill_circle(cx, cy, 3.0, acc) >>> (err) { << err.msg() }
     } else if st == SETUP_STEP_FAILED {
         frame.fill_circle(cx, cy, 4.0, draw.rgb(244,63,94)) >>> (err) { << err.msg() }
     } else {
@@ -391,18 +574,28 @@ fn (m $&SetupModel) apply_stage_states(screen $&widgets.Screen, percent int, fin
 }
 
 fn (m $&SetupModel) sync_ready_copy(screen $&widgets.Screen, target &string, update_actions bool) int {
-    installed := setup_has_sdk(target)
-    $title := "Install Xu"
-    $subtitle := "Compiler, standard library, and CLI toolchain"
+    $installed := false
+    if m.brand.is_app { installed = setup_has_installed_app(target, &m.brand.app_id) }
+    else { installed = setup_has_sdk(target) }
+    $title := "Install " + m.brand.name
+    $subtitle := m.brand.description + ""
     $action := "Install"
     $hint := "Added to PATH"
+    if m.brand.is_app && (!m.brand.add_to_path || !m.brand.modify_env) {
+        hint = "Ready to install"
+    }
     $badge := "Ready"
     $badge_tone := widgets.BADGE_NEUTRAL
     if installed {
-        title = "Update Xu"
-        subtitle = "Updates your existing SDK in place"
+        title = "Update " + m.brand.name
+        if m.brand.is_app {
+            subtitle = "Updates your existing installation in place"
+            hint = "Existing installation detected"
+        } else {
+            subtitle = "Updates your existing SDK in place"
+            hint = "Existing SDK detected"
+        }
         action = "Update"
-        hint = "Existing SDK detected"
         badge = "Update"
         badge_tone = widgets.BADGE_INFO
     }
@@ -431,8 +624,10 @@ fn setup_add_step_item(screen $&widgets.Screen, parent int, text string) []int {
     << [dot_id, label_id]
 }
 
-fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, window ui.Window, has_window bool, launch &SetupLaunch) SetupModel {
-    styles := setup_styles()
+fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_event &ui.Event, window ui.Window, has_window bool, launch &SetupLaunch) SetupModel {
+    brand := &launch.brand
+    accent := draw.rgb(brand.accent_r, brand.accent_g, brand.accent_b)
+    styles := setup_styles(accent)
     appearance := widgets.screen_appearance(&styles, false) >>>
     screen.apply_appearance(&appearance) >>>
 
@@ -474,23 +669,42 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, window u
     screen.set_container_alignment(brand_row, layout.MAIN_START, layout.CROSS_CENTER) >>>
     screen.add_child(header_band, brand_row) >>>
 
-    logo_id := screen.group() >>>
-    screen.set_item_size(logo_id, 52.0, 52.0) >>>
-    screen.set_before_paint(logo_id, setup_paint_logo_tile) >>>
+    $logo_id := -1
+    if brand.is_app && brand.icon_png.len > 0 {
+        logo_id = pkg_try_add_icon_view(screen, ready_event, &brand.icon_png)
+    }
+    if logo_id < 0 {
+        logo_id = screen.group() >>>
+        screen.set_item_size(logo_id, 52.0, 52.0) >>>
+        if brand.is_app {
+            screen.set_surface_state(logo_id, setup_initials_code(&brand.name)) >>>
+        }
+        screen.set_before_paint(logo_id, setup_paint_logo_tile) >>>
+    }
     screen.add_child(brand_row, logo_id) >>>
 
-    installed := setup_has_sdk(&launch.target)
-    $title := "Install Xu"
-    $subtitle := "Compiler, standard library, and CLI toolchain"
+    $installed := false
+    if brand.is_app { installed = setup_has_installed_app(&launch.target, &brand.app_id) }
+    else { installed = setup_has_sdk(&launch.target) }
+    $title := "Install " + brand.name
+    $subtitle := brand.description + ""
     $action := "Install"
     $hint := "Added to PATH"
+    if brand.is_app && (!brand.add_to_path || !brand.modify_env) {
+        hint = "Ready to install"
+    }
     $badge_text := "Ready"
     $badge_tone := widgets.BADGE_NEUTRAL
     if installed {
-        title = "Update Xu"
-        subtitle = "Updates your existing SDK in place"
+        title = "Update " + brand.name
+        if brand.is_app {
+            subtitle = "Updates your existing installation in place"
+            hint = "Existing installation detected"
+        } else {
+            subtitle = "Updates your existing SDK in place"
+            hint = "Existing SDK detected"
+        }
         action = "Update"
-        hint = "Existing SDK detected"
         badge_text = "Update"
         badge_tone = widgets.BADGE_INFO
     }
@@ -625,11 +839,21 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, window u
     steps_row := screen.row(18.0) >>>
     screen.set_container_alignment(steps_row, layout.MAIN_START, layout.CROSS_CENTER) >>>
     screen.add_child(status_id, steps_row) >>>
-    s1 := setup_add_step_item(screen, steps_row, "Prepare")
-    s2 := setup_add_step_item(screen, steps_row, "Install SDK")
-    s3 := setup_add_step_item(screen, steps_row, "Configure PATH")
+    $step1_txt := "Prepare"
+    $step2_txt := "Install SDK"
+    $step3_txt := "Configure PATH"
+    $init_detail := "The SDK will be installed in the directory above."
+    if brand.is_app {
+        step1_txt = "Verify & extract"
+        step2_txt = "Install files"
+        step3_txt = "Integrate"
+        init_detail = brand.name + " will be installed in the directory above."
+    }
+    s1 := setup_add_step_item(screen, steps_row, step1_txt)
+    s2 := setup_add_step_item(screen, steps_row, step2_txt)
+    s3 := setup_add_step_item(screen, steps_row, step3_txt)
 
-    details_id := screen.text_area("The SDK will be installed in the directory above.") >>>
+    details_id := screen.text_area(init_detail) >>>
     screen.set_read_only(details_id, true) >>>
     screen.set_item_size(details_id, -1.0, 36.0) >>>
     screen.add_child(status_id, details_id) >>>
@@ -702,6 +926,7 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, window u
         target: launch.target + "",
         self_exe: launch.self_exe + "",
         version: launch.version + "",
+        brand: pkg_brand_from_envelope(&launch.brand.env, launch.brand.modify_env, launch.brand.do_shortcuts),
         notices: notices
     }
 }
@@ -759,7 +984,7 @@ fn (m $&SetupModel) browse(screen $&widgets.Screen) int {
     cur := strings.trim_space(&cur_raw)
     if cur.len > 0 { m.target = cur + "" }
     $opts := ui.file_dialog_options()
-    opts.title = "Select Xu installation directory"
+    opts.title = "Select " + m.brand.name + " installation directory"
     opts.directory = setup_existing_parent(&m.target)
     opts.multiple = false
     req := ui.select_folders_async(&m.identity, &opts) >>> (err) {
@@ -797,7 +1022,9 @@ fn (m $&SetupModel) handle_request(screen $&widgets.Screen, event &ui.Event) boo
 
 fn (m $&SetupModel) scope(screen $&widgets.Screen, all_users bool) int {
     if m.state == SETUP_INSTALLING || m.state == SETUP_COMPLETE { << 0 }
-    target := setup_scope_root(all_users) >>>
+    $target := ""
+    if m.brand.is_app { target = pkg_default_prefix(&m.brand.env.manifest, all_users) }
+    else { target = setup_scope_root(all_users) >>> }
     m.all_users = all_users
     screen.set_toggle_value(m.current_id, !all_users) >>>
     screen.set_toggle_value(m.every_id, all_users) >>>
@@ -840,9 +1067,15 @@ fn (m $&SetupModel) start(screen $&widgets.Screen) int {
     screen.set_badge_tone(m.badge_id, widgets.BADGE_INFO) >>>
     screen.set_text(m.primary_id, "Installing...") >>>
     screen.set_text(m.status_label_id, "Installing") >>>
-    preparing := SetupNotice{percent: 10,status: "Preparing SDK files...",finished: false,code: 0}
+    $prep_msg := "Preparing SDK files..."
+    if m.brand.is_app { prep_msg = "Preparing " + m.brand.name + " files..." }
+    preparing := SetupNotice{percent: 10,status: prep_msg,finished: false,code: 0}
     m.notice(screen, &preparing) >>>
-    xu setup_install_worker(m.target + "", m.self_exe + "", m.version + "", m.notices, m.all_users)
+    if m.brand.is_app {
+        xu setup_pkg_install_worker(pkg_clone_envelope(&m.brand.env), m.target + "", m.self_exe + "", m.notices, m.all_users, m.brand.modify_env, m.brand.do_shortcuts)
+    } else {
+        xu setup_install_worker(m.target + "", m.self_exe + "", m.version + "", m.notices, m.all_users)
+    }
     << 0
 }
 
@@ -991,11 +1224,11 @@ fn setup_process_notice(screen $&widgets.Screen, model $&SetupModel, notice &Set
     << 0
 }
 
-fn setup_run_scene(screen $&widgets.Screen, events chan ui.Event, identity ui.CanvasEvent, window ui.Window, launch &SetupLaunch) int {
+fn setup_run_scene(screen $&widgets.Screen, events chan ui.Event, identity ui.CanvasEvent, ready_event &ui.Event, window ui.Window, launch &SetupLaunch) int {
     height := f64(setup_base_height())
     screen.resize(580.0, height) >>>
     screen.set_min_size(540, int(height)) >>>
-    $model := setup_build_screen(screen, identity, window, true, launch) >>> (err) { >> errors.new("controls: " + err.msg()) }
+    $model := setup_build_screen(screen, identity, ready_event, window, true, launch) >>> (err) { >> errors.new("controls: " + err.msg()) }
     dispatcher := setup_dispatcher(&model, screen) >>>
     _ := screen.render() >>> (err) { >> errors.new("paint: " + err.msg()) }
     if launch.auto_start {
@@ -1072,7 +1305,7 @@ fn setup_scene(events chan ui.Event, launch &SetupLaunch) int {
     window := ui.Window{id: identity.window_id,generation: identity.generation,title: "",width: 580,height: height,
         content_kind: ui.CONTENT_DRAW,content_backend_id: identity.canvas_id,closed: 0}
     $screen := widgets.screen(&ready) >>>
-    setup_run_scene($&screen, events, identity, window, launch) >>> (err) {
+    setup_run_scene($&screen, events, identity, &ready, window, launch) >>> (err) {
         screen.dispose()
         >> err
     }
@@ -1092,7 +1325,15 @@ fn setup_scene_worker(events chan ui.Event, launch SetupLaunch, results chan int
 
 fn launch_gui_installer(target_dir string, platform string, self_exe string, req_version string, all_users bool, auto_start bool) int {
     _ := platform
-    << setup_launch_widgets(SetupLaunch{target: target_dir,self_exe: self_exe,version: req_version,all_users: all_users,auto_start: auto_start}) >>> (err) {
+    << setup_launch_widgets(SetupLaunch{target: target_dir,self_exe: self_exe,version: req_version,all_users: all_users,auto_start: auto_start,brand: default_sdk_brand()}) >>> (err) {
+        eprintln("xu-setup: Could not open the setup wizard: " + err.msg())
+        << 1
+    }
+}
+
+fn launch_pkg_gui_installer(env &PkgEnvelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
+    brand := pkg_brand_from_envelope(env, modify_env, do_shortcuts)
+    << setup_launch_widgets(SetupLaunch{target: target_dir,self_exe: self_exe,version: env.manifest.version + "",all_users: all_users,auto_start: auto_start,brand: brand}) >>> (err) {
         eprintln("xu-setup: Could not open the setup wizard: " + err.msg())
         << 1
     }
@@ -1101,7 +1342,9 @@ fn launch_gui_installer(target_dir string, platform string, self_exe string, req
 fn setup_launch_widgets(launch SetupLaunch) int {
     $app := ui.new_app()
     height := setup_base_height()
-    $window := app.open_content_window(ui.WindowOpts{title: "Xu Setup Wizard",width: 580,height: height}, ui.CONTENT_DRAW) >>>
+    $win_title := "Xu Setup Wizard"
+    if launch.brand.is_app { win_title = launch.brand.name + " Setup" }
+    $window := app.open_content_window(ui.WindowOpts{title: win_title,width: 580,height: height}, ui.CONTENT_DRAW) >>>
     window.command("minsize\t540\t" + str(height)) >>>
     results := chan int{cap: 1}
     xu setup_scene_worker(app.event_ch, launch, results)

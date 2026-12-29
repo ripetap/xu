@@ -1,0 +1,643 @@
+@main
+
+#encoding/xun
+#errors
+#os
+#os/exec
+#path/filepath
+#strings
+
+const LEDGER_FILENAME = ".xu-installed.xun"
+
+struct InstalledLedger {
+    found bool
+    id string
+    name string
+    version string
+    publisher string
+    target string
+    prefix string
+    all_users bool
+    path_dir string
+    path_added bool
+    app_bundle_dst string
+    env_keys []string
+    shortcut_files []string
+    arp_key string
+    managed_files []string
+}
+
+fn empty_installed_ledger() InstalledLedger {
+    << InstalledLedger{
+        found: false,
+        id: "",
+        name: "",
+        version: "",
+        publisher: "",
+        target: "",
+        prefix: "",
+        all_users: false,
+        path_dir: "",
+        path_added: false,
+        app_bundle_dst: "",
+        env_keys: []string{},
+        shortcut_files: []string{},
+        arp_key: "",
+        managed_files: []string{}
+    }
+}
+
+fn encode_installed_ledger(l &InstalledLedger) string {
+    $doc := xun.new_doc()
+    root := doc.add_dict(-1, "")
+    doc.set_root(root)
+    doc.add_str(root, "id", l.id + "")
+    doc.add_str(root, "name", l.name + "")
+    doc.add_str(root, "version", l.version + "")
+    if l.publisher.len > 0 { doc.add_str(root, "publisher", l.publisher + "") }
+    if l.target.len > 0 { doc.add_str(root, "target", l.target + "") }
+    doc.add_str(root, "prefix", l.prefix + "")
+    doc.add_bool(root, "all_users", l.all_users)
+    if l.path_dir.len > 0 { doc.add_str(root, "path_dir", l.path_dir + "") }
+    doc.add_bool(root, "path_added", l.path_added)
+    if l.app_bundle_dst.len > 0 { doc.add_str(root, "app_bundle_dst", l.app_bundle_dst + "") }
+    if l.arp_key.len > 0 { doc.add_str(root, "arp_key", l.arp_key + "") }
+    if l.env_keys.len > 0 {
+        ek := doc.add_list(root, "env_keys")
+        for i in 0:l.env_keys.len { doc.push_str(ek, l.env_keys[i] + "") }
+    }
+    if l.shortcut_files.len > 0 {
+        sf := doc.add_list(root, "shortcut_files")
+        for i in 0:l.shortcut_files.len { doc.push_str(sf, l.shortcut_files[i] + "") }
+    }
+    if l.managed_files.len > 0 {
+        mf := doc.add_list(root, "managed_files")
+        for i in 0:l.managed_files.len { doc.push_str(mf, l.managed_files[i] + "") }
+    }
+    << xun.encode(&doc)
+}
+
+fn read_installed_ledger(prefix &string) InstalledLedger {
+    $l := empty_installed_ledger()
+    path := prefix + "/" + LEDGER_FILENAME
+    if !path_exists(&path) { << l }
+    raw := os.read(path) >>> (err) { << l }
+    doc := xun.parse(&raw)
+    if !doc.ok() || !doc.is_dict(doc.root()) { << l }
+    root := doc.root()
+    l.found = true
+    $n := doc.get(root, "id")
+    if n >= 0 { l.id = doc.as_str(n) }
+    n = doc.get(root, "name")
+    if n >= 0 { l.name = doc.as_str(n) }
+    n = doc.get(root, "version")
+    if n >= 0 { l.version = doc.as_str(n) }
+    n = doc.get(root, "publisher")
+    if n >= 0 { l.publisher = doc.as_str(n) }
+    n = doc.get(root, "target")
+    if n >= 0 { l.target = doc.as_str(n) }
+    n = doc.get(root, "prefix")
+    if n >= 0 { l.prefix = doc.as_str(n) }
+    n = doc.get(root, "all_users")
+    if n >= 0 { l.all_users = doc.as_bool(n) }
+    n = doc.get(root, "path_dir")
+    if n >= 0 { l.path_dir = doc.as_str(n) }
+    n = doc.get(root, "path_added")
+    if n >= 0 { l.path_added = doc.as_bool(n) }
+    n = doc.get(root, "app_bundle_dst")
+    if n >= 0 { l.app_bundle_dst = doc.as_str(n) }
+    n = doc.get(root, "arp_key")
+    if n >= 0 { l.arp_key = doc.as_str(n) }
+    n = doc.get(root, "env_keys")
+    if n >= 0 && doc.is_list(n) {
+        cnt := doc.count(n)
+        for i in 0:cnt { l.env_keys.push(doc.as_str(doc.at(n, i))) }
+    }
+    n = doc.get(root, "shortcut_files")
+    if n >= 0 && doc.is_list(n) {
+        cnt := doc.count(n)
+        for i in 0:cnt { l.shortcut_files.push(doc.as_str(doc.at(n, i))) }
+    }
+    n = doc.get(root, "managed_files")
+    if n >= 0 && doc.is_list(n) {
+        cnt := doc.count(n)
+        for i in 0:cnt { l.managed_files.push(doc.as_str(doc.at(n, i))) }
+    }
+    << l
+}
+
+fn write_installed_ledger(prefix &string, l &InstalledLedger) int {
+    body := encode_installed_ledger(l)
+    os.write(prefix + "/" + LEDGER_FILENAME, body) >>>
+    << 0
+}
+
+fn setup_has_installed_app(prefix &string, app_id &string) bool {
+    l := read_installed_ledger(prefix)
+    if !l.found { << false }
+    if app_id.len == 0 { << true }
+    << l.id == *app_id
+}
+
+fn pkg_expand_env_val(raw &string, prefix &string) string {
+    dlr := string_from_byte(36)
+    << strings.replace_all(raw, dlr + "{PREFIX}", prefix + "")
+}
+
+fn pkg_safe_env_key(k &string) bool {
+    if k.len == 0 { << false }
+    for i in 0:k.len {
+        c := k[i] & 255
+        ok := (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+        if !ok { << false }
+    }
+    << true
+}
+
+fn pkg_resolve_path_entry(prefix &string, m &PkgManifest) string {
+    rel := pkg_effective_path_dir(m)
+    if rel.len == 0 { << prefix + "" }
+    cand := filepath.join([prefix + "", rel])
+    if is_dir(&cand) || m.path_dir_set || m.bins.len > 0 {
+        << cand
+    }
+    << ""
+}
+
+fn pkg_snippet_markers(app_id &string) []string {
+    safe := pkg_safe_filename_id(app_id)
+    << ["# >>> xu-setup:" + safe + " >>>", "# <<< xu-setup:" + safe + " <<<"]
+}
+
+fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedger) bool {
+    home := os.home_dir()
+    if home.len == 0 { << false }
+    markers := pkg_snippet_markers(&m.id)
+    dlr := string_from_byte(36)
+    dlr_path := dlr + "PATH"
+
+    $sh_block := "\n" + markers[0] + "\n"
+    $fish_block := "\n" + markers[0] + "\n"
+    $wrote_any := false
+
+    for i in 0:m.env.len {
+        k := m.env[i].key + ""
+        if !pkg_safe_env_key(&k) { -> }
+        v := pkg_expand_env_val(&m.env[i].val, prefix)
+        ev := shell_dquote_escape(&v)
+        sh_block.push_str("export " + k + "=\"" + ev + "\"\n")
+        fish_block.push_str("set -gx " + k + " \"" + ev + "\"\n")
+        ledger.env_keys.push(k)
+        wrote_any = true
+    }
+
+    if m.add_to_path {
+        p_entry := pkg_resolve_path_entry(prefix, m)
+        if p_entry.len > 0 {
+            ep := shell_dquote_escape(&p_entry)
+            sh_block.push_str("case \":" + dlr_path + ":\" in\n    *\":" + ep + ":\"*) ;;\n    *) export PATH=\"" + ep + ":" + dlr_path + "\" ;;\nesac\n")
+            fish_block.push_str("fish_add_path \"" + ep + "\"\n")
+            ledger.path_dir = pkg_effective_path_dir(m)
+            ledger.path_added = true
+            wrote_any = true
+        }
+    }
+    if !wrote_any { << true }
+    sh_block.push_str(markers[1] + "\n")
+    fish_block.push_str(markers[1] + "\n")
+
+    $candidates := [home + "/.zshrc", home + "/.bashrc", home + "/.bash_profile", home + "/.profile"]
+    $updated := 0
+    for i in 0:candidates.len {
+        rc := candidates[i]
+        if path_exists(&rc) {
+            content := setup_read_file(&rc)
+            new_content := upsert_snippet_block(&content, markers[0], markers[1], sh_block)
+            if new_content != content {
+                setup_write_file(&rc, &new_content)
+            }
+            updated += 1
+        }
+    }
+    if updated == 0 {
+        shell := os.getenv("SHELL")
+        $fallback_rc := home + "/.profile"
+        if strings.contains(&shell, "zsh") { fallback_rc = home + "/.zshrc" }
+        else if strings.contains(&shell, "bash") { fallback_rc = home + "/.bashrc" }
+        content := setup_read_file(&fallback_rc)
+        new_content := upsert_snippet_block(&content, markers[0], markers[1], sh_block)
+        setup_write_file(&fallback_rc, &new_content)
+    }
+
+    fish_cfg := home + "/.config/fish/config.fish"
+    if path_exists(&fish_cfg) {
+        fcontent := setup_read_file(&fish_cfg)
+        f_new := upsert_snippet_block(&fcontent, markers[0], markers[1], fish_block)
+        if f_new != fcontent {
+            setup_write_file(&fish_cfg, &f_new)
+        }
+    }
+    << true
+}
+
+fn clean_app_unix_env(app_id &string) {
+    home := os.home_dir()
+    if home.len == 0 { << }
+    markers := pkg_snippet_markers(app_id)
+    $files := [home + "/.zshrc", home + "/.bashrc", home + "/.bash_profile", home + "/.profile", home + "/.config/fish/config.fish"]
+    for i in 0:files.len {
+        rc := files[i]
+        if path_exists(&rc) {
+            content := setup_read_file(&rc)
+            cleaned := remove_snippet_block(&content, markers[0], markers[1])
+            if cleaned != content {
+                setup_write_file(&rc, &cleaned)
+            }
+        }
+    }
+}
+
+fn render_linux_desktop_entry(m &PkgManifest, exec_path &string, icon_path &string) string {
+    $out := "[Desktop Entry]\n"
+    out.push_str("Type=Application\n")
+    out.push_str("Version=1.0\n")
+    out.push_str("Name=" + m.name + "\n")
+    if m.description.len > 0 { out.push_str("Comment=" + m.description + "\n") }
+    $exec_line := exec_path + ""
+    if strings.contains(&exec_line, " ") { exec_line = "\"" + exec_line + "\"" }
+    out.push_str("Exec=" + exec_line + "\n")
+    if icon_path.len > 0 { out.push_str("Icon=" + *icon_path + "\n") }
+    $cat := m.app_category + ""
+    if cat.len == 0 { cat = "Utility" }
+    if !strings.has_suffix(&cat, ";") { cat.push_byte(59) }
+    out.push_str("Categories=" + cat + "\n")
+    if m.terminal { out.push_str("Terminal=true\n") }
+    else { out.push_str("Terminal=false\n") }
+    << out
+}
+
+fn pkg_primary_binary(prefix &string, m &PkgManifest) string {
+    if m.bins.len > 0 {
+        cand := filepath.join([prefix + "", m.bins[0]])
+        if path_exists(&cand) { << cand }
+    }
+    slug := pkg_slugify(&m.name)
+    $exe := ""
+    if xu_target_os() == 2 { exe = ".exe" }
+    c1 := filepath.join([prefix + "", "bin", slug + exe])
+    if path_exists(&c1) { << c1 }
+    c2 := filepath.join([prefix + "", slug + exe])
+    if path_exists(&c2) { << c2 }
+    << ""
+}
+
+fn pkg_integrate_macos_app(prefix &string, m &PkgManifest, all_users bool, ledger $&InstalledLedger) {
+    if m.app_bundle.len == 0 { << }
+    src_bundle := filepath.join([prefix + "", m.app_bundle])
+    if !is_dir(&src_bundle) { << }
+    bundle_name := filepath.base(&m.app_bundle)
+
+    $app_dir := "/Applications"
+    if !all_users {
+        home := os.home_dir()
+        if home.len > 0 {
+            // Prefer ~/Applications for non-root user installs so it never prompts or fails on permissions.
+            app_dir = filepath.join([home, "Applications"])
+        }
+    }
+    if !setup_mkdir(&app_dir) {
+        if all_users {
+            eprintln("[warn] could not create " + app_dir)
+            <<
+        }
+        <<
+    }
+    dst_bundle := filepath.join([app_dir, bundle_name])
+    setup_remove_all(&dst_bundle)
+    $cp_cmd := exec.command("cp", "-R", src_bundle, dst_bundle + "")
+    cp_err := pkg_try_run_cmd_status(&cp_cmd)
+    if cp_err.len > 0 {
+        eprintln("[warn] failed to install app bundle to " + dst_bundle + ": " + cp_err)
+        <<
+    }
+    if is_dir(&dst_bundle) {
+        ledger.app_bundle_dst = dst_bundle
+        println("[integrate] Installed " + dst_bundle)
+    }
+}
+
+fn pkg_integrate_linux_desktop(prefix &string, m &PkgManifest, icon_png &string, all_users bool, ledger $&InstalledLedger) {
+    exec_path := pkg_primary_binary(prefix, m)
+    if exec_path.len == 0 { << }
+    safe_id := pkg_safe_filename_id(&m.id)
+    $data_root := "/usr/local/share"
+    if !all_users {
+        xdg := os.getenv("XDG_DATA_HOME")
+        if xdg.len > 0 { data_root = xdg }
+        else {
+            home := os.home_dir()
+            if home.len == 0 { << }
+            data_root = filepath.join([home, ".local", "share"])
+        }
+    }
+    $icon_ref := ""
+    if icon_png.len > 0 {
+        icon_dir := data_root + "/icons/hicolor/256x256/apps"
+        if setup_mkdir(&icon_dir) {
+            icon_dst := icon_dir + "/" + safe_id + ".png"
+            if setup_write_file(&icon_dst, icon_png) {
+                icon_ref = icon_dst
+                ledger.shortcut_files.push(icon_dst)
+            }
+        }
+    }
+    apps_dir := data_root + "/applications"
+    if setup_mkdir(&apps_dir) {
+        desk_path := apps_dir + "/" + safe_id + ".desktop"
+        entry := render_linux_desktop_entry(m, &exec_path, &icon_ref)
+        if setup_write_file(&desk_path, &entry) {
+            ledger.shortcut_files.push(desk_path)
+            println("[integrate] Created " + desk_path)
+        }
+    }
+}
+
+fn render_windows_uninstall_cmd(prefix &string, arp_key &string, shortcut_files &[]string, env_keys &[]string, path_entry &string) string {
+    $cmd := "@echo off\r\n"
+    cmd.push_str("setlocal EnableDelayedExpansion\r\n")
+    if arp_key.len > 0 {
+        cmd.push_str("reg delete \"" + *arp_key + "\" /f >nul 2>&1\r\n")
+    }
+    for i in 0:shortcut_files.len {
+        cmd.push_str("if exist \"" + shortcut_files[i] + "\" del /f /q \"" + shortcut_files[i] + "\" >nul 2>&1\r\n")
+    }
+    $env_reg := "HKCU\\Environment"
+    if strings.has_prefix(arp_key, "HKLM\\") {
+        env_reg = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+    }
+    for i in 0:env_keys.len {
+        cmd.push_str("reg delete \"" + env_reg + "\" /v \"" + env_keys[i] + "\" /f >nul 2>&1\r\n")
+    }
+    if path_entry.len > 0 {
+        dlr := string_from_byte(36)
+        cmd.push_str("powershell -NoProfile -Command \"" + dlr + "k='" + env_reg + "'; " + dlr + "p=(Get-ItemProperty -Path ('Registry::'+" + dlr + "k) -Name Path -ErrorAction SilentlyContinue).Path; if(" + dlr + "p){ " + dlr + "parts=" + dlr + "p -split ';' | Where-Object { " + dlr + "_ -and " + dlr + "_.TrimEnd('\\') -ine '" + *path_entry + "'.TrimEnd('\\') }; Set-ItemProperty -Path ('Registry::'+" + dlr + "k) -Name Path -Value (" + dlr + "parts -join ';') }\" >nul 2>&1\r\n")
+    }
+    cmd.push_str("echo Uninstalling from " + *prefix + "...\r\n")
+    cmd.push_str("cd /d \"%TEMP%\"\r\n")
+    cmd.push_str("rmdir /s /q \"" + *prefix + "\" >nul 2>&1\r\n")
+    cmd.push_str("echo Done.\r\n")
+    << cmd
+}
+
+fn pkg_win_remove_path_dir(key &string, dir &string) {
+    $cmd_q := exec.command("reg", "query", key + "", "/v", "Path")
+    out := cmd_q.combined_output() >>> (err) { << }
+    lines := setup_split_lines(out)
+    $current_path := ""
+    $parsed := false
+    for i in 0:lines.len {
+        line := setup_trim(lines[i])
+        lower := strings.to_lower(&line)
+        if val_has_prefix(&lower, "path") {
+            $cut := -1
+            for j in 4:line.len - 3 {
+                if line[j:j + 3] == "REG" {
+                    cut = j
+                    <-
+                }
+            }
+            if cut >= 0 {
+                $vs := cut
+                while vs < line.len && line[vs] != 32 && line[vs] != 9 { vs += 1 }
+                while vs < line.len && (line[vs] == 32 || line[vs] == 9) { vs += 1 }
+                parsed = true
+                if vs < line.len { current_path = line[vs:line.len] }
+            }
+        }
+    }
+    if !parsed { << }
+    target := win_path_norm_seg(dir + "")
+    parts := strings.split(&current_path, ";")
+    $kept := []string{}
+    $changed := false
+    for i in 0:parts.len {
+        seg := parts[i] + ""
+        if seg.len == 0 { -> }
+        if win_path_norm_seg(seg + "") == target {
+            changed = true
+        } else {
+            kept.push(seg)
+        }
+    }
+    if !changed { << }
+    joined := strings.join(kept, ";")
+    $cmd_set := exec.command("reg", "add", key + "", "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", joined, "/f")
+    _ := run_cmd_quiet(&cmd_set)
+}
+
+fn pkg_win_create_shortcut(lnk_path &string, target_exe &string, work_dir &string, desc &string) bool {
+    parent := filepath.dir(lnk_path)
+    setup_mkdir(&parent)
+    dlr := string_from_byte(36)
+    $ps := dlr + "ws = New-Object -ComObject WScript.Shell; "
+    ps.push_str(dlr + "s = " + dlr + "ws.CreateShortcut('" + strings.replace_all(lnk_path, "'", "''") + "'); ")
+    ps.push_str(dlr + "s.TargetPath = '" + strings.replace_all(target_exe, "'", "''") + "'; ")
+    ps.push_str(dlr + "s.WorkingDirectory = '" + strings.replace_all(work_dir, "'", "''") + "'; ")
+    if desc.len > 0 {
+        ps.push_str(dlr + "s.Description = '" + strings.replace_all(desc, "'", "''") + "'; ")
+    }
+    ps.push_str(dlr + "s.Save()")
+    $cmd := exec.command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
+    << run_cmd_quiet(&cmd)
+}
+
+fn pkg_try_cmd_combined(cmd &exec.Cmd, ok_out $&bool) string {
+    res := cmd.combined_output() >>> (err) {
+        *ok_out = false
+        << ""
+    }
+    *ok_out = true
+    << res
+}
+
+fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
+    $env_key := "HKCU\\Environment"
+    $arp_root := "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    if all_users {
+        env_key = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+        arp_root = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    }
+    $path_entry := ""
+    if modify_env {
+        for i in 0:m.env.len {
+            k := m.env[i].key + ""
+            if !pkg_safe_env_key(&k) { -> }
+            v := pkg_expand_env_val(&m.env[i].val, prefix)
+            $cmd_env := exec.command("reg", "add", env_key, "/v", k + "", "/t", "REG_SZ", "/d", v, "/f")
+            if !run_cmd_quiet(&cmd_env) { << false }
+            ledger.env_keys.push(k)
+        }
+        if m.add_to_path {
+            p_entry := pkg_resolve_path_entry(prefix, m)
+            if p_entry.len > 0 {
+                $cmd_q := exec.command("reg", "query", env_key, "/v", "Path")
+                $query_ok := false
+                out := pkg_try_cmd_combined(&cmd_q, $&query_ok)
+                $cur_path := ""
+                $parsed := false
+                if query_ok {
+                    lines := setup_split_lines(out)
+                    for i in 0:lines.len {
+                        line := setup_trim(lines[i])
+                        lower := strings.to_lower(&line)
+                        if val_has_prefix(&lower, "path") {
+                            $cut := -1
+                            for j in 4:line.len - 3 {
+                                if line[j:j + 3] == "REG" {
+                                    cut = j
+                                    <-
+                                }
+                            }
+                            if cut >= 0 {
+                                $vs := cut
+                                while vs < line.len && line[vs] != 32 && line[vs] != 9 { vs += 1 }
+                                while vs < line.len && (line[vs] == 32 || line[vs] == 9) { vs += 1 }
+                                parsed = true
+                                if vs < line.len { cur_path = line[vs:line.len] }
+                            }
+                        }
+                    }
+                    if !parsed {
+                        eprintln("xu-setup: refusing to modify Windows Path (could not parse existing registry value)")
+                        << false
+                    }
+                }
+                if !win_path_contains_dir(&cur_path, &p_entry) {
+                    $new_p := p_entry + ""
+                    if cur_path.len > 0 { new_p = p_entry + ";" + cur_path }
+                    $cmd_ap := exec.command("reg", "add", env_key, "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", new_p, "/f")
+                    if !run_cmd_quiet(&cmd_ap) { << false }
+                }
+                path_entry = p_entry
+                ledger.path_dir = pkg_effective_path_dir(m)
+                ledger.path_added = true
+            }
+        }
+    }
+
+    if do_shortcuts && m.shortcuts {
+        primary := pkg_primary_binary(prefix, m)
+        if primary.len > 0 {
+            $programs_dir := ""
+            if all_users {
+                pd := os.getenv("ProgramData")
+                if pd.len > 0 { programs_dir = pd + "\\Microsoft\\Windows\\Start Menu\\Programs\\" + m.name }
+            } else {
+                ad := os.getenv("APPDATA")
+                if ad.len > 0 { programs_dir = ad + "\\Microsoft\\Windows\\Start Menu\\Programs\\" + m.name }
+            }
+            if programs_dir.len > 0 {
+                lnk := programs_dir + "\\" + m.name + ".lnk"
+                if pkg_win_create_shortcut(&lnk, &primary, prefix, &m.description) {
+                    ledger.shortcut_files.push(lnk)
+                }
+            }
+            if m.desktop_shortcut {
+                $desk_dir := ""
+                if all_users {
+                    pub_dir := os.getenv("PUBLIC")
+                    if pub_dir.len > 0 { desk_dir = pub_dir + "\\Desktop" }
+                } else {
+                    home := os.home_dir()
+                    if home.len > 0 { desk_dir = home + "\\Desktop" }
+                }
+                if desk_dir.len > 0 {
+                    dlnk := desk_dir + "\\" + m.name + ".lnk"
+                    if pkg_win_create_shortcut(&dlnk, &primary, prefix, &m.description) {
+                        ledger.shortcut_files.push(dlnk)
+                    }
+                }
+            }
+        }
+    }
+
+    safe_id := pkg_safe_filename_id(&m.id)
+    arp_key := arp_root + "\\" + safe_id
+    uninst_cmd_path := prefix + "\\uninstall.cmd"
+    uninst_body := render_windows_uninstall_cmd(prefix, &arp_key, &ledger.shortcut_files, &ledger.env_keys, &path_entry)
+    setup_write_file(&uninst_cmd_path, &uninst_body)
+
+    uninst_str := "cmd.exe /c \"" + uninst_cmd_path + "\""
+    est_kb := (m.payload_raw_size + 1023) / 1024
+    $c1 := exec.command("reg", "add", arp_key + "", "/v", "DisplayName", "/t", "REG_SZ", "/d", m.name + "", "/f")
+    _ := run_cmd_quiet(&c1)
+    $c2 := exec.command("reg", "add", arp_key + "", "/v", "DisplayVersion", "/t", "REG_SZ", "/d", m.version + "", "/f")
+    _ := run_cmd_quiet(&c2)
+    if m.publisher.len > 0 {
+        $c3 := exec.command("reg", "add", arp_key + "", "/v", "Publisher", "/t", "REG_SZ", "/d", m.publisher + "", "/f")
+        _ := run_cmd_quiet(&c3)
+    }
+    if m.homepage.len > 0 {
+        $c4 := exec.command("reg", "add", arp_key + "", "/v", "URLInfoAbout", "/t", "REG_SZ", "/d", m.homepage + "", "/f")
+        _ := run_cmd_quiet(&c4)
+    }
+    $c5 := exec.command("reg", "add", arp_key + "", "/v", "InstallLocation", "/t", "REG_SZ", "/d", prefix + "", "/f")
+    _ := run_cmd_quiet(&c5)
+    $c6 := exec.command("reg", "add", arp_key + "", "/v", "UninstallString", "/t", "REG_SZ", "/d", uninst_str, "/f")
+    _ := run_cmd_quiet(&c6)
+    $c7 := exec.command("reg", "add", arp_key + "", "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f")
+    _ := run_cmd_quiet(&c7)
+    $c8 := exec.command("reg", "add", arp_key + "", "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f")
+    _ := run_cmd_quiet(&c8)
+    $c9 := exec.command("reg", "add", arp_key + "", "/v", "EstimatedSize", "/t", "REG_DWORD", "/d", str(est_kb), "/f")
+    _ := run_cmd_quiet(&c9)
+    ledger.arp_key = arp_key
+
+    // Broadcast WM_SETTINGCHANGE so new terminals pick up updated PATH immediately.
+    if modify_env {
+        dlr := string_from_byte(36)
+        $bc := exec.command("powershell", "-NoProfile", "-Command", "Add-Type -Namespace W -Name N -MemberDefinition '[DllImport(\"user32.dll\",CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr h,int m,IntPtr w,string l,int f,int t,out IntPtr r);'; [IntPtr]" + dlr + "r=0; [W.N]::SendMessageTimeout([IntPtr]0xffff,0x001A,[IntPtr]0,'Environment',2,3000,[ref]" + dlr + "r) | Out-Null")
+        _ := run_cmd_quiet(&bc)
+    }
+    << true
+}
+
+fn pkg_cleanup_integration(ledger &InstalledLedger, modify_env bool, do_shortcuts bool) {
+    os_code := xu_target_os()
+    if do_shortcuts {
+        if ledger.app_bundle_dst.len > 0 && is_dir(&ledger.app_bundle_dst) {
+            setup_remove_all(&ledger.app_bundle_dst)
+            println("[uninstall] Removed " + ledger.app_bundle_dst)
+        }
+        for i in 0:ledger.shortcut_files.len {
+            sf := ledger.shortcut_files[i] + ""
+            if path_exists(&sf) {
+                setup_remove_file(&sf)
+                println("[uninstall] Removed " + sf)
+            }
+        }
+    }
+    if os_code == 2 {
+        if ledger.arp_key.len > 0 {
+            $del_arp := exec.command("reg", "delete", ledger.arp_key + "", "/f")
+            _ := run_cmd_quiet(&del_arp)
+        }
+        if modify_env {
+            $env_key := "HKCU\\Environment"
+            if ledger.all_users {
+                env_key = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+            }
+            for i in 0:ledger.env_keys.len {
+                $del_ev := exec.command("reg", "delete", env_key, "/v", ledger.env_keys[i] + "", "/f")
+                _ := run_cmd_quiet(&del_ev)
+            }
+            if ledger.path_added {
+                $pdir := ledger.prefix + ""
+                if ledger.path_dir.len > 0 { pdir = filepath.join([ledger.prefix + "", ledger.path_dir]) }
+                pkg_win_remove_path_dir(&env_key, &pdir)
+            }
+        }
+    } else if modify_env && ledger.id.len > 0 {
+        clean_app_unix_env(&ledger.id)
+    }
+}

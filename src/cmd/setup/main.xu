@@ -685,7 +685,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
         $ext := ".tar.gz"
         if is_windows { ext = ".zip" }
         archive_name := "xu-" + tag + "-" + platform + ext
-        url := "https://github.com/xulang-org/xu/releases/download/" + tag + "/" + archive_name
+        url := "https://github.com/xu-language/xu/releases/download/" + tag + "/" + archive_name
 
         setup_mkdir(&temp_stage)
         archive_dest := temp_stage + "/" + archive_name
@@ -695,7 +695,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
             setup_remove_all(&temp_stage)
             << 1
         }
-        sums_url := "https://github.com/xulang-org/xu/releases/download/" + tag + "/SHA256SUMS"
+        sums_url := "https://github.com/xu-language/xu/releases/download/" + tag + "/SHA256SUMS"
         sums_text := setup_try_get_text(sums_url)
         if sums_text.len > 0 {
             archive_bytes := os.read(archive_dest + "") >>> (err) {
@@ -804,20 +804,27 @@ fn setup_resolve_self_exe(argv0 string) string {
 }
 
 fn print_setup_help() {
-    println("Xu Installer")
+    println("Xu Setup — Universal App Installer Packager & Xu SDK Installer")
     println("")
-    println("Usage:")
+    println("Packager Commands:")
+    println("  xu-setup init [DIR] [--force]                Create a starter setup.xun manifest")
+    println("  xu-setup pack [MANIFEST_OR_DIR] [options]    Pack compressed cross-platform installer")
+    println("  xu-setup inspect <PATH> [--verify] [--json]  Inspect metadata & integrity")
+    println("  xu-setup help [init|pack|inspect]            Show command help")
+    println("")
+    println("Installer Usage:")
     println("  xu-setup [options]")
     println("  xu-setup.exe [options] (Windows)")
     println("")
-    println("Options:")
+    println("Installer Options:")
     println("  --prefix DIR, -p DIR   Install to DIR (default: the SDK on PATH, or ~/.xu)")
     println("  --current-user         Install for the current Windows user")
     println("  --all-users            Install for all Windows users (requires administrator access)")
     println("  --yes, -y, --silent    Install without prompting")
-    println("  --no-modify-path       Skip environment configuration")
+    println("  --no-modify-path       Skip environment and PATH configuration")
+    println("  --no-shortcuts         Skip desktop/menu shortcuts and .app copy")
     println("  --dry-run              Show resolved installation plan without making changes")
-    println("  --uninstall            Remove installed Xu SDK at --prefix and clean shell config")
+    println("  --uninstall            Remove installed SDK/app at --prefix and clean integration")
     println("  --gui                  Open the setup wizard (supports --prefix)")
     println("  --cli                  Run in the terminal")
     println("  --version VER          Select the SDK version to download")
@@ -825,13 +832,38 @@ fn print_setup_help() {
     println("  -h, --help, /?         Show this help")
     println("")
     println("Notes:")
-    println("  - The offline installer includes the compiler, tools, standard library source and examples.")
-    println("  - On Windows, double-click the installer to open the setup wizard.")
-    println("  - The native installer extracts the SDK itself.")
+    println("  - Universal installers use XUPACK02 (compressed zstd/gzip/zip/none + SHA-256).")
+    println("  - On macOS, pack emits .app, .pkg, .dmg, or signed Mach-O single-file installers.")
+    println("  - On Windows/Linux, pack emits self-contained .exe / ELF single-file installers.")
+    println("  - Without an embedded user app payload, xu-setup installs or updates the Xu SDK.")
 }
 
 fn main() int {
     argv := os.argv()
+    if argv.len > 1 {
+        sub := argv[1]
+        if sub == "init" { << run_setup_init(argv[2:argv.len]) }
+        if sub == "pack" { << run_setup_pack(argv[2:argv.len]) }
+        if sub == "inspect" { << run_setup_inspect(argv[2:argv.len]) }
+        if sub == "help" {
+            if argv.len > 2 {
+                if argv[2] == "init" {
+                    print_init_help()
+                    << 0
+                }
+                if argv[2] == "pack" {
+                    print_pack_help()
+                    << 0
+                }
+                if argv[2] == "inspect" {
+                    print_inspect_help()
+                    << 0
+                }
+            }
+            print_setup_help()
+            << 0
+        }
+    }
     $hi := 1
     while hi < argv.len {
         ha := argv[hi]
@@ -854,6 +886,7 @@ fn main() int {
     $custom_prefix := ""
     $req_version := toolpath.toolchain_version()
     $modify_env := true
+    $do_shortcuts := true
     $dry_run := false
     $do_uninstall := false
     $force_cli := false
@@ -872,6 +905,11 @@ fn main() int {
         }
         if arg == "--no-modify-path" {
             modify_env = false
+            i = i + 1
+            ->
+        }
+        if arg == "--no-shortcuts" {
+            do_shortcuts = false
             i = i + 1
             ->
         }
@@ -953,6 +991,56 @@ fn main() int {
     is_windows := xu_target_os() == 2
     platform := detect_host_platform()
 
+    $self_exe := setup_resolve_self_exe(argv[0] + "")
+    self_exe = filepath.abs(&self_exe) >>> (err) { << 1 }
+
+    // Universal App Installer Mode (XUPACK02 or macOS .app companion Resources).
+    // Handled before Xu SDK scope validation so macOS/Linux .pkg postinstall can pass --all-users.
+    pkg_env := pkg_detect_self(&self_exe)
+    if pkg_env.found {
+        $pkg_target := ""
+        if custom_prefix.len > 0 {
+            pkg_target = filepath.abs(&custom_prefix) >>> (err) {
+                eprintln("xu-setup: " + err.msg())
+                << 1
+            }
+        } else {
+            pkg_target = pkg_default_prefix(&pkg_env.manifest, all_users)
+            pkg_target = filepath.abs(&pkg_target) >>> (err) {
+                eprintln("xu-setup: " + err.msg())
+                << 1
+            }
+        }
+        if do_uninstall {
+            << execute_pkg_uninstall(&pkg_env, pkg_target, modify_env, do_shortcuts, dry_run)
+        }
+        if dry_run {
+            print_pkg_dry_run(&pkg_env, &pkg_target, modify_env, do_shortcuts, all_users)
+            << 0
+        }
+        if (force_gui || argv.len <= 1) && !force_cli && !is_silent {
+            gui_rc := launch_pkg_gui_installer(&pkg_env, pkg_target + "", self_exe + "", all_users, auto_start, modify_env, do_shortcuts)
+            if gui_rc == 0 { << 0 }
+            if force_gui { << gui_rc }
+        }
+        println("============================================================")
+        println("  " + pkg_env.manifest.name + " v" + pkg_env.manifest.version + " Installer")
+        println("  Platform:    " + platform)
+        println("  Destination: " + pkg_target)
+        println("============================================================")
+        $pkg_progress := 0
+        $pkg_status := ""
+        prc := execute_pkg_install_reported(&pkg_env, self_exe + "", pkg_target + "", SetupReporter{notices: chan SetupNotice{cap: 1},enabled: false}, $&pkg_progress, $&pkg_status, all_users, modify_env, do_shortcuts)
+        if prc != 0 {
+            eprintln("xu-setup: " + pkg_status)
+            << prc
+        }
+        println("")
+        println("  " + pkg_env.manifest.name + " v" + pkg_env.manifest.version + " installed to: " + pkg_target)
+        println("")
+        << 0
+    }
+
     $target_dir := setup_install_root(&custom_prefix) >>> (err) {
         eprintln("xu-setup: " + err.msg())
         << 1
@@ -968,8 +1056,6 @@ fn main() int {
     }
     if is_windows && !scope_explicit { all_users = setup_system_install(&target_dir) }
 
-    $self_exe := setup_resolve_self_exe(argv[0] + "")
-    self_exe = filepath.abs(&self_exe) >>> (err) { << 1 }
     target_dir = filepath.abs(&target_dir) >>> (err) { << 1 }
 
     if do_uninstall {

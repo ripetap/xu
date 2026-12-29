@@ -27,3 +27,19 @@ fn setup_logo(frame $&draw.Frame, bounds &layout.Rect) int {
     frame.stroke_path(&path, draw.rgb(225,57,72), &stroke) >>>
     << 0
 }
+
+// Monogram tile rendered for universal user apps when no PNG icon is embedded.
+fn setup_monogram_logo(frame $&draw.Frame, bounds &layout.Rect, initials &string, accent draw.Color) int {
+    _ := frame.fill_round_rect(bounds.x, bounds.y, bounds.width, bounds.height, 13.0, draw.rgb(24,24,31)) >>>
+    edge := draw.rgba(accent.r(), accent.g(), accent.b(), 96)
+    _ := frame.stroke_round_rect(bounds.x + 0.5, bounds.y + 0.5, bounds.width - 1.0, bounds.height - 1.0, 13.0, edge, 1.0) >>>
+    $label := initials + ""
+    if label.len == 0 { label = "A" }
+    $font_size := bounds.height * 0.44
+    if label.len >= 2 { font_size = bounds.height * 0.36 }
+    $est_w := font_size * 0.62 * f64(label.len)
+    tx := bounds.x + (bounds.width - est_w) * 0.5
+    ty := bounds.y + (bounds.height - font_size) * 0.5
+    _ := frame.text(tx, ty, font_size, accent, &label) >>>
+    << 0
+}

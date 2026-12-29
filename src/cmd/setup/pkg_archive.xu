@@ -1,0 +1,500 @@
+@main
+
+#archive/tar
+#archive/zip
+#compress/gzip
+#compress/zstd
+#crypto/sha256
+#errors
+#os
+#path/filepath
+#strings
+
+const MAX_PKG_ARCHIVE_BYTES = 536870912
+const MAX_PKG_ENTRIES = 100000
+
+const PKG_ENTRY_FILE = 0
+const PKG_ENTRY_DIR = 1
+const PKG_ENTRY_SYMLINK = 2
+
+struct PkgStagedItem {
+    rel string
+    abs_src string
+    kind int
+    mode int
+    linkname string
+}
+
+struct PkgArchiveResult {
+    bytes string
+    raw_size int
+    compressed_size int
+    file_count int
+    sha256 string
+}
+
+fn pkg_should_skip_name(name &string) bool {
+    if *name == ".git" || *name == ".DS_Store" || *name == "__pycache__" { << true }
+    if strings.has_prefix(name, "._") { << true }
+    << false
+}
+
+fn pkg_is_symlink(path &string) bool {
+    _ := os.readlink(path + "") >>> (err) { << false }
+    << true
+}
+
+fn pkg_is_safe_symlink_target(entry_rel &string, link_target &string) bool {
+    if link_target.len == 0 { << false }
+    if (link_target[0] & 255) == 47 || (link_target[0] & 255) == 92 { << false }
+    for i in 0:link_target.len {
+        if (link_target[i] & 255) == 0 || (link_target[i] & 255) == 58 { << false }
+    }
+    dir := filepath.dir(entry_rel)
+    $combined := link_target + ""
+    if dir != "." && dir.len > 0 {
+        combined = dir + "/" + *link_target
+    }
+    cleaned := filepath.clean(&combined)
+    if cleaned == ".." || strings.has_prefix(&cleaned, "../") || filepath.is_abs(&cleaned) {
+        << false
+    }
+    << true
+}
+
+fn pkg_walk_collect(abs_path &string, rel_prefix &string, force_exec bool, out $&[]PkgStagedItem) int {
+    base := filepath.base(abs_path)
+    if pkg_should_skip_name(&base) { << 0 }
+    if pkg_is_symlink(abs_path) {
+        target := os.readlink(abs_path + "") >>>
+        if !pkg_is_safe_symlink_target(rel_prefix, &target) {
+            >> errors.new("refusing to pack unsafe symlink '" + *rel_prefix + "' -> '" + target + "'")
+        }
+        out.push(PkgStagedItem{rel: rel_prefix + "", abs_src: abs_path + "", kind: PKG_ENTRY_SYMLINK, mode: 493, linkname: target})
+        << 0
+    }
+    info := os.stat(abs_path + "") >>>
+    if info.is_dir {
+        if rel_prefix.len > 0 {
+            $dmode := info.mode & 511
+            if dmode == 0 { dmode = 493 }
+            out.push(PkgStagedItem{rel: rel_prefix + "", abs_src: abs_path + "", kind: PKG_ENTRY_DIR, mode: dmode, linkname: ""})
+        }
+        entries := os.entries(abs_path + "") >>>
+        for i in 0:entries.len {
+            nm := entries[i].name + ""
+            if pkg_should_skip_name(&nm) { -> }
+            child_abs := abs_path + "/" + nm
+            $child_rel := nm + ""
+            if rel_prefix.len > 0 { child_rel = rel_prefix + "/" + nm }
+            pkg_walk_collect(&child_abs, &child_rel, force_exec, out) >>>
+        }
+        << 0
+    }
+    $fmode := info.mode & 511
+    if fmode == 0 { fmode = 420 }
+    if force_exec { fmode = fmode | 73 } // 0111
+    out.push(PkgStagedItem{rel: rel_prefix + "", abs_src: abs_path + "", kind: PKG_ENTRY_FILE, mode: fmode, linkname: ""})
+    << 0
+}
+
+fn pkg_str_gt(a &string, b &string) bool {
+    $n := a.len
+    if b.len < n { n = b.len }
+    for i in 0:n {
+        ca := a[i] & 255
+        cb := b[i] & 255
+        if ca > cb { << true }
+        if ca < cb { << false }
+    }
+    << a.len > b.len
+}
+
+// Deterministic insertion sort by relative path for reproducible archives.
+fn pkg_sort_items(items $&[]PkgStagedItem) {
+    if items.len <= 1 { << }
+    for i in 1:items.len {
+        $j := i
+        while j > 0 {
+            jm1 := j - 1
+            if !pkg_str_gt(&items[jm1].rel, &items[j].rel) { <- }
+            tmp := items[jm1]
+            items[jm1] = items[j]
+            items[j] = tmp
+            j -= 1
+        }
+    }
+}
+
+fn pkg_collect_entries(source_dir &string, explicit_files &[]PkgFileEntry, base_dir &string) []PkgStagedItem {
+    $items := []PkgStagedItem{}
+    if explicit_files.len > 0 {
+        for i in 0:explicit_files.len {
+            fe := &explicit_files[i]
+            $abs_src := fe.src + ""
+            if !filepath.is_abs(&abs_src) {
+                abs_src = filepath.join([base_dir + "", abs_src])
+            }
+            dst_rel := pkg_clean_rel_path(&fe.dst)
+            if !pkg_is_safe_rel_path(&dst_rel) {
+                >> errors.new("unsafe destination path in files list: " + fe.dst)
+            }
+            if !path_exists(&abs_src) && !pkg_is_symlink(&abs_src) {
+                >> errors.new("source file not found: " + abs_src)
+            }
+            pkg_walk_collect(&abs_src, &dst_rel, fe.exec, $&items) >>>
+        }
+        pkg_sort_items($&items)
+        << items
+    }
+    if source_dir.len == 0 {
+        >> errors.new("no source directory or files specified")
+    }
+    $abs_root := source_dir + ""
+    if !filepath.is_abs(&abs_root) {
+        abs_root = filepath.join([base_dir + "", abs_root])
+    }
+    if !path_exists(&abs_root) {
+        >> errors.new("source path not found: " + abs_root)
+    }
+    if !is_dir(&abs_root) {
+        rel := filepath.base(&abs_root)
+        pkg_walk_collect(&abs_root, &rel, false, $&items) >>>
+        << items
+    }
+    entries := os.entries(abs_root + "") >>>
+    for i in 0:entries.len {
+        nm := entries[i].name + ""
+        if pkg_should_skip_name(&nm) { -> }
+        child_abs := abs_root + "/" + nm
+        pkg_walk_collect(&child_abs, &nm, false, $&items) >>>
+    }
+    pkg_sort_items($&items)
+    << items
+}
+
+fn pkg_clamp_level(level int, lo int, hi int) int {
+    if level < lo { << lo }
+    if level > hi { << hi }
+    << level
+}
+
+fn pkg_build_tar_bytes(items &[]PkgStagedItem, raw_size_out $&int, file_count_out $&int) string {
+    $tw := tar.new_writer()
+    $raw_total := 0
+    $fcount := 0
+    for i in 0:items.len {
+        it := &items[i]
+        if it.kind == PKG_ENTRY_DIR {
+            $dir_name := it.rel + ""
+            if dir_name.len > 0 && (dir_name[dir_name.len - 1] & 255) != 47 {
+                dir_name.push_byte(47)
+            }
+            $h := tar.new_header()
+            h.name = dir_name
+            h.mode = it.mode & 511
+            h.typeflag = tar.TYPE_DIR
+            h.size = 0
+            empty := ""
+            tw.write_header(&h, &empty) >>>
+        } else if it.kind == PKG_ENTRY_SYMLINK {
+            $h := tar.new_header()
+            h.name = it.rel + ""
+            h.mode = it.mode & 511
+            h.typeflag = tar.TYPE_SYMLINK
+            h.linkname = it.linkname + ""
+            h.size = 0
+            empty := ""
+            tw.write_header(&h, &empty) >>>
+            fcount += 1
+        } else {
+            body := os.read(it.abs_src + "") >>>
+            raw_total += body.len
+            if raw_total > MAX_PKG_ARCHIVE_BYTES {
+                >> errors.new("payload exceeds 512 MiB limit")
+            }
+            $h := tar.new_header()
+            h.name = it.rel + ""
+            h.mode = it.mode & 511
+            h.typeflag = tar.TYPE_REG
+            h.size = body.len
+            tw.write_header(&h, &body) >>>
+            fcount += 1
+        }
+    }
+    tw.close() >>>
+    *raw_size_out = raw_total
+    *file_count_out = fcount
+    << tw.bytes()
+}
+
+fn pkg_build_zip_bytes(items &[]PkgStagedItem, level int, raw_size_out $&int, file_count_out $&int) string {
+    $zw := zip.new_writer()
+    $raw_total := 0
+    $fcount := 0
+    meth := zip.DEFLATE
+    $use_meth := meth
+    if level <= 0 { use_meth = zip.STORE }
+    for i in 0:items.len {
+        it := &items[i]
+        if it.kind == PKG_ENTRY_DIR {
+            $dir_name := it.rel + ""
+            if dir_name.len > 0 && (dir_name[dir_name.len - 1] & 255) != 47 {
+                dir_name.push_byte(47)
+            }
+            $h := zip.new_file_header(dir_name)
+            h.method = zip.STORE
+            h.mode = 16384 | (it.mode & 511)
+            empty := ""
+            zw.write_header(&h, &empty) >>>
+        } else if it.kind == PKG_ENTRY_SYMLINK {
+            $h := zip.new_file_header(it.rel + "")
+            h.method = zip.STORE
+            h.mode = 40960 | (it.mode & 511)
+            target := it.linkname + ""
+            zw.write_header(&h, &target) >>>
+            fcount += 1
+        } else {
+            body := os.read(it.abs_src + "") >>>
+            raw_total += body.len
+            if raw_total > MAX_PKG_ARCHIVE_BYTES {
+                >> errors.new("payload exceeds 512 MiB limit")
+            }
+            $h := zip.new_file_header(it.rel + "")
+            h.method = use_meth
+            h.mode = 32768 | (it.mode & 511)
+            zw.write_header(&h, &body) >>>
+            fcount += 1
+        }
+    }
+    zw.close() >>>
+    *raw_size_out = raw_total
+    *file_count_out = fcount
+    << zw.bytes()
+}
+
+fn pkg_build_archive(items &[]PkgStagedItem, compression &string, level int) PkgArchiveResult {
+    algo := pkg_normalize_compression(compression) >>>
+    $raw_size := 0
+    $fcount := 0
+    $out := ""
+    if algo == "zip" {
+        out = pkg_build_zip_bytes(items, level, $&raw_size, $&fcount) >>>
+    } else {
+        tar_bytes := pkg_build_tar_bytes(items, $&raw_size, $&fcount) >>>
+        if algo == "zstd" {
+            lvl := pkg_clamp_level(level, 0, 9)
+            out = zstd.compress_level(&tar_bytes, lvl) >>>
+        } else if algo == "gzip" {
+            lvl := pkg_clamp_level(level, 1, 9)
+            out = gzip.compress_level(&tar_bytes, lvl) >>>
+        } else {
+            out = tar_bytes
+        }
+    }
+    digest := sha256.sum256(out + "")
+    compressed_len := out.len
+    << PkgArchiveResult{
+        bytes: out,
+        raw_size: raw_size,
+        compressed_size: compressed_len,
+        file_count: fcount,
+        sha256: digest
+    }
+}
+
+fn pkg_safe_extract_path(dest &string, raw_name &string) string {
+    $name := raw_name + ""
+    while name.len > 0 && (name[name.len - 1] & 255) == 47 {
+        name = name[0:name.len - 1]
+    }
+    if name.len == 0 || name == "." { << "" }
+    if !pkg_is_safe_rel_path(&name) {
+        >> errors.new("unsafe archive path: " + *raw_name)
+    }
+    clean := filepath.clean(&name)
+    << dest + "/" + clean
+}
+
+fn pkg_extract_tar_bytes(plain &string, dest_dir &string) []string {
+    $reader := tar.new_reader(plain)
+    $total_bytes := 0
+    $paths := []string{}
+    for count in 0:MAX_PKG_ENTRIES {
+        entry := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << paths }
+            >> err
+        }
+        rel := pkg_clean_rel_path(&entry.name)
+        if rel.len == 0 || rel == "." { -> }
+        if entry.typeflag == tar.TYPE_DIR {
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            if full.len == 0 { -> }
+            os.mkdir_all(full + "") >>>
+            if xu_target_os() != 2 {
+                $dm := entry.mode & 511
+                if dm == 0 { dm = 493 }
+                os.chmod(full, dm | 448) >>>
+            }
+            paths.push(rel)
+        } else if entry.typeflag == tar.TYPE_SYMLINK {
+            if !pkg_is_safe_symlink_target(&rel, &entry.linkname) {
+                >> errors.new("unsafe symlink in archive: " + rel + " -> " + entry.linkname)
+            }
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            setup_remove_file(&full)
+            os.symlink(entry.linkname + "", full) >>>
+            paths.push(rel)
+        } else if entry.typeflag == 0 || entry.typeflag == tar.TYPE_REG {
+            if entry.body.len < 0 || entry.body.len > MAX_PKG_ARCHIVE_BYTES - total_bytes {
+                >> errors.new("archive exceeds decompressed byte limit")
+            }
+            total_bytes += entry.body.len
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            os.write(full + "", entry.body + "") >>>
+            if xu_target_os() != 2 {
+                $fm := entry.mode & 511
+                if fm == 0 { fm = 420 }
+                os.chmod(full, fm) >>>
+            }
+            paths.push(rel)
+        } else {
+            >> errors.new("unsupported tar entry type in archive: " + rel)
+        }
+    }
+    >> errors.new("too many entries in archive")
+}
+
+fn pkg_extract_zip_bytes(data &string, dest_dir &string) []string {
+    zip.comment(data) >>>
+    $reader := zip.new_reader(data)
+    $total_bytes := 0
+    $paths := []string{}
+    for count in 0:MAX_PKG_ENTRIES {
+        entry := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << paths }
+            >> err
+        }
+        rel := pkg_clean_rel_path(&entry.name)
+        if rel.len == 0 || rel == "." { -> }
+        ftype := entry.mode & 61440
+        if ftype == 40960 {
+            target := entry.body + ""
+            if !pkg_is_safe_symlink_target(&rel, &target) {
+                >> errors.new("unsafe symlink in ZIP archive: " + rel + " -> " + target)
+            }
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            setup_remove_file(&full)
+            os.symlink(target, full) >>>
+            paths.push(rel)
+        } else if entry.is_dir() || ftype == 16384 {
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            if full.len == 0 { -> }
+            os.mkdir_all(full) >>>
+            paths.push(rel)
+        } else if ftype == 0 || ftype == 32768 {
+            if entry.body.len < 0 || entry.body.len > MAX_PKG_ARCHIVE_BYTES - total_bytes {
+                >> errors.new("archive exceeds decompressed byte limit")
+            }
+            total_bytes += entry.body.len
+            full := pkg_safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            os.write(full + "", entry.body + "") >>>
+            if xu_target_os() != 2 {
+                $fm := entry.mode & 511
+                if fm == 0 { fm = 420 }
+                os.chmod(full, fm) >>>
+            }
+            paths.push(rel)
+        } else {
+            >> errors.new("unsupported ZIP entry type: " + rel)
+        }
+    }
+    >> errors.new("too many entries in ZIP archive")
+}
+
+fn pkg_decompress_to_tar(data &string, compression &string) string {
+    algo := pkg_normalize_compression(compression) >>>
+    if algo == "zstd" {
+        << zstd.decompress_limit(data, MAX_PKG_ARCHIVE_BYTES, zstd.DEFAULT_MAX_WINDOW) >>>
+    }
+    if algo == "gzip" {
+        << gzip.decompress_limit(data, MAX_PKG_ARCHIVE_BYTES) >>>
+    }
+    if algo == "none" {
+        << data + ""
+    }
+    >> errors.new("expected tar-based compression, got zip")
+}
+
+fn pkg_verify_and_extract(data &string, compression &string, dest_dir &string, expected_sha256 &string) []string {
+    if expected_sha256.len > 0 {
+        actual := sha256.sum256(data + "")
+        if actual != *expected_sha256 {
+            >> errors.new("payload SHA-256 mismatch (expected " + *expected_sha256 + ", got " + actual + ")")
+        }
+    }
+    algo := pkg_normalize_compression(compression) >>>
+    if algo == "zip" {
+        << pkg_extract_zip_bytes(data, dest_dir) >>>
+    }
+    plain := pkg_decompress_to_tar(data, &algo) >>>
+    << pkg_extract_tar_bytes(&plain, dest_dir) >>>
+}
+
+fn pkg_verify_payload_bytes(data &string, compression &string, expected_sha256 &string) int {
+    if expected_sha256.len > 0 {
+        actual := sha256.sum256(data + "")
+        if actual != *expected_sha256 {
+            >> errors.new("payload SHA-256 mismatch (expected " + *expected_sha256 + ", got " + actual + ")")
+        }
+    }
+    algo := pkg_normalize_compression(compression) >>>
+    if algo == "zip" {
+        zip.comment(data) >>>
+        $reader := zip.new_reader(data)
+        $count := 0
+        for i in 0:MAX_PKG_ENTRIES {
+            _ := reader.next() >>> (err) {
+                if err.msg() == "EOF" { << count }
+                >> err
+            }
+            count += 1
+        }
+        >> errors.new("too many entries in ZIP archive")
+    }
+    plain := pkg_decompress_to_tar(data, &algo) >>>
+    $reader := tar.new_reader(&plain)
+    $count := 0
+    for i in 0:MAX_PKG_ENTRIES {
+        _ := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << count }
+            >> err
+        }
+        count += 1
+    }
+    >> errors.new("too many entries in tar archive")
+}
+
+fn pkg_format_bytes(n int) string {
+    if n < 1024 { << str(n) + " B" }
+    if n < 1048576 {
+        kb10 := (n * 10 + 512) / 1024
+        << str(kb10 / 10) + "." + str(kb10 % 10) + " KB"
+    }
+    mb10 := (n * 10 + 524288) / 1048576
+    << str(mb10 / 10) + "." + str(mb10 % 10) + " MB"
+}
+
+fn pkg_format_ratio(raw int, compressed int) string {
+    if raw <= 0 { << pkg_format_bytes(compressed) }
+    saved_x10 := ((raw - compressed) * 1000) / raw
+    if saved_x10 >= 0 {
+        << pkg_format_bytes(raw) + " -> " + pkg_format_bytes(compressed) + " (saved " + str(saved_x10 / 10) + "." + str(saved_x10 % 10) + "%)"
+    }
+    grew_x10 := 0 - saved_x10
+    << pkg_format_bytes(raw) + " -> " + pkg_format_bytes(compressed) + " (+" + str(grew_x10 / 10) + "." + str(grew_x10 % 10) + "%)"
+}

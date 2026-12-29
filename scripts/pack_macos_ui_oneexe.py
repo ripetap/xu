@@ -325,6 +325,7 @@ def main() -> None:
         help="static www/ to embed",
     )
     ap.add_argument("--offline-payload", type=pathlib.Path, help="SDK tar archive to embed in a signed Mach-O section")
+    ap.add_argument("--package-payload", type=pathlib.Path, help="XUPACK02 universal package envelope to embed in a signed Mach-O section")
     ap.add_argument("--webview", action="store_true", help="force WebKit host plugin")
     ap.add_argument("--no-webview", action="store_true", help="force shell-only host (no WebKit)")
     args = ap.parse_args()
@@ -503,6 +504,9 @@ def main() -> None:
         if args.offline_payload is not None:
             link.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__XU_SDK",
                          "-Xlinker", "__archive", "-Xlinker", str(args.offline_payload.resolve(strict=True))])
+        if args.package_payload is not None:
+            link.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__XU_PKG",
+                         "-Xlinker", "__package", "-Xlinker", str(args.package_payload.resolve(strict=True))])
         subprocess.check_call(link, cwd=str(ROOT))
 
     print("ship:", out, out.stat().st_size, "bytes", f"arch={arch}", f"target={xu_target}")

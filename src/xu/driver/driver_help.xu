@@ -312,7 +312,7 @@ pub fn print_help() {
     println("  native         compile, archive, pack, and inspect native C modules")
     println("  xacp           inspect, run, and debug XACP-enabled programs")
     println("  lsp            Language Server Protocol daemon via sibling xu-lsp")
-    println("  setup          launch native installer via sibling xu-setup")
+    println("  setup          install Xu SDK or pack/inspect app installers via xu-setup")
     println("")
     println("Toolchain management:")
     println("  up, update     download latest release and update toolchain")
