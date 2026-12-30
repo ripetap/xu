@@ -1491,19 +1491,23 @@ fn lp_vec_init_guard(
         h_val = lp_emit_inv(f, g, &spec.hi, line)
     }
     $bad := -1
-    bound_lo := mir.alloc_const(f, -4611686018427387904)
     bound_hi := mir.alloc_const(f, 4611686018427387904)
+    $h_bound_lo := -1
     if !iv_starts_zero {
+        bound_lo := mir.alloc_const(f, -4611686018427387904)
+        h_bound_lo = bound_lo
         ilo := mir.alloc_temp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, ilo, mir.BIN_LT, iv0, bound_lo, line))
         ihi := mir.alloc_temp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, ihi, mir.BIN_GT, iv0, bound_hi, line))
         bad = mir.alloc_temp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, bad, mir.BIN_OR, ilo, ihi, line))
+    } else {
+        h_bound_lo = mir.alloc_const(f, 0)
     }
     if !static_hi {
         hlo := mir.alloc_temp(f)
-        add_instr(f, g, new_instr(mir.MI_BIN, hlo, mir.BIN_LT, h_val, bound_lo, line))
+        add_instr(f, g, new_instr(mir.MI_BIN, hlo, mir.BIN_LT, h_val, h_bound_lo, line))
         hhi := mir.alloc_temp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, hhi, mir.BIN_GT, h_val, bound_hi, line))
         hb2 := mir.alloc_temp(f)

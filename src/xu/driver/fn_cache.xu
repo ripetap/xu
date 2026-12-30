@@ -178,16 +178,71 @@ fn fc_pack_hex128(h0 int, h1 int, h2 int, h3 int) string {
     << out
 }
 
-fn fn_cache_root_dir() string {
-    $base := env_get("XU_CACHE")
-    if base.len == 0 {
-        h := os.home_dir()
-        if h.len == 0 {
-            << ""
-        }
-        base = h + "/.xu/pkg"
+fn fc_dir_writable(dir string) bool {
+    if dir.len == 0 || !fc_mkdir_opt(dir + "") {
+        << false
     }
-    << host_slashes(base)
+    probe := dir + "/.xu_wprobe_" + str(os.getpid())
+    _ := os.write(probe + "", "") >>> (err) {
+        _ := err
+        << false
+    }
+    _ := os.remove(probe + "") >>> (err) {
+        _ := err
+        << true
+    }
+    << true
+}
+
+fn fn_cache_root_dir() string {
+    explicit := env_get("XU_CACHE")
+    if explicit.len > 0 {
+        << host_slashes(explicit)
+    }
+    h := os.home_dir()
+    if h.len > 0 {
+        primary := h + "/.xu/pkg"
+        if fc_dir_writable(primary + "") {
+            << host_slashes(primary)
+        }
+    }
+    xdg := env_get("XDG_CACHE_HOME")
+    if xdg.len > 0 {
+        cand := xdg + "/xu/pkg"
+        if fc_dir_writable(cand + "") {
+            << host_slashes(cand)
+        }
+    }
+    if h.len > 0 {
+        mac_caches := h + "/Library/Caches"
+        if fn_cache_dir_exists(mac_caches + "") {
+            cand := mac_caches + "/xu/pkg"
+            if fc_dir_writable(cand + "") {
+                << host_slashes(cand)
+            }
+        }
+    }
+    lad := env_get("LOCALAPPDATA")
+    if lad.len > 0 {
+        cand := lad + "/xu/pkg"
+        if fc_dir_writable(cand + "") {
+            << host_slashes(cand)
+        }
+    }
+    if h.len > 0 {
+        cand := h + "/.cache/xu/pkg"
+        if fc_dir_writable(cand + "") {
+            << host_slashes(cand)
+        }
+    }
+    td := os.temp_dir()
+    if td.len > 0 {
+        cand := td + "/xu-pkg"
+        if fc_dir_writable(cand + "") {
+            << host_slashes(cand)
+        }
+    }
+    << ""
 }
 
 fn fn_cache_dir_exists(path string) bool {
@@ -590,7 +645,9 @@ fn fn_is_rt_specialized_hook(label &string) bool {
        tail == "slab_alloc_slow" ||
        tail == "medium_enabled" ||
        tail == "medium_try_alloc" ||
-       tail == "medium_cache_put"
+       tail == "medium_cache_put" ||
+       tail == "ui_host_linked" ||
+       tail == "ui_mailbox_path"
 }
 
 fn fn_is_slab_specialized_hook(label &string) bool {

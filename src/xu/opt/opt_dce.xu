@@ -585,6 +585,8 @@ pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots
         $slab_live := false
         $med_alloc_live := false
         $med_free_live := false
+        ui_linked_lbl := rtabi.CORE_PREFIX + "ui_host_linked"
+        ui_mbox_lbl := rtabi.CORE_PREFIX + "ui_mailbox_path"
         alloc_lbl := rtabi.CORE_PREFIX + "alloc"
         slab_slow_lbl := rtabi.CORE_PREFIX + "slab_alloc_slow"
         alloc_big_lbl := rtabi.CORE_PREFIX + "alloc_big"
@@ -642,6 +644,9 @@ pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots
                 ->
             }
             if !xacp_live && *lbl == rtabi.RT_XACP_OUTPUT_APPEND {
+                ->
+            }
+            if *lbl == ui_linked_lbl || *lbl == ui_mbox_lbl {
                 ->
             }
             if !sig_live && dfe_is_sig_hook(lbl) {
@@ -908,7 +913,10 @@ pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots
                 }
             }
         }
-        if !ffi_live || !sched_live || !xacp_live || !sig_live || !np_live || !slab_live || !medium_live || slab_en_const >= 0 || strip_backtrace {
+        // Under specialize_rt (!link_object && !emit_object), UI host state is never linked.
+        if true {
+            dfe_stub_by_label(unit, &by_label, ui_linked_lbl + "", "")
+            dfe_stub_by_label(unit, &by_label, ui_mbox_lbl + "", "")
             if strip_backtrace {
                 dfe_stub_by_label(unit, &by_label, bt_lbl + "", "")
             }
@@ -972,6 +980,8 @@ pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots
                 flbl := &unit.fns[fi].label
                 if (!ffi_live && *flbl == rtabi.RT_FFI_FLUSH) ||
                    (!xacp_live && *flbl == rtabi.RT_XACP_OUTPUT_APPEND) ||
+                   *flbl == ui_linked_lbl ||
+                   *flbl == ui_mbox_lbl ||
                    (!sig_live && dfe_is_sig_hook(flbl)) ||
                    (!np_live && (dfe_is_netpoll_hook(flbl) || dfe_is_netpoll_neg1_hook(flbl))) ||
                    (!slab_live && dfe_is_slab_hook(flbl)) ||
@@ -991,6 +1001,8 @@ pub fn opt_dfe_cfg_target_ex(unit $&mir.Mir, native_entries &[]bool, extra_roots
                             sv := mir.mfn_sval_ref(mfn, mfn.instrs[ii].sym)
                             $fold_zero := (!ffi_live && *sv == rtabi.RT_FFI_FLUSH) ||
                                           (!xacp_live && *sv == rtabi.RT_XACP_OUTPUT_APPEND) ||
+                                          *sv == ui_linked_lbl ||
+                                          *sv == ui_mbox_lbl ||
                                           (!sig_live && dfe_is_sig_hook(sv)) ||
                                           (!np_live && dfe_is_netpoll_hook(sv)) ||
                                           (!slab_live && dfe_is_slab_hook(sv)) ||

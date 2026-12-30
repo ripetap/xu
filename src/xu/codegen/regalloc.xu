@@ -1260,10 +1260,12 @@ pub fn ra_alloc_fp_hints_two_addr(f &mir.MFn, callee &[]int, caller &[]int, fp_c
     $prefer_src := []int{}
     $prefer_alt := []int{}
     $avoid_src := []int{}
+    $avoid_src2 := []int{}
     for _ in 0:nv {
         prefer_src.push(-1)
         prefer_alt.push(-1)
         avoid_src.push(-1)
+        avoid_src2.push(-1)
     }
     if two_addr {
         $ndef := []int{}
@@ -1351,6 +1353,7 @@ pub fn ra_alloc_fp_hints_two_addr(f &mir.MFn, callee &[]int, caller &[]int, fp_c
     }
     ra_populate_move_hints(f, &order, &depth, has_freq, two_addr, &cand, &fp_mask, &alias, &segs, $&prefer_src, $&prefer_alt, &avoid_src)
     if fp_mask.len > 0 {
+        vpack_src := ra_build_vpack_src(f, nt)
         for bi in 0:f.blocks.len {
             $ii := f.blocks[bi].head
             while ii >= 0 {
@@ -1386,15 +1389,19 @@ pub fn ra_alloc_fp_hints_two_addr(f &mir.MFn, callee &[]int, caller &[]int, fp_c
                                         prefer_alt[acc_v] = d
                                     }
                                 }
-                                $av_v := -1
-                                if vr_v >= 0 && vr_v != d && vr_v != acc_v && fp_mask[vr_v] {
-                                    av_v = vr_v
-                                } else if vl_v >= 0 && vl_v != d && vl_v != acc_v && fp_mask[vl_v] {
-                                    av_v = vl_v
-                                }
-                                if av_v >= 0 {
-                                    avoid_src[d] = av_v
-                                }
+                                $vl_raw := ins.c
+                                $vr_raw := ins.d
+                                if vl_raw >= 0 && vl_raw < nt && vpack_src[vl_raw] >= 0 && uses[vl_raw] == 1 { vl_raw = vpack_src[vl_raw] }
+                                if vr_raw >= 0 && vr_raw < nt && vpack_src[vr_raw] >= 0 && uses[vr_raw] == 1 { vr_raw = vpack_src[vr_raw] }
+                                vl_e := ra_eff_vreg(vl_raw, nt, &alias)
+                                vr_e := ra_eff_vreg(vr_raw, nt, &alias)
+                                $a1 := -1
+                                $a2 := -1
+                                if vr_e >= 0 && vr_e != d && vr_e != acc_v && fp_mask[vr_e] { a1 = vr_e }
+                                if vl_e >= 0 && vl_e != d && vl_e != acc_v && vl_e != a1 && fp_mask[vl_e] { a2 = vl_e }
+                                if a1 < 0 { a1 = a2  a2 = -1 }
+                                if a1 >= 0 { avoid_src[d] = a1 }
+                                if a2 >= 0 { avoid_src2[d] = a2 }
                             }
                         }
                     }
@@ -1438,9 +1445,9 @@ pub fn ra_alloc_fp_hints_two_addr(f &mir.MFn, callee &[]int, caller &[]int, fp_c
         }
     }
     $info := ra_none(f)
-    ra_scan_class(f, &s, &segs, &cand, &fp_mask, false, callee, caller, &crosses, &crosses_non_cold, &cross_cost, &hint, &prefer_src, &prefer_alt, &avoid_src, callee_save_cost, $&info)
+    ra_scan_class(f, &s, &segs, &cand, &fp_mask, false, callee, caller, &crosses, &crosses_non_cold, &cross_cost, &hint, &prefer_src, &prefer_alt, &avoid_src, &avoid_src2, callee_save_cost, $&info)
     if fp_mask.len > 0 {
-        ra_scan_class(f, &s, &segs, &cand, &fp_mask, true, fp_callee, fp_caller, &crosses, &crosses_non_cold, &cross_cost, &empty_hint, &prefer_src, &prefer_alt, &avoid_src, callee_save_cost, $&info)
+        ra_scan_class(f, &s, &segs, &cand, &fp_mask, true, fp_callee, fp_caller, &crosses, &crosses_non_cold, &cross_cost, &empty_hint, &prefer_src, &prefer_alt, &avoid_src, &avoid_src2, callee_save_cost, $&info)
     }
     for t in 0:nt {
         $ta := -1

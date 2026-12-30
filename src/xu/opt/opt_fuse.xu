@@ -246,10 +246,29 @@ pub fn opt_split_hot_loop_locals(f $&mir.MFn) bool {
     }
     $is_hdr := []bool{}
     for _ in 0:nb0 { is_hdr.push(false) }
+    $lp_has_call := []bool{}
     for li in 0:loops.len {
         if loops[li].header >= 0 && loops[li].header < nb0 {
             is_hdr[loops[li].header] = true
         }
+        $hc := false
+        for bi_c in 0:loops[li].blocks.len {
+            bc := loops[li].blocks[bi_c]
+            if bc < reach.len && !reach[bc] { -> }
+            $iic := f.blocks[bc].head
+            while iic >= 0 {
+                insc := &f.instrs[iic]
+                kc := insc.kind
+                if kc == mir.MI_CALL_IND || kc == mir.MI_ASM || kc == mir.MI_VOLATILE_LOAD || kc == mir.MI_VOLATILE_STORE ||
+                   (kc == mir.MI_CALL && !hc_is_panic_call(f, insc)) {
+                    hc = true
+                    <-
+                }
+                iic = insc.next
+            }
+            if hc { <- }
+        }
+        lp_has_call.push(hc)
     }
     $changed := false
     for li in 0:loops.len {
@@ -350,25 +369,46 @@ pub fn opt_split_hot_loop_locals(f $&mir.MFn) bool {
             if !exit_ok { <- }
         }
         if !exit_ok || exit_b < 0 { -> }
-        // Collect candidate locals read & written in lp AND referenced outside lp.
+        // Find maximal call-free enclosing loop (if any). Any local only referenced
+        // inside a call-free enclosing loop nest never crosses a call; splitting it
+        // only duplicates live intervals and inserts copies on every outer iteration.
+        $cf_outer := -1
+        $cf_outer_sz := -1
+        for li2 in 0:loops.len {
+            if li2 != li && !lp_has_call[li2] && h < loops[li2].body.len && loops[li2].body[h] {
+                if loops[li2].blocks.len > cf_outer_sz {
+                    cf_outer = li2
+                    cf_outer_sz = loops[li2].blocks.len
+                }
+            }
+        }
+        // Collect candidate locals read & written in lp AND referenced outside lp
+        // (and outside cf_outer when nested in a call-free loop nest).
         $out_ref := []bool{}
-        for _ in 0:orig_nl { out_ref.push(false) }
+        $out_cf_ref := []bool{}
+        for _ in 0:orig_nl {
+            out_ref.push(false)
+            out_cf_ref.push(false)
+        }
         for b in 0:f.blocks.len {
             if (b < reach.len && !reach[b]) || (b < lp.body.len && lp.body[b]) { -> }
+            in_cf := cf_outer >= 0 && b < loops[cf_outer].body.len && loops[cf_outer].body[b]
             $ii := f.blocks[b].head
             while ii >= 0 {
                 ins := &f.instrs[ii]
                 if ins.kind == mir.MI_LOAD_LOCAL && ins.b >= 0 && ins.b < orig_nl {
                     out_ref[ins.b] = true
+                    if !in_cf { out_cf_ref[ins.b] = true }
                 } else if ins.kind == mir.MI_STORE_LOCAL && ins.a >= 0 && ins.a < orig_nl {
                     out_ref[ins.a] = true
+                    if !in_cf { out_cf_ref[ins.a] = true }
                 }
                 ii = ins.next
             }
         }
         $cands := []int{}
         for l in f.nparams:orig_nl {
-            if !loc_bad[l] && in_ld[l] >= 1 && in_st[l] >= 1 && out_ref[l] {
+            if !loc_bad[l] && in_ld[l] >= 1 && in_st[l] >= 1 && out_ref[l] && (cf_outer < 0 || out_cf_ref[l]) {
                 cands.push(l)
             }
         }

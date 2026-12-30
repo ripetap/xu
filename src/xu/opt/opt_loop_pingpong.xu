@@ -12,7 +12,7 @@ pub fn opt_push_coalesce(f $&mir.MFn) bool {
 pub fn opt_push_coalesce_ex(f $&mir.MFn, can_alloc_unz bool) bool {
     nb := f.blocks.len
     if nb < 2 || f.instrs.len == 0 { << false }
-    $has_slice_push := false
+    $slice_push_cnt := 0
     for ii in 0:f.instrs.len {
         ik := f.instrs[ii].kind
         if !fold_known_kind(ik) && ik != mir.MI_MADD && ik != mir.MI_MSUB &&
@@ -20,13 +20,29 @@ pub fn opt_push_coalesce_ex(f $&mir.MFn, can_alloc_unz bool) bool {
            ik != mir.MI_VPACK128 && ik != mir.MI_VEXTRACT {
             << false
         }
-        if !has_slice_push && ik == mir.MI_CALL && mir.mfn_sval_eq(f, f.instrs[ii].sym, rtabi.RT_SLICE_PUSH) {
-            has_slice_push = true
+        if ik == mir.MI_CALL && mir.mfn_sval_eq(f, f.instrs[ii].sym, rtabi.RT_SLICE_PUSH) {
+            slice_push_cnt += 1
         }
     }
-    if !has_slice_push { << false }
-    $ses_ch := opt_scalarize_single_elem_slice(f)
-    $changed := ses_ch || pc_coalesce_empty_init(f, can_alloc_unz)
+    if slice_push_cnt == 0 { << false }
+    $any_local3 := false
+    if f.locals_nslots.len >= f.locals.len {
+        for l in f.nparams:f.locals.len {
+            if f.locals_nslots[l] == 3 {
+                any_local3 = true
+                <-
+            }
+        }
+    }
+    $ses_ch := false
+    if any_local3 {
+        ses_ch = opt_scalarize_single_elem_slice(f)
+    }
+    $changed := ses_ch
+    if slice_push_cnt < 2 { << changed }
+    if any_local3 && pc_coalesce_empty_init(f, can_alloc_unz) {
+        changed = true
+    }
     if f.blocks.len < 4 { << changed }
     for _ in 0:4 {
         ts := lp_count_temp_stats(f)
@@ -58,7 +74,7 @@ pub fn opt_push_coalesce_ex(f $&mir.MFn, can_alloc_unz bool) bool {
         }
         $round_changed := false
         for start_b in 0:cur_nb {
-            if killed[start_b] { -> }
+            if killed[start_b] || f.blocks[start_b].tkind != mir.TKIND_BRANCH { -> }
             p0 := pc_match_diamond(f, start_b, &pred_cnt, &ts.def_cnt, &ts.def_ii, &ts.use_cnt)
             if !p0.ok { -> }
             $chain := []PushDiamond{}

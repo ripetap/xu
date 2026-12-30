@@ -183,7 +183,10 @@ fn release_medium_pages(p int, sz int) {
     if host_win() {
         _ := win_call(W_VIRTUAL_ALLOC, adv_start, adv_len, 0x80000, 4, 0, 0)
     } else if os_code() == OS_MACOS {
-        _ := rt_syscall(75, adv_start, adv_len, 5, 0, 0, 0)
+        r := rt_syscall(75, adv_start, adv_len, 7, 0, 0, 0)
+        if r < 0 {
+            _ := rt_syscall(75, adv_start, adv_len, 5, 0, 0, 0)
+        }
     } else if os_code() == OS_LINUX {
         _ := rt_syscall(233, adv_start, adv_len, 4, 0, 0, 0)
     }
@@ -449,10 +452,11 @@ fn medium_enabled() bool {
 }
 
 fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
+    mt_on := mt && rt_mt_active()
     $med_lim := MEDIUM_LIMIT
     $med_bytes_max := MEDIUM_BYTES_MAX_ST
     $rel_thresh := MEDIUM_RELEASE_THRESH_ST
-    if mt {
+    if mt_on {
         med_lim = MEDIUM_LIMIT_MT
         med_bytes_max = MEDIUM_BYTES_MAX_MT
         rel_thresh = MEDIUM_RELEASE_THRESH_MT
@@ -461,11 +465,11 @@ fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
     cur_bytes := gword(G_MEDIUM_BYTES)
     if cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
         new_bytes := cur_bytes + sz
-        need_adv := !df && sz >= 131072 && new_bytes > rel_thresh
+        need_adv := !df && sz >= 131072 && ((cur_cnt >= 1 && new_bytes > rel_thresh) || new_bytes > rel_thresh * 2)
         set_gword(G_MEDIUM_COUNT, cur_cnt + 1)
         set_gword(G_MEDIUM_BYTES, new_bytes)
         if need_adv {
-            if mt {
+            if mt_on {
                 spin_unlock(G_HEAP_LOCK)
                 release_medium_pages(p, sz)
                 spin_lock(G_HEAP_LOCK)
@@ -476,7 +480,7 @@ fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
         slot := G_MEDIUM_BINS + medium_bin_of(sz)
         rt_store(p, 8, gword(slot))
         set_gword(slot, p)
-        if mt { spin_unlock(G_HEAP_LOCK) }
+        if mt_on { spin_unlock(G_HEAP_LOCK) }
         << true
     }
     << false
@@ -487,7 +491,7 @@ fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
     if medium_enabled() && sz <= MEDIUM_MAX && medium_cache_put(p, sz, df, mt) {
         <<
     }
-    if mt { spin_unlock(G_HEAP_LOCK) }
+    if mt && rt_mt_active() { spin_unlock(G_HEAP_LOCK) }
     unmap_pages(p - 16, sz)
 }
 
@@ -538,7 +542,7 @@ fn heap_carve_ex(n int, locked_mt bool) int {
             chunk = (n + 16383) / 16384 * 16384
         }
     }
-    if locked_mt {
+    if locked_mt && rt_mt_active() {
         spin_unlock(G_HEAP_LOCK)
         mapped := map_pages(chunk)
         spin_lock(G_HEAP_LOCK)

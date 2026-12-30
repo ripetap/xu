@@ -117,13 +117,43 @@ fn ra_populate_move_hints(
     }
 }
 
+fn ra_build_vpack_src(f &mir.MFn, nt int) []int {
+    $out := []int{}
+    $dcnt := []int{}
+    for _ in 0:nt {
+        out.push(-1)
+        dcnt.push(0)
+    }
+    for bi in 0:f.blocks.len {
+        $ii := f.blocks[bi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if k != mir.MI_NOP && k != mir.MI_STORE_LOCAL && k != mir.MI_STORE_PTR &&
+               k != mir.MI_VOLATILE_STORE && k != mir.MI_VSTORE128 && ins.a >= 0 && ins.a < nt {
+                dcnt[ins.a] = dcnt[ins.a] + 1
+                if k == mir.MI_VPACK128 && ins.d == 0 && ins.b >= 0 && ins.b < nt {
+                    out[ins.a] = ins.b
+                } else {
+                    out[ins.a] = -1
+                }
+            }
+            ii = ins.next
+        }
+    }
+    for t in 0:nt {
+        if dcnt[t] != 1 { out[t] = -1 }
+    }
+    << out
+}
+
 fn ra_try_assign_pref(
-    pr int, ar int, crosses bool,
+    pr int, ar int, ar2 int, crosses bool,
     caller &[]int, occ_caller $&[][]int, occ_caller_len $&[]int,
     callee &[]int, callee_used &[]bool, occ_callee $&[][]int, occ_callee_len $&[]int,
     use_fast bool, s &RaScan, segs &RaSegs, v int, v_st int, v_en int
 ) int {
-    if pr < 0 || pr == ar {
+    if pr < 0 || pr == ar || pr == ar2 {
         << -1
     }
     if !crosses {
@@ -158,7 +188,7 @@ fn ra_try_assign_pref(
 }
 
 fn ra_try_caller_hint(
-    c int, nv int, ar int, reg &[]int, hint &[]int, cross_call &[]bool,
+    c int, nv int, ar int, ar2 int, reg &[]int, hint &[]int, cross_call &[]bool,
     caller &[]int, occ_caller $&[][]int, occ_caller_len $&[]int,
     use_fast bool, s &RaScan, segs &RaSegs, v int, v_st int, v_en int
 ) int {
@@ -166,7 +196,7 @@ fn ra_try_caller_hint(
         << -1
     }
     hr := hint[c]
-    if hr < 0 || hr == ar || (c < cross_call.len && cross_call[c]) {
+    if hr < 0 || hr == ar || hr == ar2 || (c < cross_call.len && cross_call[c]) {
         << -1
     }
     hi := ra_index(caller, hr)
@@ -191,7 +221,7 @@ fn ra_try_caller_hint(
 // 2) When !crosses, propagate fixed caller ABI hints across up to 2 unallocated hops.
 // Never evicts and never opens an unused callee-saved register.
 fn ra_try_coalesce_hints(
-    v int, nv int, ar int, crosses bool,
+    v int, nv int, ar int, ar2 int, crosses bool,
     prefer_src &[]int, prefer_alt &[]int, reg &[]int, hint &[]int, cross_call &[]bool,
     caller &[]int, occ_caller $&[][]int, occ_caller_len $&[]int,
     callee &[]int, callee_used &[]bool, occ_callee $&[][]int, occ_callee_len $&[]int,
@@ -213,7 +243,7 @@ fn ra_try_coalesce_hints(
                 <-
             }
             if reg[cur] >= 0 {
-                r := ra_try_assign_pref(reg[cur], ar, crosses, caller, occ_caller, occ_caller_len, callee, callee_used, occ_callee, occ_callee_len, use_fast, s, segs, v, v_st, v_en)
+                r := ra_try_assign_pref(reg[cur], ar, ar2, crosses, caller, occ_caller, occ_caller_len, callee, callee_used, occ_callee, occ_callee_len, use_fast, s, segs, v, v_st, v_en)
                 if r >= 0 {
                     << r
                 }
@@ -239,14 +269,14 @@ fn ra_try_coalesce_hints(
             c0 = prefer_src[v]
         }
         if c0 >= 0 && c0 < nv && c0 != v {
-            r0 := ra_try_caller_hint(c0, nv, ar, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
+            r0 := ra_try_caller_hint(c0, nv, ar, ar2, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
             if r0 >= 0 {
                 << r0
             }
             if reg[c0] < 0 && c0 < prefer_src.len {
                 c1 := prefer_src[c0]
                 if c1 >= 0 && c1 < nv && c1 != v && c1 != c0 && reg[c1] < 0 && !ra_segs_overlap(segs, v, c1) {
-                    r1 := ra_try_caller_hint(c1, nv, ar, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
+                    r1 := ra_try_caller_hint(c1, nv, ar, ar2, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
                     if r1 >= 0 {
                         << r1
                     }
@@ -258,7 +288,7 @@ fn ra_try_coalesce_hints(
             c2 = prefer_alt[v]
         }
         if c2 >= 0 && c2 < nv && c2 != v && c2 != c0 {
-            r2 := ra_try_caller_hint(c2, nv, ar, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
+            r2 := ra_try_caller_hint(c2, nv, ar, ar2, reg, hint, cross_call, caller, occ_caller, occ_caller_len, use_fast, s, segs, v, v_st, v_en)
             if r2 >= 0 {
                 << r2
             }
