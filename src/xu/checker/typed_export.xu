@@ -76,6 +76,9 @@ pub fn cbind_header(c $&Checker, p $&ast.Program, target_code int, native_labels
 }
 
 fn tp_take_shrunk_ints(src $&[]int) []int {
+    if src.len <= 262144 {
+        << core.slice_take(src)
+    }
     out := types.tp_copy_ints(&*src)
     _ := core.slice_take(src)
     << out

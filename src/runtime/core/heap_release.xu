@@ -172,6 +172,18 @@ fn host_fstat_regular_size(fd int) int {
     << rt_load(buf + 96, 8)
 }
 
+pub fn host_set_lazy_page_release(mode int) {
+    set_gword(G_LAZY_PAGE_RELEASE, mode)
+}
+
+pub fn host_linux_dir_writable(dir &string) bool {
+    if !host_linux() { << false }
+    zc := host_cstr(rt_addr(dir))
+    r := rt_syscall(48, AT_FDCWD, zc, 3, 0, 0, 0) // faccessat(AT_FDCWD, dir, W_OK|X_OK, 0)
+    free(zc)
+    << r == 0
+}
+
 // 4 KiB aligned 0-byte-header slab allocator for small non-descriptor alloc(1..64)
 // objects (boxed interfaces, closures, errors, small records). Page metadata and a
 // 256-bit liveness bitmap live once per 4 KiB page at base + [0..63].
@@ -188,7 +200,14 @@ fn release_medium_pages(p int, sz int) {
             _ := rt_syscall(75, adv_start, adv_len, 5, 0, 0, 0)
         }
     } else if os_code() == OS_LINUX {
-        _ := rt_syscall(233, adv_start, adv_len, 4, 0, 0, 0)
+        if gword(G_LAZY_PAGE_RELEASE) != 0 {
+            r := rt_syscall(233, adv_start, adv_len, 8, 0, 0, 0) // MADV_FREE
+            if r < 0 {
+                _ := rt_syscall(233, adv_start, adv_len, 4, 0, 0, 0) // MADV_DONTNEED
+            }
+        } else {
+            _ := rt_syscall(233, adv_start, adv_len, 4, 0, 0, 0)
+        }
     }
 }
 
@@ -453,6 +472,7 @@ fn medium_enabled() bool {
 
 fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
     mt_on := mt && rt_mt_active()
+    lazy_rel := gword(G_LAZY_PAGE_RELEASE) != 0
     $med_lim := MEDIUM_LIMIT
     $med_bytes_max := MEDIUM_BYTES_MAX_ST
     $rel_thresh := MEDIUM_RELEASE_THRESH_ST
@@ -461,11 +481,18 @@ fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
         med_bytes_max = MEDIUM_BYTES_MAX_MT
         rel_thresh = MEDIUM_RELEASE_THRESH_MT
     }
+    if lazy_rel {
+        if mt_on {
+            med_bytes_max = 33554432
+        } else {
+            med_bytes_max = 16777216
+        }
+    }
     cur_cnt := gword(G_MEDIUM_COUNT)
     cur_bytes := gword(G_MEDIUM_BYTES)
     if cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
         new_bytes := cur_bytes + sz
-        need_adv := !df && sz >= 131072 && ((cur_cnt >= 1 && new_bytes > rel_thresh) || new_bytes > rel_thresh * 2)
+        need_adv := !lazy_rel && !df && sz >= 131072 && ((cur_cnt >= 1 && new_bytes > rel_thresh) || new_bytes > rel_thresh * 2)
         set_gword(G_MEDIUM_COUNT, cur_cnt + 1)
         set_gword(G_MEDIUM_BYTES, new_bytes)
         if need_adv {

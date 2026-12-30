@@ -829,6 +829,9 @@ fn (c $&Checker) check_constraint(p &ast.Program, ty int, iname string, at int) 
             c.fail_node(p, at, "type '" + c.env.structs[si].name + "' does not satisfy '" + c.env.iface_names[ii] + "': missing method '" + c.iface_method_sig(mi, ty) + "'")
             <<
         }
+        if c.lazy.active {
+            c.lazy_enqueue(fid)
+        }
         $ok := true
         if c.env.fns[fid].params.len != c.env.im_plen[mi] {
             ok = false

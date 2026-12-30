@@ -123,12 +123,55 @@ fn find_ui_host(start &string) string {
     }
     << ""
 }
-// Sibling tools follow the invoked executable, including PATH and symlink use.
-pub fn sibling(name &string) string {
+fn has_deleted_suffix(s &string) bool {
+    suf := " (deleted)"
+    if s.len < suf.len { << false }
+    base := s.len - suf.len
+    for i in 0:suf.len {
+        if ((*s)[base + i] & 255) != (suf[i] & 255) { << false }
+    }
+    << true
+}
+
+fn linux_proc_self_exe() string {
+    if xu_target_os() != 1 { << "" }
+    proc_exe := os.readlink("/proc/self/exe") >>> (err) {
+        _ := err
+        << ""
+    }
+    if proc_exe.len == 0 || (proc_exe[0] & 255) != 47 || has_deleted_suffix(&proc_exe) {
+        << ""
+    }
+    st := os.stat(proc_exe + "") >>> (err) {
+        _ := err
+        << ""
+    }
+    if st.is_dir { << "" }
+    << proc_exe
+}
+
+// Resolve the running compiler executable path without prefix-by-prefix readlink on Linux.
+pub fn self_executable() string {
+    proc_exe := linux_proc_self_exe()
+    if proc_exe.len > 0 { << proc_exe }
     argv := os.argv()
     if argv.len == 0 { << "" }
-    resolved := exec.look_path(argv[0] + "") >>> (err) { << "" }
-    actual := real_path(&resolved) >>>
+    resolved := exec.look_path(argv[0] + "") >>> (err) {
+        _ := err
+        << ""
+    }
+    if resolved.len == 0 { << "" }
+    actual := real_path(&resolved) >>> (err) {
+        _ := err
+        << ""
+    }
+    << actual
+}
+
+// Sibling tools follow the invoked executable, including PATH and symlink use.
+pub fn sibling(name &string) string {
+    actual := self_executable()
+    if actual.len == 0 { << "" }
     $filename := name + ""
     if xu_target_os() == 2 { filename = filename + ".exe" }
     candidate := filepath.join([filepath.dir(&actual), filename])
@@ -137,10 +180,8 @@ pub fn sibling(name &string) string {
     << candidate
 }
 fn executable_ui_root() string {
-    argv := os.argv()
-    if argv.len == 0 { << "" }
-    resolved := exec.look_path(argv[0] + "") >>> (err) { << "" }
-    actual := real_path(&resolved) >>>
+    actual := self_executable()
+    if actual.len == 0 { << "" }
     directory := filepath.dir(&actual)
     << find_ui_host(&directory)
 }
@@ -156,5 +197,5 @@ pub fn ui_root() string {
 }
 
 pub fn toolchain_version() string {
-    << "0.21.5"
+    << "0.21.6"
 }

@@ -203,7 +203,6 @@ fn (c $&Checker) lazy_note_call(v int) {
         } else if v == -77 || v == -78 || (v <= -84 && v >= -89) {
             c.lazy.need_map = true
         } else if v == -93 || v == -94 || v == -98 {
-            c.lazy.need_iface = true
         } else if v == -132 || v == -133 {
             c.lazy.need_xacp = true
         } else if v == -146 || v == -147 || v == -148 {
@@ -245,9 +244,6 @@ fn (c $&Checker) set_nshared(i int, v int) {
 fn (c $&Checker) set_nbox(i int, v int) {
     e := $&c.env
     typeenv.checker_set_i($&e.nbox, i, v)
-    if c.lazy.active && v > 0 {
-        c.lazy.need_iface = true
-    }
 }
 fn (c $&Checker) set_fn_may_throw(i int, v int) {
     e := $&c.env

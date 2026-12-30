@@ -97,7 +97,9 @@ fn ast_cache_open(os_name &string, arch_name &string, cfgs &[]string) AstCacheSt
     if base.len > 0 {
         root := base + "/ast_cache"
         cand := root + "/" + rw_sig
-        if fc_mkdir_opt(cand + "") {
+        if fn_cache_dir_exists(cand + "") {
+            dir = cand
+        } else if fc_mkdir_opt(cand + "") {
             fn_cache_prune_old_dirs(&root, &rw_sig)
             dir = cand
         }
@@ -247,6 +249,7 @@ fn ac_close_fd_quiet(fd int) {
 fn ast_cache_try_load_from_dir(
     cache_dir &string,
     allow_relocated bool,
+    is_stdlib bool,
     pkg_name &string,
     paths &[]string,
     parsed_sums &[]SourceSums,
@@ -290,6 +293,7 @@ fn ast_cache_try_load_from_dir(
             std_prefix = sr + "/"
         }
     }
+    verify_bytes := !is_stdlib || env_flag("XU_VERIFY_STDLIB_CACHE")
 
     $ok := true
     n_src := fc_read_u32_le(&raw, $&pos)
@@ -320,9 +324,11 @@ fn ast_cache_try_load_from_dir(
         }
         // An in-place edit can preserve all stat fields. On the immediate
         // reload after saving, compare against the exact inputs just parsed.
+        // User packages always re-verify bytes; stdlib relies on (path, size,
+        // mtime, ino) unless XU_VERIFY_STDLIB_CACHE=1 is set.
         if parsed_sums.len > 0 {
             if m_sum != parsed_sums[si].raw || m_parsed != parsed_sums[si].parsed { << false }
-        } else {
+        } else if verify_bytes {
             src := os.read(p_cur + "") >>> (err) {
                 _ := err
                 << false
@@ -513,37 +519,49 @@ fn ast_cache_try_load_from_dir(
 
     $xub_path := ""
     $xub_fd := -1
+    $xub_size := -1
     if n_lazy > 0 {
         xub_path = *cache_dir + "/" + pkg_s + ".xub"
-        xub_fd = os_open(xub_path + "", 0) >>> (err) {
-            _ := err
-            << false
-        }
-        $xhdr := ""
-        while xhdr.len < 16 {
-            chunk := os_fd_read(xub_fd, 16 - xhdr.len) >>> (err) {
+        if is_stdlib {
+            xst := os.stat_ex(xub_path + "") >>> (err) {
                 _ := err
+                << false
+            }
+            if xst.is_dir || xst.size < 16 {
+                << false
+            }
+            xub_size = xst.size
+        } else {
+            xub_fd = os_open(xub_path + "", 0) >>> (err) {
+                _ := err
+                << false
+            }
+            $xhdr := ""
+            while xhdr.len < 16 {
+                chunk := os_fd_read(xub_fd, 16 - xhdr.len) >>> (err) {
+                    _ := err
+                    ac_close_fd_quiet(xub_fd)
+                    << false
+                }
+                if chunk.len == 0 {
+                    <-
+                }
+                xhdr = xhdr + chunk
+            }
+            if xhdr.len != 16 ||
+               (xhdr[0] & 255) != ast.XUPB_MAGIC_0 || (xhdr[1] & 255) != ast.XUPB_MAGIC_1 ||
+               (xhdr[2] & 255) != ast.XUPB_MAGIC_2 || (xhdr[3] & 255) != ast.XUPB_MAGIC_3 {
                 ac_close_fd_quiet(xub_fd)
                 << false
             }
-            if chunk.len == 0 {
-                <-
+            $xp := 4
+            xver := fc_read_u32_le(&xhdr, $&xp)
+            $xok := true
+            got_tag := fc_read_i64_le(&xhdr, $&xp, $&xok)
+            if xver != ast.XUPB_FORMAT_VERSION || !xok || got_tag != xub_tag {
+                ac_close_fd_quiet(xub_fd)
+                << false
             }
-            xhdr = xhdr + chunk
-        }
-        if xhdr.len != 16 ||
-           (xhdr[0] & 255) != ast.XUPB_MAGIC_0 || (xhdr[1] & 255) != ast.XUPB_MAGIC_1 ||
-           (xhdr[2] & 255) != ast.XUPB_MAGIC_2 || (xhdr[3] & 255) != ast.XUPB_MAGIC_3 {
-            ac_close_fd_quiet(xub_fd)
-            << false
-        }
-        $xp := 4
-        xver := fc_read_u32_le(&xhdr, $&xp)
-        $xok := true
-        got_tag := fc_read_i64_le(&xhdr, $&xp, $&xok)
-        if xver != ast.XUPB_FORMAT_VERSION || !xok || got_tag != xub_tag {
-            ac_close_fd_quiet(xub_fd)
-            << false
         }
     }
 
@@ -847,7 +865,12 @@ fn ast_cache_try_load_from_dir(
         out_imports.push(core.str_clone_ref(&strs[pisid]))
     }
     if n_lazy > 0 {
-        chunk_idx := program.register_lazy_chunk_fd(xub_path, xub_tag, xub_fd)
+        $chunk_idx := -1
+        if is_stdlib {
+            chunk_idx = program.register_lazy_chunk_sized(xub_path, xub_tag, xub_size)
+        } else {
+            chunk_idx = program.register_lazy_chunk_fd(xub_path, xub_tag, xub_fd)
+        }
         program.lazy_chunks[chunk_idx].no_runtime_algo = no_runtime_algo == 1
         for li in 0:n_lazy {
             program.register_lazy_fn_body(lz_decl[li] + off, chunk_idx, lz_off[li], lz_len[li], lz_tk[li])
@@ -869,10 +892,10 @@ fn ast_cache_try_load(
         << false
     }
     no_parsed_sums := []SourceSums{}
-    if st.dir.len > 0 && ast_cache_try_load_from_dir(&st.dir, false, pkg_name, paths, &no_parsed_sums, program, out_imports, module_id) {
+    if st.dir.len > 0 && ast_cache_try_load_from_dir(&st.dir, false, allow_ro, pkg_name, paths, &no_parsed_sums, program, out_imports, module_id) {
         << true
     }
-    if allow_ro && st.ro_dir.len > 0 && ast_cache_try_load_from_dir(&st.ro_dir, true, pkg_name, paths, &no_parsed_sums, program, out_imports, module_id) {
+    if allow_ro && st.ro_dir.len > 0 && ast_cache_try_load_from_dir(&st.ro_dir, true, true, pkg_name, paths, &no_parsed_sums, program, out_imports, module_id) {
         << true
     }
     << false
@@ -1560,7 +1583,7 @@ fn load_stdlib_pkg_cached(
         pkg_p.release_after_check()
         pkg_p = ast.new_program()
         $ign_imps := []string{}
-        if ast_cache_try_load_from_dir(&ast_cache.dir, false, pkg_name, pkg_paths, &source_sums, program, $&ign_imps, $&ignored) {
+        if ast_cache_try_load_from_dir(&ast_cache.dir, false, true, pkg_name, pkg_paths, &source_sums, program, $&ign_imps, $&ignored) {
             <<
         }
         source_sums = []SourceSums{}

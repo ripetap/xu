@@ -75,7 +75,8 @@ const G_SLAB_HI = 89
 const G_ALLOC_TRACK = 90
 const G_ALLOC_COUNT = 91
 const G_ALLOC_BYTES = 92
-// Words 93..95 reserved/free.
+// Words 93..95 reserved/free; word 93 enables batch lazy physical page release.
+const G_LAZY_PAGE_RELEASE = 93
 const G_IO_SCRATCH = 96
 // Words 97..99 reserved/free.
 const G_SIGNAL_STATE = 100

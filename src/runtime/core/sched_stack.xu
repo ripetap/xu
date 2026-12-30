@@ -335,7 +335,14 @@ fn sched_stack_shrink_task(s int, t int) {
         start := stk + TASK_STACK_GUARD
         len := sz - TASK_STACK_GUARD - STACK_SHRINK_KEEP
         if len > 0 {
-            _ := rt_syscall(233, start, len, 4, 0, 0, 0) // MADV_DONTNEED
+            if gword(G_LAZY_PAGE_RELEASE) != 0 {
+                r := rt_syscall(233, start, len, 8, 0, 0, 0) // MADV_FREE
+                if r < 0 {
+                    _ := rt_syscall(233, start, len, 4, 0, 0, 0) // MADV_DONTNEED
+                }
+            } else {
+                _ := rt_syscall(233, start, len, 4, 0, 0, 0) // MADV_DONTNEED
+            }
             if rt_mt_active() {
                 _ := atomic_add(c_ptr(s + S_SHRINK_COUNT), 1)
             } else {
@@ -370,6 +377,7 @@ fn sched_stack_shrink_task(s int, t int) {
 }
 
 fn sched_stack_shrink_m_local(s int, ms int) {
+    if gword(G_LAZY_PAGE_RELEASE) != 0 { << }
     $cur := ld(ms + MT_M_GFREE_HEAD)
     while cur != 0 {
         if (ld(cur + T_STACK_FLAGS) & STACK_FLAG_DIRTY) != 0 {

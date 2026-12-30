@@ -210,6 +210,9 @@ fn (c $&Checker) check_method_value_bound(p &ast.Program, n int, base_ty int, ot
     c.clos_env.push(env_sty)
     c.env.clos_caps.push([]int{})
     c.env.bound_mfi.push(fi)
+    if c.lazy.active {
+        c.lazy_enqueue(fi)
+    }
     c.set_fn_may_throw(tramp_fi, 0)
     c.set_fn_throw_ty(tramp_fi, 0)
     c.inst_t0.push(-1)

@@ -1600,7 +1600,9 @@ fn (c $&Checker) type_of(p &ast.Program, t int) int {
                 c.fail_node(p, t, "'" + c.named_local_of(p, t) + "' is private")
                 << types.ERROR_TY
             }
-                << types.struct_type(si)
+            sty := types.struct_type(si)
+            if c.lazy.active && c.lazy.in_body_check { c.lc_note_type_cm(sty) }
+            << sty
         }
         ei := c.find_enum_in_mod(c.named_local_of(p, t), c.named_mod_of(p, t))
         if ei >= 0 {
@@ -1608,7 +1610,9 @@ fn (c $&Checker) type_of(p &ast.Program, t int) int {
                 c.fail_node(p, t, "'" + c.named_local_of(p, t) + "' is private")
                 << types.ERROR_TY
             }
-            << types.enum_type(ei)
+            ety := types.enum_type(ei)
+            if c.lazy.active && c.lazy.in_body_check { c.lc_note_type_cm(ety) }
+            << ety
         }
         if c.find_stpl(c.named_local_of(p, t), c.named_mod_of(p, t)) >= 0 {
             c.fail_node(p, t, "generic struct '" + p.nodes[t].sval + "' requires type arguments")

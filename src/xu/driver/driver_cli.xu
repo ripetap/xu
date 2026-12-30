@@ -1,5 +1,6 @@
 @xu/driver
 
+core #runtime/core
 #xu/rtabi
 #xu/token
 #xu/ast
@@ -273,6 +274,9 @@ fn parse_common_build_flag(args &[]string, i int, cmd_label string, fl $&CommonB
 }
 
 pub fn run_cli(args &[]string) int {
+    if !env_flag("XU_EAGER_PAGE_RELEASE") {
+        core.host_set_lazy_page_release(1)
+    }
     if args.len <= 1 {
         print_help()
         << 0

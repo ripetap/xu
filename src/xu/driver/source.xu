@@ -4,6 +4,7 @@
 #errors
 #internal/modulepath
 #internal/semver
+#internal/toolpath
 #os
 #os/exec
 #path/filepath
@@ -65,8 +66,11 @@ fn stdlib_root() string {
     }
     argv := os.argv()
     if argv.len > 0 {
-        executable := exec.look_path(~argv[0]) >>> (err) {
-            << abs_path(&fallback)
+        $executable := toolpath.self_executable()
+        if executable.len == 0 {
+            executable = exec.look_path(~argv[0]) >>> (err) {
+                << abs_path(&fallback)
+            }
         }
         bin_dir := filepath.dir(&executable)
         adjacent := sdk_sources(&bin_dir)

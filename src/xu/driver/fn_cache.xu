@@ -1,5 +1,6 @@
 @xu/driver
 
+core #runtime/core
 #xu/rtabi
 #xu/ds
 #xu/codegen
@@ -40,7 +41,12 @@ struct CachedFn {
 
 struct FnCacheBucket {
     pkg string
+    raw string
     entries []CachedFn
+    entry_offs []int
+    entry_hi []int
+    entry_lo []int
+    entry_loaded []bool
     entry_idx ds.StrMap
     dirty bool
 }
@@ -182,6 +188,9 @@ fn fc_dir_writable(dir string) bool {
     if dir.len == 0 || !fc_mkdir_opt(dir + "") {
         << false
     }
+    if xu_target_os() == 1 {
+        << core.host_linux_dir_writable(&dir)
+    }
     probe := dir + "/.xu_wprobe_" + str(os.getpid())
     _ := os.write(probe + "", "") >>> (err) {
         _ := err
@@ -261,18 +270,21 @@ fn fn_cache_prebuilt_root() string {
     if explicit.len > 0 {
         << host_slashes(explicit)
     }
-    argv := os.argv()
-    if argv.len == 0 {
-        << ""
+    $real_exe := toolpath.self_executable()
+    if real_exe.len == 0 {
+        argv := os.argv()
+        if argv.len == 0 {
+            << ""
+        }
+        exe := exec.look_path(~argv[0]) >>> (err) {
+            _ := err
+            << ""
+        }
+        if exe.len == 0 {
+            << ""
+        }
+        real_exe = fc_real_path_or(&exe)
     }
-    exe := exec.look_path(~argv[0]) >>> (err) {
-        _ := err
-        << ""
-    }
-    if exe.len == 0 {
-        << ""
-    }
-    real_exe := fc_real_path_or(&exe)
     bin_dir := filepath.dir(&real_exe)
     cand1 := bin_dir + "/.xu_prebuilt"
     if fn_cache_dir_exists(cand1 + "") {
@@ -336,18 +348,21 @@ fn fc_mkdir_opt(dir string) bool {
 }
 
 fn fn_cache_self_exe_hash() string {
-    argv := os.args()
-    if argv.len == 0 {
-        << ""
+    $real_exe := toolpath.self_executable()
+    if real_exe.len == 0 {
+        argv := os.args()
+        if argv.len == 0 {
+            << ""
+        }
+        exe := exec.look_path(~argv[0]) >>> (err) {
+            _ := err
+            << ""
+        }
+        if exe.len == 0 {
+            << ""
+        }
+        real_exe = fc_real_path_or(&exe)
     }
-    exe := exec.look_path(~argv[0]) >>> (err) {
-        _ := err
-        << ""
-    }
-    if exe.len == 0 {
-        << ""
-    }
-    real_exe := fc_real_path_or(&exe)
     st := os.stat_ex(real_exe + "") >>> (err) {
         _ := err
         << ""
@@ -583,7 +598,9 @@ fn fn_cache_open(env_sig &string) FnCacheState {
     if base.len > 0 {
         root := base + "/fn_cache"
         cand := root + "/" + *env_sig
-        if fc_mkdir_opt(cand + "") {
+        if fn_cache_dir_exists(cand + "") {
+            dir = cand
+        } else if fc_mkdir_opt(cand + "") {
             fn_cache_prune_old_dirs(&root, env_sig)
             dir = cand
         }
@@ -1019,12 +1036,14 @@ fn fc_read_cached_fn(raw &string, pos $&int, ok $&bool) CachedFn {
         << empty_cached_fn()
     }
     $bytes := []u8{}
+    bytes.reserve(clen)
     cur_p := *pos
     for bi in 0:clen {
         bytes.push(u8((*raw)[cur_p + bi] & 255))
     }
     *pos = cur_p + clen
     $relocs := []mc.Reloc{}
+    relocs.reserve(rlen)
     for _ in 0:rlen {
         rk := fc_read_u8(raw, pos)
         roff := fc_read_u32_le(raw, pos)
@@ -1117,8 +1136,142 @@ fn fc_read_win_unwinds(raw &string, pos $&int, ok $&bool) []codegen.WinUnwindEnt
     << out
 }
 
+fn fc_skip_u16_bytes(raw &string, pos $&int, limit int, ok $&bool) {
+    if *pos + 2 > limit {
+        *ok = false
+        <<
+    }
+    n := fc_read_u16_le(raw, pos)
+    if n < 0 || *pos + n > limit {
+        *ok = false
+        <<
+    }
+    *pos = *pos + n
+}
+
+fn fc_skip_gvn_summary(raw &string, pos $&int, limit int, ok $&bool) {
+    if *pos + 11 > limit {
+        *ok = false
+        <<
+    }
+    flags := fc_read_u8(raw, pos)
+    *pos = *pos + 8
+    wlen := fc_read_u16_le(raw, pos)
+    if flags < 0 || flags > 3 || wlen < 0 || wlen > 256 || *pos + wlen * 25 > limit {
+        *ok = false
+        <<
+    }
+    *pos = *pos + wlen * 25
+}
+
+fn fc_skip_win_unwinds(raw &string, pos $&int, limit int, ok $&bool) {
+    if *pos + 4 > limit {
+        *ok = false
+        <<
+    }
+    wlen := fc_read_u32_le(raw, pos)
+    if wlen < 0 || wlen > 4096 {
+        *ok = false
+        <<
+    }
+    for _ in 0:wlen {
+        if *pos + 68 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + 66
+        cr_len := fc_read_u16_le(raw, pos)
+        if cr_len < 0 || cr_len > 64 || *pos + cr_len * 8 + 2 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + cr_len * 8
+        se_len := fc_read_u16_le(raw, pos)
+        if se_len < 0 || se_len > 64 || *pos + se_len * 8 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + se_len * 8
+    }
+}
+
+fn fc_skip_cached_fn_tail(raw &string, pos $&int, limit int, clen int, rlen int, ok $&bool) {
+    if *pos + clen > limit {
+        *ok = false
+        <<
+    }
+    *pos = *pos + clen
+    for _ in 0:rlen {
+        if *pos + 13 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + 13
+        fc_skip_u16_bytes(raw, pos, limit, ok)
+        if !(*ok) { << }
+    }
+    if *pos + 1 > limit {
+        *ok = false
+        <<
+    }
+    ipa_flags := fc_read_u8(raw, pos)
+    if ipa_flags < 0 || ipa_flags > 3 {
+        *ok = false
+        <<
+    }
+    if (ipa_flags & 1) != 0 {
+        if *pos + 16 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + 16
+    }
+    if (ipa_flags & 2) != 0 {
+        if *pos + 12 > limit {
+            *ok = false
+            <<
+        }
+        *pos = *pos + 12
+    }
+    fc_skip_gvn_summary(raw, pos, limit, ok)
+    if !(*ok) { << }
+    fc_skip_gvn_summary(raw, pos, limit, ok)
+    if !(*ok) { << }
+    fc_skip_gvn_summary(raw, pos, limit, ok)
+    if !(*ok) { << }
+    fc_skip_win_unwinds(raw, pos, limit, ok)
+}
+
+fn fc_empty_bucket(pkg string) FnCacheBucket {
+    << FnCacheBucket{
+        pkg: ~pkg,
+        raw: "",
+        entries: []CachedFn{},
+        entry_offs: []int{},
+        entry_hi: []int{},
+        entry_lo: []int{},
+        entry_loaded: []bool{},
+        entry_idx: ds.new_strmap(),
+        dirty: false
+    }
+}
+
+fn fc_materialize_bucket_entry(b $&FnCacheBucket, ei int) bool {
+    if ei < 0 || ei >= b.entries.len { << false }
+    if b.entry_loaded[ei] { << true }
+    off := b.entry_offs[ei]
+    if off < 0 || b.raw.len == 0 { << false }
+    $p := off
+    $ok := true
+    entry := fc_read_cached_fn(&b.raw, $&p, $&ok)
+    if !ok { << false }
+    b.entries[ei] = entry
+    b.entry_loaded[ei] = true
+    << true
+}
+
 fn fc_load_bucket_file(path &string, pkg string) FnCacheBucket {
-    $bucket := FnCacheBucket{pkg: ~pkg, entries: []CachedFn{}, entry_idx: ds.new_strmap(), dirty: false}
+    $bucket := fc_empty_bucket(~pkg)
     raw := os.read(path + "") >>> (err) {
         _ := err
         << bucket
@@ -1132,25 +1285,52 @@ fn fc_load_bucket_file(path &string, pkg string) FnCacheBucket {
     fmt_ver := fc_read_u32_le(&raw, $&pos)
     if fmt_ver != XUFC_FORMAT_VERSION { << bucket }
     $ck_ok := true
-    want_sum := fc_buf_checksum64(&raw, raw.len - 8)
-    $tail_pos := raw.len - 8
+    limit := raw.len - 8
+    want_sum := fc_buf_checksum64(&raw, limit)
+    $tail_pos := limit
     got_sum := fc_read_i64_le(&raw, $&tail_pos, $&ck_ok)
     if !ck_ok || want_sum != got_sum { << bucket }
 
     n_entries := fc_read_u32_le(&raw, $&pos)
     if n_entries <= 0 || n_entries > FN_CACHE_MAX_ENTRIES { << bucket }
 
+    bucket.entries.reserve(n_entries)
+    bucket.entry_offs.reserve(n_entries)
+    bucket.entry_hi.reserve(n_entries)
+    bucket.entry_lo.reserve(n_entries)
+    bucket.entry_loaded.reserve(n_entries)
     $ok := true
     for _ in 0:n_entries {
-        entry := fc_read_cached_fn(&raw, $&pos, $&ok)
+        entry_start := pos
+        lbl := fc_read_str(&raw, $&pos, $&ok)
+        if !ok || lbl.len == 0 {
+            ok = false
+            <-
+        }
+        h_hi := fc_read_i64_le(&raw, $&pos, $&ok)
+        h_lo := fc_read_i64_le(&raw, $&pos, $&ok)
+        al := fc_read_u32_le(&raw, $&pos)
+        eoff := fc_read_u32_le(&raw, $&pos)
+        clen := fc_read_u32_le(&raw, $&pos)
+        rlen := fc_read_u32_le(&raw, $&pos)
+        if !ok || al < 0 || eoff < 0 || clen < 0 || rlen < 0 || rlen > 65536 || pos > limit {
+            ok = false
+            <-
+        }
+        fc_skip_cached_fn_tail(&raw, $&pos, limit, clen, rlen, $&ok)
         if !ok { <- }
         e_idx := bucket.entries.len
-        ds.strmap_put($&bucket.entry_idx, entry.label + "", e_idx)
-        bucket.entries.push(entry)
+        ds.strmap_put($&bucket.entry_idx, ~lbl, e_idx)
+        bucket.entries.push(empty_cached_fn())
+        bucket.entry_offs.push(entry_start)
+        bucket.entry_hi.push(h_hi)
+        bucket.entry_lo.push(h_lo)
+        bucket.entry_loaded.push(false)
     }
     if !ok {
-        bucket.entries = []CachedFn{}
-        bucket.entry_idx = ds.new_strmap()
+        bucket = fc_empty_bucket(~pkg)
+    } else {
+        bucket.raw = ~raw
     }
     << bucket
 }
@@ -1158,12 +1338,7 @@ fn fc_load_bucket_file(path &string, pkg string) FnCacheBucket {
 fn fn_cache_get_bucket(st $&FnCacheState, pkg &string) int {
     idx := st.pkg_idx.lookup(pkg)
     if idx >= 0 { << idx }
-    $b := FnCacheBucket{
-        pkg: *pkg + "",
-        entries: []CachedFn{},
-        entry_idx: ds.new_strmap(),
-        dirty: false
-    }
+    $b := fc_empty_bucket(*pkg + "")
     if st.dir.len > 0 {
         path := st.dir + "/" + *pkg + ".xufc"
         b = fc_load_bucket_file(&path, *pkg + "")
@@ -1181,12 +1356,15 @@ fn fn_cache_get_bucket(st $&FnCacheState, pkg &string) int {
 fn fn_cache_lookup(st $&FnCacheState, pkg &string, label &string, h_hi int, h_lo int) FnCacheRef {
     if !st.enabled || pkg.len == 0 { << FnCacheRef{bucket: -1, slot: -1} }
     bi := fn_cache_get_bucket(st, pkg)
-    b := &st.buckets[bi]
-    ei := b.entry_idx.lookup(label)
-    if ei >= 0 && ei < b.entries.len {
-        e := &b.entries[ei]
-        if e.hash_hi == h_hi && e.hash_lo == h_lo && e.label == *label {
-            << FnCacheRef{bucket: bi, slot: ei}
+    ei := st.buckets[bi].entry_idx.lookup(label)
+    if ei >= 0 && ei < st.buckets[bi].entries.len {
+        if st.buckets[bi].entry_hi[ei] == h_hi && st.buckets[bi].entry_lo[ei] == h_lo {
+            if !fc_materialize_bucket_entry($&st.buckets[bi], ei) {
+                << FnCacheRef{bucket: -1, slot: -1}
+            }
+            if st.buckets[bi].entries[ei].label == *label {
+                << FnCacheRef{bucket: bi, slot: ei}
+            }
         }
     }
     << FnCacheRef{bucket: -1, slot: -1}
@@ -1228,7 +1406,15 @@ fn fn_cache_put(st $&FnCacheState, pkg &string, entry CachedFn) {
         ei = b.entries.len
         ds.strmap_put($&b.entry_idx, entry.label + "", ei)
         b.entries.push(empty_cached_fn())
+        b.entry_offs.push(-1)
+        b.entry_hi.push(0)
+        b.entry_lo.push(0)
+        b.entry_loaded.push(true)
     }
+    b.entry_offs[ei] = -1
+    b.entry_hi[ei] = entry.hash_hi
+    b.entry_lo[ei] = entry.hash_lo
+    b.entry_loaded[ei] = true
     b.entries[ei] = entry
     b.dirty = true
 }
@@ -1306,6 +1492,18 @@ fn fn_cache_flush_dirty(st $&FnCacheState) {
     pid := os.getpid()
     for bi in 0:st.buckets.len {
         if !st.buckets[bi].dirty { -> }
+        $mat_ok := true
+        for ei in 0:st.buckets[bi].entries.len {
+            if !fc_materialize_bucket_entry($&st.buckets[bi], ei) {
+                mat_ok = false
+                <-
+            }
+        }
+        if !mat_ok {
+            st.buckets[bi].dirty = false
+            st.buckets[bi].raw = ""
+            ->
+        }
         b := &st.buckets[bi]
         $buf := mc.code_buffer_new()
         buf.emit_u8(XUFC_MAGIC_0)
@@ -1344,6 +1542,7 @@ fn fn_cache_flush_dirty(st $&FnCacheState) {
         tmp_path := final_path + ".tmp." + str(pid)
         _ := fc_write_atomic(final_path + "", tmp_path + "", data)
         st.buckets[bi].dirty = false
+        st.buckets[bi].raw = ""
     }
 }
 

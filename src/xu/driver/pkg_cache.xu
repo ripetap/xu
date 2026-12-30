@@ -294,7 +294,7 @@ fn load_pkg_cached(
         pkg_p.release_after_check()
         pkg_p = ast.new_program()
         $ign_imps := []string{}
-        if ast_cache_try_load_from_dir(&ast_cache.dir, false, pkg_name, pkg_paths, &source_sums, program, $&ign_imps, module_id) {
+        if ast_cache_try_load_from_dir(&ast_cache.dir, false, false, pkg_name, pkg_paths, &source_sums, program, $&ign_imps, module_id) {
             << 0
         }
         $ign_ns := -1

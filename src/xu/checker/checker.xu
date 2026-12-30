@@ -36,6 +36,7 @@ struct LazyState {
     fn_checked []bool
     fn_queued []bool
     fn_worklist []int
+    struct_cm []int
     need_chan bool
     need_map bool
     need_ffi bool
@@ -556,6 +557,7 @@ pub fn (c $&Checker) release_after_check() {
     lz.fn_checked = []bool{}
     lz.fn_queued = []bool{}
     lz.fn_worklist = []int{}
+    lz.struct_cm = []int{}
 }
 
 pub fn check_only(p $&ast.Program, target_code int, lib_mode int, c $&Checker) {
@@ -884,6 +886,221 @@ fn lc_is_always_needed_core_fn(nm &string, test_mode int) bool {
     << false
 }
 
+fn (c $&Checker) lc_type_cm_walk(ty int, seen $&[]int) int {
+    if ty <= 0 { << 0 }
+    if types.is_ref_type(ty) {
+        << c.lc_type_cm_walk(c.ref_inner_type(ty), seen)
+    }
+    if types.is_chan_type(ty) {
+        ci := types.chan_index(ty)
+        $m := 2
+        if ci >= 0 && ci < c.env.chans.len {
+            m = m | c.lc_type_cm_walk(c.env.chans[ci].elem_ty, seen)
+        }
+        << m
+    }
+    if types.is_map_type(ty) {
+        mi := types.map_index(ty)
+        $m := 4
+        if mi >= 0 && mi < c.env.maps.len {
+            m = m | c.lc_type_cm_walk(c.env.maps[mi].key_ty, seen)
+            m = m | c.lc_type_cm_walk(c.env.maps[mi].val_ty, seen)
+        }
+        << m
+    }
+    if types.is_array_type(ty) {
+        ai := types.array_index(ty)
+        if ai >= 0 && ai < c.env.arrays.len {
+            << c.lc_type_cm_walk(c.env.arrays[ai].elem_ty, seen)
+        }
+        << 0
+    }
+    if types.is_throw_type(ty) {
+        ti := types.throw_index(ty)
+        if ti >= 0 && ti < c.env.throws.len {
+            << c.lc_type_cm_walk(c.env.throws[ti].ok_ty, seen) | c.lc_type_cm_walk(c.env.throws[ti].err_ty, seen)
+        }
+        << 0
+    }
+    for i in 0:seen.len {
+        if seen[i] == ty { << 0 }
+    }
+    if types.is_struct_type(ty) {
+        si := types.struct_index(ty)
+        if si < 0 || si >= c.env.structs.len { << 0 }
+        if si < c.lazy.struct_cm.len && c.lazy.struct_cm[si] != 0 {
+            << c.lazy.struct_cm[si] & 6
+        }
+        seen.push(ty)
+        $m := 0
+        if c.env.structs[si].shared_elem > 0 {
+            m = m | c.lc_type_cm_walk(c.env.structs[si].shared_elem, seen)
+        }
+        for i in 0:c.env.structs[si].fields.len {
+            m = m | c.lc_type_cm_walk(c.env.structs[si].fields[i].ty, seen)
+            if (m & 6) == 6 { <- }
+        }
+        _ := seen.pop()
+        if seen.len == 0 {
+            while c.lazy.struct_cm.len <= si {
+                c.lazy.struct_cm.push(0)
+            }
+            c.lazy.struct_cm[si] = 1 | m
+        }
+        << m
+    }
+    if types.is_enum_type(ty) {
+        ei := types.enum_index(ty)
+        if ei < 0 || ei >= c.env.enums.len { << 0 }
+        seen.push(ty)
+        $m := 0
+        for vi in 0:c.env.enums[ei].variants.len {
+            for fi in 0:c.env.enums[ei].variants[vi].fields.len {
+                m = m | c.lc_type_cm_walk(c.env.enums[ei].variants[vi].fields[fi], seen)
+                if (m & 6) == 6 { <- }
+            }
+            if (m & 6) == 6 { <- }
+        }
+        _ := seen.pop()
+        << m
+    }
+    << 0
+}
+
+fn (c $&Checker) lc_note_type_cm(ty int) {
+    if ty <= 0 || (c.lazy.need_chan && c.lazy.need_map) { << }
+    $seen := []int{}
+    m := c.lc_type_cm_walk(ty, $&seen)
+    if (m & 2) != 0 { c.lazy.need_chan = true }
+    if (m & 4) != 0 { c.lazy.need_map = true }
+}
+
+fn (c $&Checker) lc_note_fn_types(fi int) {
+    if (c.lazy.need_chan && c.lazy.need_map) || fi < 0 || fi >= c.env.fns.len { << }
+    c.lc_note_type_cm(c.env.fns[fi].recv)
+    c.lc_note_type_cm(c.env.fns[fi].ret)
+    for pi in 0:c.env.fns[fi].params.len {
+        c.lc_note_type_cm(c.env.fns[fi].params[pi])
+    }
+    if fi < c.env.fnlocals.len {
+        for li in 0:c.env.fnlocals[fi].len {
+            c.lc_note_type_cm(c.env.fnlocals[fi][li])
+        }
+    }
+}
+
+fn (c $&Checker) drain_lazy_worklist(
+    p $&ast.Program,
+    wl_i $&int,
+    inst_i $&int,
+    seeded_chan $&bool,
+    seeded_map $&bool,
+    seeded_ffi $&bool,
+    seeded_xacp $&bool,
+    seeded_host $&bool
+) bool {
+    while true {
+        $did_work := false
+        if c.lazy.need_chan && !(*seeded_chan) {
+            *seeded_chan = true
+            did_work = true
+            c.lc_enqueue_core_file(&*p, "core.xu")
+            c.lc_enqueue_core_file(&*p, "core_extra.xu")
+            c.lc_enqueue_core_file(&*p, "chan.xu")
+            c.lc_enqueue_core_file(&*p, "sched.xu")
+            c.lc_enqueue_core_file(&*p, "sched_netpoll.xu")
+            c.lc_enqueue_core_file(&*p, "sched_netpoll_ops.xu")
+            c.lc_enqueue_core_file(&*p, "sched_os.xu")
+            c.lc_enqueue_core_file(&*p, "sched_stack.xu")
+            c.lc_enqueue_core_file(&*p, "intrin_event.xu")
+        }
+        if c.lazy.need_map && !(*seeded_map) {
+            *seeded_map = true
+            did_work = true
+            c.lc_enqueue_core_file(&*p, "map.xu")
+        }
+        if c.lazy.need_ffi && !(*seeded_ffi) {
+            *seeded_ffi = true
+            did_work = true
+            c.lc_enqueue_core_file(&*p, "ffi.xu")
+        }
+        if c.lazy.need_xacp && !(*seeded_xacp) {
+            *seeded_xacp = true
+            did_work = true
+            c.lc_enqueue_core_file(&*p, "host_xacp.xu")
+        }
+        if c.lazy.need_host && !(*seeded_host) {
+            *seeded_host = true
+            did_work = true
+            c.lc_enqueue_core_file(&*p, "host_fs.xu")
+            c.lc_enqueue_core_file(&*p, "host_net.xu")
+            c.lc_enqueue_core_file(&*p, "host_proc.xu")
+            c.lc_enqueue_core_file(&*p, "host_iface.xu")
+            c.lc_enqueue_core_file(&*p, "host_ui.xu")
+            c.lc_enqueue_core_file(&*p, "intrin_event.xu")
+            c.lc_enqueue_core_file(&*p, "base64.xu")
+            c.lc_enqueue_core_file(&*p, "md5.xu")
+            if c.env.target_os == 2 {
+                c.lc_enqueue_core_file(&*p, "host_win.xu")
+                c.lc_enqueue_core_file(&*p, "intrin_event_win.xu")
+            }
+            if c.env.target_os == 4 {
+                c.lc_enqueue_core_file(&*p, "host_wasi.xu")
+            }
+            if c.env.target_os == 6 {
+                c.lc_enqueue_core_file(&*p, "host_xuos.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_crypto.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_net.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_ipc.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_fs.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_naked_x64.xu")
+                c.lc_enqueue_core_file(&*p, "host_xuos_naked_stub_xuos.xu")
+            }
+        }
+        while *wl_i < c.lazy.fn_worklist.len {
+            did_work = true
+            ci := c.lazy.fn_worklist[*wl_i]
+            *wl_i += 1
+            if !c.lazy.fn_checked[ci] {
+                dcl := c.env.fndecl[ci]
+                if p.ensure_fn_body(dcl) {
+                    c.extend_nodes(p.nodes.len)
+                }
+                err0 := c.env.error_count
+                c.check_fn(&*p, dcl, ci)
+                c.lazy.fn_checked[ci] = true
+                c.lc_note_fn_types(ci)
+                if c.env.error_count == err0 {
+                    c.check_noalloc_template_def(&*p, ci, dcl)
+                    if mod_needs_borrow_check(c.env.fns[ci].mod_id) {
+                        c.borrow_check_fn(&*p, dcl)
+                    }
+                }
+            }
+        }
+        while *inst_i < c.env.fns.len {
+            did_work = true
+            cur := *inst_i
+            if cur < c.env.is_inst.len && c.env.is_inst[cur] != 0 {
+                if cur >= c.inst_snap_ready.len || c.inst_snap_ready[cur] == 0 {
+                    idcl := c.env.fndecl[cur]
+                    if idcl >= 0 && p.ensure_fn_body(idcl) {
+                        c.extend_nodes(p.nodes.len)
+                    }
+                    c.finalize_instance(&*p, cur)
+                    c.lc_note_fn_types(cur)
+                    if c.env.error_count > 0 { << false }
+                }
+            }
+            *inst_i += 1
+        }
+        if !did_work {
+            <-
+        }
+    }
+    << true
+}
+
 fn (c $&Checker) check_program(p $&ast.Program) {
     // Default attribution: the first CLI file (file 0).
     c.set_cur_file(&*p, 0)
@@ -1029,10 +1246,18 @@ fn (c $&Checker) check_program(p $&ast.Program) {
     c.lazy.fn_checked = []bool{}
     c.lazy.fn_queued = []bool{}
     c.lazy.fn_worklist = []int{}
+    c.lazy.struct_cm = []int{}
     for _ in 0:n_src {
         c.lazy.fn_checked.push(false)
         c.lazy.fn_queued.push(false)
     }
+    $seeded_chan := false
+    $seeded_map := false
+    $seeded_ffi := false
+    $seeded_xacp := false
+    $seeded_host := false
+    $wl_i := 0
+    $inst_i := n_src
     if !c.lazy.active {
         for i in 0:n_src {
             dcl := c.env.fndecl[i]
@@ -1116,125 +1341,12 @@ fn (c $&Checker) check_program(p $&ast.Program) {
         }
         if p.ffi_nodes.len > 0 { c.lazy.need_ffi = true }
 
-        $seeded_chan := false
-        $seeded_map := false
-        $seeded_ffi := false
-        $seeded_xacp := false
-        $seeded_host := false
-        $seeded_iface := false
-        $wl_i := 0
-        $inst_i := n_src
         c.lazy.in_body_check = true
-        while true {
-            $did_work := false
-            if c.lazy.need_chan && !seeded_chan {
-                seeded_chan = true
-                did_work = true
-                c.lc_enqueue_core_file(&*p, "core.xu")
-                c.lc_enqueue_core_file(&*p, "core_extra.xu")
-                c.lc_enqueue_core_file(&*p, "chan.xu")
-                c.lc_enqueue_core_file(&*p, "sched.xu")
-                c.lc_enqueue_core_file(&*p, "sched_netpoll.xu")
-                c.lc_enqueue_core_file(&*p, "sched_netpoll_ops.xu")
-                c.lc_enqueue_core_file(&*p, "sched_os.xu")
-                c.lc_enqueue_core_file(&*p, "sched_stack.xu")
-                c.lc_enqueue_core_file(&*p, "intrin_event.xu")
-            }
-            if c.lazy.need_map && !seeded_map {
-                seeded_map = true
-                did_work = true
-                c.lc_enqueue_core_file(&*p, "map.xu")
-            }
-            if c.lazy.need_ffi && !seeded_ffi {
-                seeded_ffi = true
-                did_work = true
-                c.lc_enqueue_core_file(&*p, "ffi.xu")
-            }
-            if c.lazy.need_xacp && !seeded_xacp {
-                seeded_xacp = true
-                did_work = true
-                c.lc_enqueue_core_file(&*p, "host_xacp.xu")
-            }
-            if c.lazy.need_host && !seeded_host {
-                seeded_host = true
-                did_work = true
-                c.lc_enqueue_core_file(&*p, "host_fs.xu")
-                c.lc_enqueue_core_file(&*p, "host_net.xu")
-                c.lc_enqueue_core_file(&*p, "host_proc.xu")
-                c.lc_enqueue_core_file(&*p, "host_iface.xu")
-                c.lc_enqueue_core_file(&*p, "host_ui.xu")
-                c.lc_enqueue_core_file(&*p, "intrin_event.xu")
-                c.lc_enqueue_core_file(&*p, "base64.xu")
-                c.lc_enqueue_core_file(&*p, "md5.xu")
-                if c.env.target_os == 2 {
-                    c.lc_enqueue_core_file(&*p, "host_win.xu")
-                    c.lc_enqueue_core_file(&*p, "intrin_event_win.xu")
-                }
-                if c.env.target_os == 4 {
-                    c.lc_enqueue_core_file(&*p, "host_wasi.xu")
-                }
-                if c.env.target_os == 6 {
-                    c.lc_enqueue_core_file(&*p, "host_xuos.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_crypto.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_net.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_ipc.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_fs.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_naked_x64.xu")
-                    c.lc_enqueue_core_file(&*p, "host_xuos_naked_stub_xuos.xu")
-                }
-            }
-            if c.lazy.need_iface && !seeded_iface {
-                seeded_iface = true
-                did_work = true
-                for ii in 0:n_src {
-                    if c.env.fns[ii].recv >= 0 {
-                        mnm := &c.env.fn_safe_name[ii]
-                        for imi in 0:c.env.im_name.len {
-                            if c.env.im_name[imi] == *mnm {
-                                c.lazy_enqueue(ii)
-                                <-
-                            }
-                        }
-                    }
-                }
-            }
-            while wl_i < c.lazy.fn_worklist.len {
-                did_work = true
-                ci := c.lazy.fn_worklist[wl_i]
-                wl_i += 1
-                if !c.lazy.fn_checked[ci] {
-                    dcl := c.env.fndecl[ci]
-                    if p.ensure_fn_body(dcl) {
-                        c.extend_nodes(p.nodes.len)
-                    }
-                    err0 := c.env.error_count
-                    c.check_fn(&*p, dcl, ci)
-                    c.lazy.fn_checked[ci] = true
-                    if c.env.error_count == err0 {
-                        c.check_noalloc_template_def(&*p, ci, dcl)
-                        if mod_needs_borrow_check(c.env.fns[ci].mod_id) {
-                            c.borrow_check_fn(&*p, dcl)
-                        }
-                    }
-                }
-            }
-            while inst_i < c.env.fns.len {
-                did_work = true
-                if inst_i < c.env.is_inst.len && c.env.is_inst[inst_i] != 0 {
-                    if inst_i >= c.inst_snap_ready.len || c.inst_snap_ready[inst_i] == 0 {
-                        idcl := c.env.fndecl[inst_i]
-                        if idcl >= 0 && p.ensure_fn_body(idcl) {
-                            c.extend_nodes(p.nodes.len)
-                        }
-                        c.finalize_instance(&*p, inst_i)
-                        if c.env.error_count > 0 { << }
-                    }
-                }
-                inst_i += 1
-            }
-            if !did_work {
-                <-
-            }
+        for gi in 0:c.env.globals.len {
+            c.lc_note_type_cm(c.env.globals[gi].ty)
+        }
+        if !c.drain_lazy_worklist(p, $&wl_i, $&inst_i, $&seeded_chan, $&seeded_map, $&seeded_ffi, $&seeded_xacp, $&seeded_host) {
+            <<
         }
     }
     if c.env.test_mode == 0 {
@@ -1269,6 +1381,9 @@ fn (c $&Checker) check_program(p $&ast.Program) {
             }
         }
         fi += 1
+    }
+    if c.lazy.active && !c.drain_lazy_worklist(p, $&wl_i, $&inst_i, $&seeded_chan, $&seeded_map, $&seeded_ffi, $&seeded_xacp, $&seeded_host) {
+        <<
     }
     for ai in 0:c.env.arrays.len {
         if c.env.arrays[ai].fixed_len > 0 && c.type_contains_resource(c.env.arrays[ai].elem_ty) {
