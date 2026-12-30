@@ -27,17 +27,6 @@ on:
         options:
           - full
           - quick
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "scripts/pack_release_bundle.py"
-      - "scripts/test_installed_sdk.py"
-      - "scripts/check_sdk_reinstall.py"
-      - "scripts/check_release_identity.py"
-      - "Makefile"
-      - "VERSION"
-      - ".github/workflows/product-nightly.yml"
 
 env:
   XU_CI_LANE: product
