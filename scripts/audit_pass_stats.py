@@ -38,6 +38,16 @@ VOID_PASSES = {"fold", "inline_leaf"}
 DOGFOOD_GROUPS = ("xu", "xu_fast", "nexus", "xuos")
 
 
+def _resolve_sibling(name: str, org_dir: str) -> Path:
+    flat = WS / name
+    if flat.is_dir():
+        return flat
+    grouped = WS.parent / org_dir / name
+    if grouped.is_dir():
+        return grouped
+    return flat
+
+
 def default_targets() -> dict[str, list[tuple[str, list[str], Path]]]:
     groups: dict[str, list[tuple[str, list[str], Path]]] = {
         "xu_fast": [
@@ -58,7 +68,7 @@ def default_targets() -> dict[str, list[tuple[str, list[str], Path]]]:
         "bench_arm64": [],
         "bench_x64": [],
     }
-    nexus = WS / "nexus"
+    nexus = _resolve_sibling("nexus", "nouoxu")
     if nexus.is_dir():
         for rel in [
             "cmd/nexus_mcp",
@@ -78,7 +88,7 @@ def default_targets() -> dict[str, list[tuple[str, list[str], Path]]]:
         ]:
             if (nexus / rel).exists():
                 groups["nexus"].append((f"nexus/{rel}", ["build", rel], nexus))
-    xuos = WS / "xuos"
+    xuos = _resolve_sibling("xuos", "nouoxu")
     if xuos.is_dir():
         xuos_specs = [
             ("xuos/kernel_x64", ["build", "--profile=freestanding", "--target=x64-none", "--chip=x86-64-generic", "--no-sse", "--emit-obj", "main.xu"]),

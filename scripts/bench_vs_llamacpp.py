@@ -16,7 +16,7 @@ def _load_target():
     if not target.is_file():
         raise FileNotFoundError(
             f"Missing standalone xullm checkout at {xullm_scripts.parent}; "
-            "clone https://github.com/xu-language/xullm as a sibling directory or set XU_XULLM_ROOT"
+            "clone https://github.com/nouoxu/xullm as a sibling directory or set XU_XULLM_ROOT"
         )
     if str(xullm_scripts) not in sys.path:
         sys.path.insert(0, str(xullm_scripts))

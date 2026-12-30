@@ -99,5 +99,5 @@ acceptance require separate validation.
 - `--icon PNG` — slices an app PNG into iOS `AppIcon*.png` and Android `mipmap-*/ic_launcher.png`.
 - `--orientation auto|portrait|landscape` & `--version-code N` — configure mobile orientation locks and bundle build numbers / Android `versionCode`.
 
-The minimal [phone_counter](https://github.com/xu-language/examples/tree/main/phone_counter) remains available for the host/frame
-round-trip. Use [phone_gallery](https://github.com/xu-language/examples/tree/main/phone_gallery) (`../examples/phone_gallery`) to start from a designed mobile UI.
+The minimal [phone_counter](https://github.com/ripetap/examples/tree/main/phone_counter) remains available for the host/frame
+round-trip. Use [phone_gallery](https://github.com/ripetap/examples/tree/main/phone_gallery) (`../examples/phone_gallery`) to start from a designed mobile UI.

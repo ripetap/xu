@@ -188,9 +188,9 @@ jobs:
           assert os.environ['EXPECTED_TAG'] == 'v' + version
           def companion_pins(ref):
               text = base64.b64decode(api(f'contents/.github/workflows/release.yml?ref={ref}')['content']).decode()
-              pairs = re.findall(r'(?m)^[ \t]+repository:[ \t]+(xu-language/(?:examples|packages|vscode-xu))[ \t]*\n[ \t]+ref:[ \t]+([0-9a-f]{40})[ \t]*$', text)
+              pairs = re.findall(r'(?m)^[ \t]+repository:[ \t]+(ripetap/(?:examples|packages|vscode-xu))[ \t]*\n[ \t]+ref:[ \t]+([0-9a-f]{40})[ \t]*$', text)
               pins = dict(pairs)
-              assert len(pairs) == 3 and set(pins) == {'xu-language/examples', 'xu-language/packages', 'xu-language/vscode-xu'}, 'companion inputs must remain explicit immutable commits'
+              assert len(pairs) == 3 and set(pins) == {'ripetap/examples', 'ripetap/packages', 'ripetap/vscode-xu'}, 'companion inputs must remain explicit immutable commits'
               return pins
           assert companion_pins(source) == companion_pins(os.environ['WORKFLOW_SHA']), 'companion inputs changed; fresh SDK validation required'
           run = api(f'actions/runs/{run_id}')
@@ -356,24 +356,24 @@ jobs:
       - name: Checkout companion examples
         uses: actions/checkout@v4
         with:
-          repository: xu-language/examples
-          ref: a847b01f6e1103cbabfe0769fa7b6b14dfb7a35b
+          repository: ripetap/examples
+          ref: f6297266ccbf17cbf6fa81f9c7b799cbae78e3d7
           path: .ci/examples
           persist-credentials: false
 
       - name: Checkout companion packages
         uses: actions/checkout@v4
         with:
-          repository: xu-language/packages
-          ref: 4a7a49691da676a68388b8456d8eaa4db12e5fc2
+          repository: ripetap/packages
+          ref: e487741801785a12f542004581298fd21d04414a
           path: .ci/packages
           persist-credentials: false
 
       - name: Checkout companion vscode
         uses: actions/checkout@v4
         with:
-          repository: xu-language/vscode-xu
-          ref: 2b6a4baf5ba6026641fcbee6ffd074fc0df94fcb
+          repository: ripetap/vscode-xu
+          ref: 2270885423a02d142af4971f69dd9f9e3c614893
           path: .ci/vscode
           persist-credentials: false
 

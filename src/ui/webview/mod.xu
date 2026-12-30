@@ -338,7 +338,7 @@ fn stage_page_and_assets(page string) int {
     << stage_www_root(base + "") >>>
 }
 
-// --- XUN wire format for IPC (https://github.com/xu-language/xun) ---
+// --- XUN wire format for IPC (https://github.com/ripetap/xun) ---
 // Request / emit event:
 //   name: ping
 //   payload: hi

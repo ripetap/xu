@@ -1,6 +1,6 @@
 # XU 代码规范
 
-本规范适用于 XU 编译器、标准库、外部包、示例、基准和官网运行器中的手写 `.xu` 源码。仓库、分支、版本、协作、贡献署名和文件上传规则同时遵守 [统一仓库管理规范](https://github.com/xu-language/website/blob/main/.github/REPOSITORY_RULES.md)。
+本规范适用于 XU 编译器、标准库、外部包、示例、基准和官网运行器中的手写 `.xu` 源码。仓库、分支、版本、协作、贡献署名和文件上传规则同时遵守 [统一仓库管理规范](https://github.com/ripetap/website/blob/main/.github/REPOSITORY_RULES.md)。
 
 语言语义以当前产品编译器和与所选 SDK 对应的语言参考为准。本规范不增加语法，不把 Go、Rust、C 或 JavaScript 的写法直接套到 XU。C/C++、Swift、Rust、Python、TypeScript 等配套代码遵守各语言工具链，跨语言边界还须满足本文的所有权、ABI、错误与平台契约。
 

@@ -610,8 +610,8 @@ def main() -> int:
             )
             benv = dict(os.environ)
             benv.pop("XUPATH", None)
-            benv["XU_ROOT"] = "/Users/dmy/work/xulang-org/xu"
-            benv["XU_STDLIB_ROOT"] = "/Users/dmy/work/xulang-org/xu/src"
+            benv["XU_ROOT"] = str(Path(__file__).resolve().parents[1])
+            benv["XU_STDLIB_ROOT"] = str(Path(__file__).resolve().parents[1] / "src")
             bcp = subprocess.run(
                 [args.baseline_compiler, "build", "--release", "-o", str(base_bin), str(base_src)],
                 env=benv,

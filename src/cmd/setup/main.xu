@@ -685,7 +685,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
         $ext := ".tar.gz"
         if is_windows { ext = ".zip" }
         archive_name := "xu-" + tag + "-" + platform + ext
-        url := "https://github.com/xu-language/xu/releases/download/" + tag + "/" + archive_name
+        url := "https://github.com/ripetap/xu/releases/download/" + tag + "/" + archive_name
 
         setup_mkdir(&temp_stage)
         archive_dest := temp_stage + "/" + archive_name
@@ -695,7 +695,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
             setup_remove_all(&temp_stage)
             << 1
         }
-        sums_url := "https://github.com/xu-language/xu/releases/download/" + tag + "/SHA256SUMS"
+        sums_url := "https://github.com/ripetap/xu/releases/download/" + tag + "/SHA256SUMS"
         sums_text := setup_try_get_text(sums_url)
         if sums_text.len > 0 {
             archive_bytes := os.read(archive_dest + "") >>> (err) {

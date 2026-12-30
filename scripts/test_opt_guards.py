@@ -918,7 +918,7 @@ fn main() int {
     run([compiler, "build", "-o", str(opt_bin), str(xu_path)], env=env_mir)
     run([compiler, "build", "--no-opt", "-o", str(noopt_bin), str(xu_path)])
     assert run([str(opt_bin)]).stdout == run([str(noopt_bin)]).stdout
-    hrp = Path("/Users/dmy/work/xulang-org/bench/tests/bench/http_router_parse.xu")
+    hrp = Path(__file__).resolve().parents[2] / "bench/tests/bench/http_router_parse.xu"
     if hrp.is_file():
         hrp_bin = td / "r66_hrp_verify"
         cp = subprocess.run([compiler, "build", "-o", str(hrp_bin), str(hrp)], env=env_mir, capture_output=True, text=True)

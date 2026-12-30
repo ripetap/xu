@@ -82,8 +82,8 @@ jobs:
       - name: Checkout companion examples
         uses: actions/checkout@v4
         with:
-          repository: xu-language/examples
-          ref: a847b01f6e1103cbabfe0769fa7b6b14dfb7a35b
+          repository: ripetap/examples
+          ref: f6297266ccbf17cbf6fa81f9c7b799cbae78e3d7
           path: .ci/examples
           persist-credentials: false
       - name: companion source roots

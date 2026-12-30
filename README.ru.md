@@ -14,11 +14,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xu-language/xu/releases"><img src="https://img.shields.io/github/v/release/xu-language/xu?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/ripetap/xu/releases"><img src="https://img.shields.io/github/v/release/ripetap/xu?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://xulang.org"><img src="https://img.shields.io/badge/Docs-xulang.org-rose" alt="Docs"></a>
   <a href="https://xulang.org/benchmarks"><img src="https://img.shields.io/badge/Benchmarks-161%20Workloads%20%7C%206%20Platforms-amber" alt="Benchmarks"></a>
-  <a href="https://github.com/xu-language/xu/actions/workflows/sdk.yml"><img src="https://github.com/xu-language/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
+  <a href="https://github.com/ripetap/xu/actions/workflows/sdk.yml"><img src="https://github.com/ripetap/xu/actions/workflows/sdk.yml/badge.svg" alt="SDK CI"></a>
 </p>
 
 <p align="center">
@@ -26,12 +26,12 @@
   <a href="https://xulang.org/benchmarks">⚡ <b>Дашборд бенчмарков на 6 платформах</b></a> &nbsp;•&nbsp;
   <a href="#-быстрый-старт">🚀 <b>Быстрый старт за 30с</b></a> &nbsp;•&nbsp;
   <a href="RELEASES.md">📋 <b>Заметки о релизах</b></a> &nbsp;•&nbsp;
-  <a href="https://github.com/xu-language/xu/releases">📦 <b>Скачать установщики</b></a>
+  <a href="https://github.com/ripetap/xu/releases">📦 <b>Скачать установщики</b></a>
 </p>
 
 ---
 
-> **Официальные загрузки SDK**: [GitHub Releases](https://github.com/xu-language/xu/releases) — См. [Заметки о релизах](RELEASES.md) для списка изменений, покрытия платформ и рекомендаций по миграции.
+> **Официальные загрузки SDK**: [GitHub Releases](https://github.com/ripetap/xu/releases) — См. [Заметки о релизах](RELEASES.md) для списка изменений, покрытия платформ и рекомендаций по миграции.
 
 ## ⚡ Xu с первого взгляда
 
@@ -161,13 +161,13 @@ fn main() int {
 
 | Проект | Что доказывает |
 | :--- | :--- |
-| [**XuOS (`xuos`)**](https://github.com/xu-language/xuos) | Гибридное микроядро x86_64 в режиме freestanding на чистом Xu с 60 проверенными на железе подсистемами XNU/Darwin + POSIX (SMP, VFS, TCP/IP, Mach IPC, загрузчик `.xex`). |
-| [**Официальные пакеты (`packages`)**](https://github.com/xu-language/packages) | **55 официальных пакетов (`v1.63.1`)**: MySQL, PostgreSQL, `dlopen` SQLite на чистом Xu, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts` и мультибэкендный GPU (`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
-| [**XuMedia (`xum`)**](https://github.com/xu-language/xum) | GPU-first мультимедийный движок для обработки аудио/видео и вещания на чистом Xu. |
-| [**Nexus (`nexus`)**](https://github.com/xu-language/nexus) | 2D/3D игровой движок на чистом Xu (`#gpu` + `#window`, PBR + тени CSM, 3D-физика и коллизии, GLB/OBJ/STL, нативный редактор). |
+| [**XuOS (`xuos`)**](https://github.com/nouoxu/xuos) | Гибридное микроядро x86_64 в режиме freestanding на чистом Xu с 60 проверенными на железе подсистемами XNU/Darwin + POSIX (SMP, VFS, TCP/IP, Mach IPC, загрузчик `.xex`). |
+| [**Официальные пакеты (`packages`)**](https://github.com/ripetap/packages) | **55 официальных пакетов (`v1.63.1`)**: MySQL, PostgreSQL, `dlopen` SQLite на чистом Xu, Redis, Kafka, S3, OpenAI/Anthropic/Gemini, MCP, A2A, Agent, RAG, Guardrails, Eval, `voice_tts` и мультибэкендный GPU (`gpu`, `metal`, `llm_metal`, `cuda_native`, `vulkan_native`). |
+| [**XuMedia (`xum`)**](https://github.com/nouoxu/xum) | GPU-first мультимедийный движок для обработки аудио/видео и вещания на чистом Xu. |
+| [**Nexus (`nexus`)**](https://github.com/nouoxu/nexus) | 2D/3D игровой движок на чистом Xu (`#gpu` + `#window`, PBR + тени CSM, 3D-физика и коллизии, GLB/OBJ/STL, нативный редактор). |
 | [**Fatext (`fatext` / `fatext-cli`)**](https://fatext.com) | Федеративная постквантовая E2EE-сеть для людей и ИИ-агентов (кольцевые подписи `ristretto255`, гибридный `X25519 + ML-KEM-768` PQ-TreeKEM, TLS 1.3 + ACME v2 на чистом Xu). |
-| [**Bench (`bench`)**](https://github.com/xu-language/bench) | **161 кросс-языковая нагрузка** (0 сбоев Xu), измеренная на 6 CI-платформах ОС × Архитектура против C (Clang), Rust (`rustc`) и Go — например, геом. среднее на `macos-arm64`: `1.00x` C, `0.92x` Rust и `0.59x` Go. |
-| [**Примеры**](https://github.com/xu-language/examples) · [**VS Code / Cursor**](https://github.com/xu-language/vscode-xu) · [**Сайт**](https://github.com/xu-language/website) | Запускаемые примеры (включая локальный инференс GGUF LLM), интеграция с редактором `xu-lsp` и браузерная WebAssembly-песочница на [xulang.org](https://xulang.org). |
+| [**Bench (`bench`)**](https://github.com/ripetap/bench) | **161 кросс-языковая нагрузка** (0 сбоев Xu), измеренная на 6 CI-платформах ОС × Архитектура против C (Clang), Rust (`rustc`) и Go — например, геом. среднее на `macos-arm64`: `1.00x` C, `0.92x` Rust и `0.59x` Go. |
+| [**Примеры**](https://github.com/ripetap/examples) · [**VS Code / Cursor**](https://github.com/ripetap/vscode-xu) · [**Сайт**](https://github.com/ripetap/website) | Запускаемые примеры (включая локальный инференс GGUF LLM), интеграция с редактором `xu-lsp` и браузерная WebAssembly-песочница на [xulang.org](https://xulang.org). |
 
 ---
 
@@ -187,7 +187,7 @@ fn main() int {
   ```powershell
   irm https://xulang.org/install.ps1 | iex
   ```
-  Либо скачайте `xu-setup-windows-x64.exe` (самоотрисовывающийся GUI-мастер) или `xu-setup-windows-arm64.exe` (`--yes`) со страницы [GitHub Releases](https://github.com/xu-language/xu/releases).
+  Либо скачайте `xu-setup-windows-x64.exe` (самоотрисовывающийся GUI-мастер) или `xu-setup-windows-arm64.exe` (`--yes`) со страницы [GitHub Releases](https://github.com/ripetap/xu/releases).
 
 ### 3. Сборка, запуск, тесты и кросс-компиляция за 30 секунд
 
@@ -239,7 +239,7 @@ xu init --baremetal my_os && cd my_os && make qemu
 
 - **Документация и руководства**: [Начало работы](https://xulang.org/docs/start/) · [Синтаксис](https://xulang.org/docs/lang/syntax/) · [Модель памяти](https://xulang.org/docs/lang/memory/) · [Конкурентность](https://xulang.org/docs/lang/concurrency/) · [CLI и XACP](https://xulang.org/docs/cli/) · [Справочник API](https://xulang.org/api/) · [Нативный FFI](https://xulang.org/docs/native/)
 - **Управление проектом**: [Заметки о релизах](RELEASES.md) · [Политика безопасности (`XU-CT-CONTRACT v1`)](SECURITY.md) · [Политика стабильности и SemVer](STABILITY.md) · [Участие в разработке](CONTRIBUTING.md)
-- **Бенчмарки**: [Живой дашборд на 6 платформах](https://xulang.org/benchmarks) · [Исходный код набора тестов](https://github.com/xu-language/bench)
+- **Бенчмарки**: [Живой дашборд на 6 платформах](https://xulang.org/benchmarks) · [Исходный код набора тестов](https://github.com/ripetap/bench)
 
 ## 📖 Ссылки и благодарности
 
@@ -247,8 +247,8 @@ xu init --baremetal my_os && cd my_os && make qemu
 
 ## 🤝 Сообщество и лицензия
 
-- ⭐ **Поставьте звезду [xu-language/xu](https://github.com/xu-language/xu)**, чтобы следить за релизами и вехами компилятора.
-- 💬 **Сообщайте о багах и предлагайте идеи** в [GitHub Issues](https://github.com/xu-language/xu/issues).
+- ⭐ **Поставьте звезду [ripetap/xu](https://github.com/ripetap/xu)**, чтобы следить за релизами и вехами компилятора.
+- 💬 **Сообщайте о багах и предлагайте идеи** в [GitHub Issues](https://github.com/ripetap/xu/issues).
 - 🛠️ **Участвуйте**: Сделайте форк репозитория, создайте ветку от `dev` и откройте Pull Request согласно [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Распространяется по [Xu Commercial License 1.0](LICENSE) (бесплатно для личного, некоммерческого и ознакомительного использования; коммерческое, промышленное использование и обучение ИИ/ML требуют отдельной письменной коммерческой лицензии — см. [xulang.org](https://xulang.org)).

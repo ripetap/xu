@@ -2,7 +2,7 @@
 
 `#ui/phone` provides a mobile layout and interaction layer over the existing
 `#ui/draw` frame/resource protocol. It does not replace `#ui/widgets` or add a
-second application runtime. Start with [phone_gallery](https://github.com/xu-language/examples/tree/main/phone_gallery) (`../examples/phone_gallery`): a small counter
+second application runtime. Start with [phone_gallery](https://github.com/ripetap/examples/tree/main/phone_gallery) (`../examples/phone_gallery`): a small counter
 application with Today, History and Settings pages, category selection, goals,
 light/dark appearance and destructive-action confirmation.
 

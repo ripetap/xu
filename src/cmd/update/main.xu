@@ -199,7 +199,7 @@ fn update_run(argv &[]string) int {
         if json_mode {
             $avail := "false"
             if cmp > 0 { avail = "true" }
-            $src := "github:xu-language/xu"
+            $src := "github:ripetap/xu"
             if req_mirror.len > 0 { src = req_mirror + "" }
             println("{\"ok\":true,\"current\":" + json.quote(&current_version) + ",\"latest\":" + json.quote(&target_version) + ",\"current_version\":" + json.quote(&current_version) + ",\"latest_version\":" + json.quote(&target_version) + ",\"platform\":" + json.quote(&platform) + ",\"target\":" + json.quote(&platform) + ",\"prefix\":" + json.quote(&install_root) + ",\"source\":" + json.quote(&src) + ",\"signature_verified\":false,\"update_available\":" + avail + "}")
             << 0

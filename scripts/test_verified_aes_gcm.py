@@ -755,7 +755,7 @@ def build_1mib_payload(xu_root: Path) -> bytes:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--compiler", default=str(ROOT / "bin" / "xu"))
-    ap.add_argument("--baseline-root", default="/Users/dmy/work/xulang-org/xu")
+    ap.add_argument("--baseline-root", default=str(Path(__file__).resolve().parents[1]))
     ap.add_argument("--xu-root", default=str(ROOT))
     ap.add_argument("--quick", action="store_true")
     args = ap.parse_args()

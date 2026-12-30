@@ -480,7 +480,7 @@ def assemble_bundle_dir(target: str, stage_dir: Path, xu_bin: Path, cache_dir: P
         for manifest in dest_examples.rglob("xu.xun"):
             relative = os.path.relpath(dest_packages, manifest.parent).replace(os.sep, "/")
             text = manifest.read_text(encoding="utf-8")
-            text = re.sub(r'(?m)^(\s*"?github\.com/xu-language/packages"?\s*:\s*)file:[^\r\n]+',
+            text = re.sub(r'(?m)^(\s*"?github\.com/ripetap/packages"?\s*:\s*)file:[^\r\n]+',
                           lambda match: match[1] + "file:" + relative, text)
             manifest.write_text(text, encoding="utf-8")
 
@@ -561,7 +561,7 @@ The compiler finds `src/` beside its own `bin/` directory. Activation also sets
 uses `:` on Unix and `;` on Windows, including when cross-compiling. Declare
 external module identities in your application's `xu.xun` `require:` entries;
 `XUPATH` does not replace those declarations. Bundled drivers are one module,
-`github.com/xu-language/packages`, whose local `file:` locator is the installed
+`github.com/ripetap/packages`, whose local `file:` locator is the installed
 `packages/` directory. Native FFI and desktop builds need their platform's
 C/linker and UI SDK dependencies; `xu doctor` reports their availability.
 External native libraries are built from their packaged sources on the target

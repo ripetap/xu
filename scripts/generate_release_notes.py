@@ -130,7 +130,7 @@ def build_release_notes(
             if cat in categorized_commits:
                 sections.append(f"### {cat}")
                 for c in categorized_commits[cat]:
-                    commit_link = f"[{c['short']}](https://github.com/xu-language/xu/commit/{c['hash']})"
+                    commit_link = f"[{c['short']}](https://github.com/ripetap/xu/commit/{c['hash']})"
                     sections.append(f"- {c['subject']} ({commit_link}) - @{c['author']}")
                 sections.append("")
     else:
@@ -138,7 +138,7 @@ def build_release_notes(
 
     # Compare link
     if prev_tag:
-        compare_url = f"https://github.com/xu-language/xu/compare/{prev_tag}...{tag}"
+        compare_url = f"https://github.com/ripetap/xu/compare/{prev_tag}...{tag}"
         sections.append(f"**完整提交历史对比**: [{prev_tag}...{tag}]({compare_url})\n")
 
     # Manifest inclusion (Packages & Checksums & Installation)

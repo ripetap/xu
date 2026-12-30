@@ -96,7 +96,7 @@ if (-not $Version) {
         # Try querying latest official release with a short timeout
         try {
             $headers = @{ "User-Agent" = "xu-installer" }
-            $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/xu-language/xu/releases/latest" -Headers $headers -TimeoutSec 2 -ErrorAction SilentlyContinue -UseBasicParsing
+            $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/ripetap/xu/releases/latest" -Headers $headers -TimeoutSec 2 -ErrorAction SilentlyContinue -UseBasicParsing
             if ($latest.tag_name -match '^v?(\d+\.\d+\.\d+)') {
                 $Version = $Matches[1]
                 Write-Color "[INFO] Resolved latest release version: v$Version" -Color Blue
@@ -112,7 +112,7 @@ $TempZip = $null
 $TempExtract = $null
 try {
     if (-not $SourceDir) {
-        $DownloadBase = if ($env:XU_DOWNLOAD_URL) { $env:XU_DOWNLOAD_URL.TrimEnd('/') } else { "https://github.com/xu-language/xu/releases/download" }
+        $DownloadBase = if ($env:XU_DOWNLOAD_URL) { $env:XU_DOWNLOAD_URL.TrimEnd('/') } else { "https://github.com/ripetap/xu/releases/download" }
         $ArchiveName = "xu-v$Version-$Platform.zip"
         $DownloadUrl = "$DownloadBase/v$Version/$ArchiveName"
         $TempZip = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "xu_install_" + [System.Guid]::NewGuid().ToString() + ".zip")
@@ -354,7 +354,7 @@ try {
             $Depth = ($_.FullName.Substring($Base.Length) -split '[\\/]').Length
             $PackagePath = ('../' * $Depth) + 'packages'
             $Text = [System.IO.File]::ReadAllText($_.FullName)
-            $Text = [regex]::Replace($Text, '(?m)^(\s*"?github\.com/xu-language/packages"?\s*:\s*)file:[^\r\n]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($Match) $Match.Groups[1].Value + 'file:' + $PackagePath })
+            $Text = [regex]::Replace($Text, '(?m)^(\s*"?github\.com/ripetap/packages"?\s*:\s*)file:[^\r\n]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($Match) $Match.Groups[1].Value + 'file:' + $PackagePath })
             [System.IO.File]::WriteAllText($_.FullName, $Text, $Utf8)
         }
     }

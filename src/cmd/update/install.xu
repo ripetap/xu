@@ -20,7 +20,7 @@ fn update_stage(root &string, stage &string, version &string, platform &string, 
         println("xu update: reading " + archive + "...")
         data = os.read(archive + "") >>>
     } else {
-        $base := "https://github.com/xu-language/xu/releases/download/" + tag
+        $base := "https://github.com/ripetap/xu/releases/download/" + tag
         if mirror.len > 0 {
             base = strings.trim_right(mirror, "/") + "/download/" + tag
         }

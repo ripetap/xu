@@ -16,8 +16,8 @@ See [SPEC.md](SPEC.md) for language/runtime safety contracts and [STABILITY.md](
 
 **Please do not report security vulnerabilities through public GitHub Issues or pull requests.**
 
-- **Primary Reporting Channel**: Submit a private report via [GitHub Security Advisories](https://github.com/xu-language/xu/security/advisories/new).
-- **Alternative Maintainer Contact**: If you cannot use GitHub Security Advisories, reach the maintainers privately through the official project channels listed at [xulang.org](https://xulang.org) or [github.com/xu-language/xu](https://github.com/xu-language/xu).
+- **Primary Reporting Channel**: Submit a private report via [GitHub Security Advisories](https://github.com/ripetap/xu/security/advisories/new).
+- **Alternative Maintainer Contact**: If you cannot use GitHub Security Advisories, reach the maintainers privately through the official project channels listed at [xulang.org](https://xulang.org) or [github.com/ripetap/xu](https://github.com/ripetap/xu).
 
 Please include:
 - A clear description of the vulnerability and affected component (compiler, runtime, standard library, package verification, or installer).

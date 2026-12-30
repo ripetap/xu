@@ -1,6 +1,6 @@
 # Xu 官方发布标准流程与规范 (Release Process & Policy)
 
-适用范围：`xu-language` 名下所有仓库（特别是 `xu` 核心编译器仓库与 `website` 官网仓库）。  
+适用范围：`ripetap` 名下所有仓库（特别是 `xu` 核心编译器仓库与 `website` 官网仓库）。  
 本文是全生态正式发布（Official Release）的标准作业程序（SOP）。**所有正式版本的发布必须严格遵守本文规定的各阶段流程与核验项，严禁绕过任何发布门禁。**
 
 ---
@@ -17,7 +17,7 @@
    - **官方发布博客与公告同步（Release Blog & Announcements）**：每个正式发布必须在官网发布中英文版本发布博客，并在多语言发行字典 `templates/releases.json` 中同步更新。
    - **论文致谢与参考文献同步（`REFERENCES.md`）**：每次正式发布前必须核对本版本新增或调整的算法、论文、RFC 与开放标准，更新对应仓库根 `REFERENCES.md`（确保 `README*.md` 存在入口链接）以及官网总索引 `website/REFERENCES.md`。
 4. **发布后全生态子仓库同步与 CI 验收（强制执行）**：
-   - 当 `xu-language/xu` 的官方 GitHub Release（`vX.Y.Z`，非草稿、非预发布，且全平台工件已上传完备）正式发布后，**`xu-language` 名下所有活跃配套子仓库必须同步跟进本次发布版本**：
+   - 当 `ripetap/xu` 的官方 GitHub Release（`vX.Y.Z`，非草稿、非预发布，且全平台工件已上传完备）正式发布后，**`ripetap` 名下所有活跃配套子仓库必须同步跟进本次发布版本**：
      - **有版本/语法更新提交的子仓库**（如需要升级 `xu.xun` 中的 `xu: !ver X.Y.Z`、CI/发布工作流中的 `XU_VERSION` / `xu_version` / 发行下载 URL、官网根 `VERSION` 与 `xu.xun`、或随新语法更新 `vscode-xu` 语法高亮与文档等）：完成本地校验后升级提交并推送至对应默认开发分支（触发 CI 验收）。
      - **无版本更新可提交的子仓库**：禁止制造空提交，必须在远端对新版 Xu 重新执行一次 CI 工作流（通过 `workflow_dispatch` 触发或对最新运行执行 rerun）并确认通过。
 
@@ -64,22 +64,22 @@ flowchart TD
 
 **规范要求：拒绝空泛的性能宣称。性能结论必须具备真实源码、测量环境、编译器提交和独立数据支撑。**
 
-1. **独立横测仓库定位 (`xu-language/bench`)**：
-   - **独立维护原则**：Xu 的跨语言性能基准套件、工作负载源码（Osprey 24 题、Benchmarks Game、标准库、高并发网络等）及各语言对照实现（C Clang、Rust、Go、Swift）全部由独立的 **`xu-language/bench`** 仓库独立维护，避免污染核心编译器源码。
+1. **独立横测仓库定位 (`ripetap/bench`)**：
+   - **独立维护原则**：Xu 的跨语言性能基准套件、工作负载源码（Osprey 24 题、Benchmarks Game、标准库、高并发网络等）及各语言对照实现（C Clang、Rust、Go、Swift）全部由独立的 **`ripetap/bench`** 仓库独立维护，避免污染核心编译器源码。
    - **工具版本管理**：`bench` 仓库拥有独立的根 `VERSION` 标识工具集合版本，实际测试结果严格记录所测编译器版本、Git 提交哈希、平台硬件及运行时参数。
 2. **测试矩阵与负载覆盖**：
    - **支持平台与架构**：双架构（`ARM64` + `x86_64`），覆盖三大主流操作系统（`Linux`、`macOS`、`Windows`），共计 6 大标准目标平台（`linux-arm64`、`linux-x64`、`macos-arm64`、`macos-x64`、`windows-arm64`、`windows-x64`）。
    - **对比语言工具链**：同环境下最新稳定版 C (Clang -O3)、Rust (rustc -O3)、Go (go build)、Swift (swiftc -O)。
    - **核心基准负载（72 组 Workloads）**：涵盖表达式树（expr_tree）、SPSC 通道会合延迟、高并发协程调度与内存开销、GEMM 矩阵乘法、SROA 聚合体拆解、JSON 解析、SHA-256 哈希计算等典型场景。
 3. **在 `bench` 仓库触发自动化横测流水线**：
-   - 正式版本发布时，在 `xu-language/bench` 仓库触发自动化流水线（`.github/workflows/bench.yml`）：
+   - 正式版本发布时，在 `ripetap/bench` 仓库触发自动化流水线（`.github/workflows/bench.yml`）：
      ```sh
-     gh workflow run bench.yml --repo xu-language/bench -f mode=full -f xu_ref=vX.Y.Z
+     gh workflow run bench.yml --repo ripetap/bench -f mode=full -f xu_ref=vX.Y.Z
      ```
    - 该工作流在 GitHub Actions 的 6 大标准 Runner 矩阵上完整拉取待测 Xu 编译器，全自动完成 72 项负载编译、对拍执行与可信度采样，生成 6 份结构化数据工件 `benchmark-reports-<target>`。
-4. **数据导入与官网看板同步 (`xu-language`)**：
+4. **数据导入与官网看板同步 (`ripetap`)**：
    - 从 `bench` 的 Actions 运行产物中下载 6 平台的 `benchmark-reports-*` 工件包。
-   - 在 `xu-language` 仓库运行导入与校验脚本：
+   - 在 `ripetap` 仓库运行导入与校验脚本：
      ```sh
      # 检查工作负载目录与基准提交一致性
      python3 scripts/sync_all_benches.py
@@ -97,7 +97,7 @@ flowchart TD
 **规范要求：每一个正式版本必须在官方网站同步上线对应的版本发布博客与多语言元数据，确保用户与社区清晰获知演进细节与迁移指引。**
 
 1. **撰写中英文官方发布博客**：
-   在 `xu-language` 仓库中新增：
+   在 `ripetap` 仓库中新增：
    - `content/zh/blog/xu-X-Y-Z.html`（中文版）
    - `content/en/blog/xu-X-Y-Z.html`（英文版）
    
@@ -117,7 +117,7 @@ flowchart TD
 
 3. **官网版本清单与构建校验**：
    - 更新 `website/VERSION` 为 `X.Y.Z`。
-   - 更新 `xu-language/xu.xun` 的 `version:` 与 `xu:` 为 `!ver X.Y.Z`。
+   - 更新 `ripetap/xu.xun` 的 `version:` 与 `xu:` 为 `!ver X.Y.Z`。
    - 执行静态站点完整构建：
      ```sh
      python3 scripts/build-static.py
@@ -164,10 +164,10 @@ flowchart TD
 
 ### 阶段七：全生态子仓库升级与 CI 回归验收（发布后强制执行）
 
-**前置条件**：`xu-language/xu` 的 `vX.Y.Z` GitHub Release 已正式发布（`draft == false`、`prerelease == false`、`published_at != null` 且多平台构建产物与 `SHA256SUMS` 均已就绪）。
+**前置条件**：`ripetap/xu` 的 `vX.Y.Z` GitHub Release 已正式发布（`draft == false`、`prerelease == false`、`published_at != null` 且多平台构建产物与 `SHA256SUMS` 均已就绪）。
 
 1. **逐仓盘点全部活跃子仓库**：
-   - 覆盖 `xu-language` 名下全部活跃配套仓库（如 `bench`、`examples`、`packages`、`fatext`、`fatext-cli`、`horizon`、`nexus`、`vscode-xu`、`xu-ui-design`、`xudl`、`xuesp`、`xu-language`、`xullm`、`xum`、`xun`、`xuos`、`xuplay`、`homebrew-tap` 等，已归档仓库除外）。
+   - 覆盖 `ripetap` 名下全部活跃配套仓库（如 `bench`、`examples`、`packages`、`fatext`、`fatext-cli`、`horizon`、`nexus`、`vscode-xu`、`xu-ui-design`、`xudl`、`xuesp`、`ripetap`、`xullm`、`xum`、`xun`、`xuos`、`xuplay`、`homebrew-tap` 等，已归档仓库除外）。
 2. **有版本/语法更新的子仓库（升级、本地验证并提交推送）**：
    - 将仓库内受影响的 `xu.xun`（`xu: !ver X.Y.Z`）、CI/发布工作流中的 `XU_VERSION` / `xu_version` / 发行版下载链接、官网根 `VERSION` 与 `xu.xun` 同步升级为 `X.Y.Z`；若本次发布包含新语法或新原语，同步更新 `vscode-xu` 语法高亮与文档并递增扩展版本。
    - 在本地使用新发布的 Xu `X.Y.Z` 编译器完成检查或构建验收，按提交规范明确暂存路径并提交推送（触发对应 CI）。

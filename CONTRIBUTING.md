@@ -1,6 +1,6 @@
 # 参与 Xu 开发
 
-本仓库遵守 [XU GitHub 仓库管理规范](https://github.com/xu-language/website/blob/main/.github/REPOSITORY_RULES.md)。分支、版本、PR、文档与发布要求以统一规范为基线；本文件补充编译器的实际入口。
+本仓库遵守 [XU GitHub 仓库管理规范](https://github.com/ripetap/website/blob/main/.github/REPOSITORY_RULES.md)。分支、版本、PR、文档与发布要求以统一规范为基线；本文件补充编译器的实际入口。
 
 XU 源码还须遵守 [XU 代码规范](.github/XU_CODING_STANDARDS.md)；涉及配套语言或跨语言接口时，按各语言工具链及其中的边界契约验证。
 
@@ -8,7 +8,7 @@ XU 源码还须遵守 [XU 代码规范](.github/XU_CODING_STANDARDS.md)；涉及
 
 Agent 任务、人工编写的 agent prompt 及自动化任务模板须遵守 [Agent 提示规则](.github/AGENT_PROMPT_RULES.md)，细则以 [XUN 正文](.github/AGENT_PROMPT_RULES.xun) 为准。
 
-本仓库向所有外部社区用户开放 Pull Requests：请先 Fork 本仓库，日常产品开发从 `dev` 建立任务分支，通过 PR 合回 `dev`；正式验收后才进入 `main`。开发版本保留 `-dev.N`，候选版保留 `-rc.N`。独立的仓库规则和贡献文档可走规范中的维护 PR。后台门禁是否启用另按 [配置清单](https://github.com/xu-language/website/blob/main/.github/GITHUB_SETTINGS.md) 验收，不能从文档存在推定保护生效。
+本仓库向所有外部社区用户开放 Pull Requests：请先 Fork 本仓库，日常产品开发从 `dev` 建立任务分支，通过 PR 合回 `dev`；正式验收后才进入 `main`。开发版本保留 `-dev.N`，候选版保留 `-rc.N`。独立的仓库规则和贡献文档可走规范中的维护 PR。后台门禁是否启用另按 [配置清单](https://github.com/ripetap/website/blob/main/.github/GITHUB_SETTINGS.md) 验收，不能从文档存在推定保护生效。
 
 ## 修改与验证
 
@@ -34,7 +34,7 @@ python3 scripts/check_release_identity.py --require-cli
 
 普通 `make xu` 不递增版本；版本准备和产物重建是不同步骤，不重复执行递增入口。实际可用的构建与检查目标见 `make help`。不能用历史 Rust 引导实现代替产品编译器证据。
 
-远端验证使用仓库公开源码契约、自举与 SDK 安装验收；完整研发回归遵守本机约定。不要为修复 CI 上传本机 `docs/`、`tests/`、agent 配置或过程记录。官方示例统一维护在独立仓库 [xu-language/examples](https://github.com/xu-language/examples)，`xu` 仓库禁止再跟踪或上传 `examples/`。公开的 GitHub Pages 落地页只允许跟踪 `docs/index.html`、`docs/.nojekyll` 和 `docs/assets/` 里的两份品牌图；其余 `docs/` 仍是本机材料。仅修改规则和模板时，检查文档、链接、表单及模板一致性，不要求无关的产品重建。
+远端验证使用仓库公开源码契约、自举与 SDK 安装验收；完整研发回归遵守本机约定。不要为修复 CI 上传本机 `docs/`、`tests/`、agent 配置或过程记录。官方示例统一维护在独立仓库 [ripetap/examples](https://github.com/ripetap/examples)，`xu` 仓库禁止再跟踪或上传 `examples/`。公开的 GitHub Pages 落地页只允许跟踪 `docs/index.html`、`docs/.nojekyll` 和 `docs/assets/` 里的两份品牌图；其余 `docs/` 仍是本机材料。仅修改规则和模板时，检查文档、链接、表单及模板一致性，不要求无关的产品重建。
 
 ## 提交 PR
 

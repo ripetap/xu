@@ -68,6 +68,13 @@ def project_root(project: str, *, core_root: Path | None = None) -> Path:
     legacy = root.parent / LEGACY_NAMES[project]
     if current.is_dir():
         return current
+    if project == "xullm":
+        grouped = root.parent.parent / "nouoxu" / name
+        if grouped.is_dir():
+            return grouped
+        grouped_legacy = root.parent.parent / "nouoxu" / LEGACY_NAMES[project]
+        if grouped_legacy.is_dir():
+            return grouped_legacy
     if project == "site":
         if (root.parent / "xulang-org").is_dir():
             return root.parent / "xulang-org"
