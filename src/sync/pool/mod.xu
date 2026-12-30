@@ -206,7 +206,6 @@ pub fn new_thread_pool(num_threads int) ThreadPool {
     if n <= 1 || (os != 0 && os != 1 && os != 2) {
         << empty_thread_pool()
     }
-    core.rt_mt_enable()
     unsafe {
         st := ffi.calloc(STATE_BYTES)
         if ffi.is_null(st) { << empty_thread_pool() }
@@ -269,6 +268,7 @@ pub fn new_thread_pool(num_threads int) ThreadPool {
         ffi.write_i64(st, OFF_NTHREADS, n)
 
         worker_entry := c_callback(pool_worker_main)
+        core.rt_mt_enable()
         $created := 0
         for wid in 1:n {
             warg := ffi.offset(st, OFF_WARGS + (wid - 1) * 16)
@@ -312,6 +312,7 @@ pub fn new_thread_pool(num_threads int) ThreadPool {
                 _ := c_pthread_mutex_destroy(mu)
             }
             ffi.free(st)
+            core.rt_mt_disable()
             << empty_thread_pool()
         }
         << ThreadPool{state: st, n_threads: n}
@@ -419,6 +420,7 @@ pub fn (p $&ThreadPool) close() {
             _ := c_pthread_mutex_destroy(mu)
         }
         ffi.free(st)
+        core.rt_mt_disable()
     }
 }
 

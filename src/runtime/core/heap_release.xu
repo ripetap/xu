@@ -471,7 +471,7 @@ fn medium_enabled() bool {
 }
 
 fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
-    mt_on := mt && rt_mt_active()
+    mt_on := mt
     lazy_rel := gword(G_LAZY_PAGE_RELEASE) != 0
     $med_lim := MEDIUM_LIMIT
     $med_bytes_max := MEDIUM_BYTES_MAX_ST
@@ -518,7 +518,7 @@ fn medium_free_or_unmap(p int, sz int, df bool, mt bool) {
     if medium_enabled() && sz <= MEDIUM_MAX && medium_cache_put(p, sz, df, mt) {
         <<
     }
-    if mt && rt_mt_active() { spin_unlock(G_HEAP_LOCK) }
+    if mt { spin_unlock(G_HEAP_LOCK) }
     unmap_pages(p - 16, sz)
 }
 
@@ -569,7 +569,7 @@ fn heap_carve_ex(n int, locked_mt bool) int {
             chunk = (n + 16383) / 16384 * 16384
         }
     }
-    if locked_mt && rt_mt_active() {
+    if locked_mt {
         spin_unlock(G_HEAP_LOCK)
         mapped := map_pages(chunk)
         spin_lock(G_HEAP_LOCK)

@@ -237,11 +237,16 @@ fn set_gword(i int, v int) {
 
 pub fn rt_mt_enable() {
     _ := debug_free()
-    atomic_store(c_ptr(rt_globals() + G_MT_ACTIVE * 8), 1)
+    _ := atomic_add(c_ptr(rt_globals() + G_MT_ACTIVE * 8), 1)
 }
 
-fn rt_mt_disable() {
-    atomic_store(c_ptr(rt_globals() + G_MT_ACTIVE * 8), 0)
+pub fn rt_mt_disable() {
+    p := c_ptr(rt_globals() + G_MT_ACTIVE * 8)
+    while true {
+        cur := atomic_load(p)
+        if cur <= 0 { << }
+        if atomic_cas(p, cur, cur - 1) { << }
+    }
 }
 
 fn rt_mt_active() bool {

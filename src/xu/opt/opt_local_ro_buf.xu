@@ -1509,7 +1509,11 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
     if !reach[0] { << false }
 
     $ndef := []int{}
-    for _ in 0:nt { ndef.push(0) }
+    $def_ii := []int{}
+    for _ in 0:nt {
+        ndef.push(0)
+        def_ii.push(-1)
+    }
     $addr_taken := []bool{}
     for _ in 0:nl { addr_taken.push(false) }
     for bi in 0:nb {
@@ -1532,9 +1536,11 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
             }
             if mir.fold_defines(k) && ins.a >= 0 && ins.a < nt {
                 ndef[ins.a] = ndef[ins.a] + 1
+                def_ii[ins.a] = ii
             }
             if k == mir.MI_CALL && ins.b >= 0 && ins.b < nt {
                 ndef[ins.b] = ndef[ins.b] + 1
+                def_ii[ins.b] = ii
             }
             ii = ins.next
         }
@@ -1563,6 +1569,8 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
             ii = ins.next
         }
     }
+    // Phase A: resolve descriptor pointers and offsets (0/8/16) before inspecting stores to [desc+0].
+    $desc_conv := false
     for _ in 0:12 {
         $prog := false
         for bi in 0:nb {
@@ -1577,7 +1585,110 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
                         is_desc[ins.a] = true
                         desc_off[ins.a] = desc_off[ins.b]
                         prog = true
-                    } else if is_buf[ins.b] && !is_buf[ins.a] {
+                    }
+                } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
+                          ins.a >= 0 && ins.a < nt && !is_desc[ins.a] {
+                    $cv := 0
+                    $doff := -1
+                    if ins.c >= 0 && ins.c < nt && is_desc[ins.c] && opt_const_op(c, ins.d, $&cv) {
+                        if ins.b == mir.BIN_SUB { doff = desc_off[ins.c] - cv }
+                        else { doff = desc_off[ins.c] + cv }
+                    } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && is_desc[ins.d] && opt_const_op(c, ins.c, $&cv) {
+                        doff = desc_off[ins.d] + cv
+                    }
+                    if doff == 0 || doff == 8 || doff == 16 {
+                        if ndef[ins.a] != 1 { << false }
+                        is_desc[ins.a] = true
+                        desc_off[ins.a] = doff
+                        prog = true
+                    }
+                }
+                ii = ins.next
+            }
+        }
+        if !prog {
+            desc_conv = true
+            <-
+        }
+    }
+    if !desc_conv { << false }
+
+    // Phase B: verify and seed every data pointer stored into [desc+0] so GVN-forwarded
+    // pre-stored buffer temps cannot escape provenance tracking (rejects shared stack arenas).
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $ii := c.blocks[bi].head
+        while ii >= 0 {
+            ins := &c.instrs[ii]
+            k := ins.kind
+            if (k == mir.MI_STORE_PTR || k == mir.MI_VSTORE128) &&
+               ins.a >= 0 && ins.a < nt && is_desc[ins.a] {
+                soff := desc_off[ins.a] + ins.c
+                if k == mir.MI_VSTORE128 || csa_wbytes(ins.d) != 8 || (soff != 0 && soff != 8 && soff != 16) {
+                    << false
+                }
+                if soff == 0 {
+                    $cv := 0
+                    if opt_const_op(c, ins.b, $&cv) && cv == 0 {
+                    } else {
+                        bv := dss_peel_copy(c, &ndef, &def_ii, ins.b)
+                        if bv < 0 || bv >= nt || ndef[bv] != 1 || def_ii[bv] < 0 { << false }
+                        bdi := def_ii[bv]
+                        bin := &c.instrs[bdi]
+                        if bin.kind == mir.MI_STR_CONST && bin.a == bv && mir.mfn_sval_len(c, bin.sym) == 0 {
+                        } else if bin.kind == mir.MI_CALL && bin.a == bv &&
+                                  (csa_alloc_zeroed(c, bin) >= 0 ||
+                                   mir.mfn_sval_eq(c, bin.sym, rtabi.RT_INTRIN_MAKE_BYTES) ||
+                                   mir.mfn_sval_eq(c, bin.sym, rtabi.RT_INTRIN_MAKE_INTS) ||
+                                   mir.mfn_sval_eq(c, bin.sym, rtabi.RT_INTRIN_MAKE_F32S) ||
+                                   mir.mfn_sval_eq(c, bin.sym, rtabi.RT_INTRIN_MAKE_F64S) ||
+                                   mir.mfn_sval_eq(c, bin.sym, rtabi.RT_INTRIN_MAKE_STRING)) {
+                            is_buf[bv] = true
+                            if ins.b >= 0 && ins.b < nt { is_buf[ins.b] = true }
+                        } else if bin.kind == mir.MI_ADDR && bin.a == bv && bin.c <= 0 &&
+                                  bin.b >= c.nparams && bin.b < nl && bin.b != s_loc {
+                            bloc := bin.b
+                            for b2 in 0:nb {
+                                if !reach[b2] { -> }
+                                $j2 := c.blocks[b2].head
+                                while j2 >= 0 {
+                                    in2 := &c.instrs[j2]
+                                    if (in2.kind == mir.MI_LOAD_LOCAL && in2.b == bloc) ||
+                                       (in2.kind == mir.MI_STORE_LOCAL && in2.a == bloc) {
+                                        << false
+                                    }
+                                    if in2.kind == mir.MI_ADDR && in2.b == bloc {
+                                        if in2.c > 0 || in2.a < 0 || in2.a >= nt || ndef[in2.a] != 1 {
+                                            << false
+                                        }
+                                        is_buf[in2.a] = true
+                                    }
+                                    j2 = in2.next
+                                }
+                            }
+                            if ins.b >= 0 && ins.b < nt { is_buf[ins.b] = true }
+                        } else {
+                            << false
+                        }
+                    }
+                }
+            }
+            ii = ins.next
+        }
+    }
+
+    // Phase C: propagate buffer provenance from Phase B seeds and [desc+0] loads.
+    $buf_conv := false
+    for _ in 0:12 {
+        $prog := false
+        for bi in 0:nb {
+            if !reach[bi] { -> }
+            $ii := c.blocks[bi].head
+            while ii >= 0 {
+                ins := &c.instrs[ii]
+                k := ins.kind
+                if k == mir.MI_COPY && ins.a >= 0 && ins.a < nt && ins.b >= 0 && ins.b < nt {
+                    if is_buf[ins.b] && !is_buf[ins.a] {
                         if ndef[ins.a] != 1 { << false }
                         is_buf[ins.a] = true
                         prog = true
@@ -1588,31 +1699,13 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
                     is_buf[ins.a] = true
                     prog = true
                 } else if k == mir.MI_BIN && (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
-                          ins.a >= 0 && ins.a < nt {
-                    if !is_desc[ins.a] {
-                        $cv := 0
-                        $doff := -1
-                        if ins.c >= 0 && ins.c < nt && is_desc[ins.c] && opt_const_op(c, ins.d, $&cv) {
-                            if ins.b == mir.BIN_SUB { doff = desc_off[ins.c] - cv }
-                            else { doff = desc_off[ins.c] + cv }
-                        } else if ins.b == mir.BIN_ADD && ins.d >= 0 && ins.d < nt && is_desc[ins.d] && opt_const_op(c, ins.c, $&cv) {
-                            doff = desc_off[ins.d] + cv
-                        }
-                        if doff == 0 || doff == 8 || doff == 16 {
-                            if ndef[ins.a] != 1 { << false }
-                            is_desc[ins.a] = true
-                            desc_off[ins.a] = doff
-                            prog = true
-                        }
-                    }
-                    if !is_buf[ins.a] {
-                        c_buf := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
-                        d_buf := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
-                        if (c_buf && !d_buf) || (ins.b == mir.BIN_ADD && d_buf && !c_buf) {
-                            if ndef[ins.a] != 1 { << false }
-                            is_buf[ins.a] = true
-                            prog = true
-                        }
+                          ins.a >= 0 && ins.a < nt && !is_buf[ins.a] {
+                    c_buf := ins.c >= 0 && ins.c < nt && is_buf[ins.c]
+                    d_buf := ins.d >= 0 && ins.d < nt && is_buf[ins.d]
+                    if (c_buf && !d_buf) || (ins.b == mir.BIN_ADD && d_buf && !c_buf) {
+                        if ndef[ins.a] != 1 { << false }
+                        is_buf[ins.a] = true
+                        prog = true
                     }
                 } else if k == mir.MI_STORE_LOCAL && ins.c <= 0 && ins.a >= c.nparams && ins.a < nl &&
                           !addr_taken[ins.a] && c.locals_nslots[ins.a] == 1 &&
@@ -1628,8 +1721,12 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
                 ii = ins.next
             }
         }
-        if !prog { <- }
+        if !prog {
+            buf_conv = true
+            <-
+        }
     }
+    if !buf_conv { << false }
 
     for bi in 0:nb {
         if !reach[bi] { -> }
@@ -1647,7 +1744,11 @@ fn dss_caller_local_unread(c &mir.MFn, s_loc int, target_sym &string, target_pi 
                     if csa_wbytes(ins.d) != 8 || (loff != 0 && loff != 8 && loff != 16) { << false }
                 }
             } else if k == mir.MI_STORE_PTR || k == mir.MI_VSTORE128 {
-                if ins.b >= 0 && ins.b < nt && (is_desc[ins.b] || is_buf[ins.b]) { << false }
+                is_desc_ptr_init := k == mir.MI_STORE_PTR && ins.a >= 0 && ins.a < nt &&
+                                    is_desc[ins.a] && csa_wbytes(ins.d) == 8 &&
+                                    (desc_off[ins.a] + ins.c) == 0
+                if ins.b >= 0 && ins.b < nt && is_desc[ins.b] { << false }
+                if ins.b >= 0 && ins.b < nt && is_buf[ins.b] && !is_desc_ptr_init { << false }
                 if ins.a >= 0 && ins.a < nt && is_desc[ins.a] {
                     soff := desc_off[ins.a] + ins.c
                     if k == mir.MI_VSTORE128 || csa_wbytes(ins.d) != 8 || (soff != 0 && soff != 8 && soff != 16) {

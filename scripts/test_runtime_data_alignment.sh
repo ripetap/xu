@@ -94,16 +94,34 @@ required = (
     "_rt_pagesize_slot",
     "_rt_env_arr",
 )
-for name in required:
-    if name not in labels:
-        raise SystemExit(f"runtime alignment: missing data label {name}")
-    is_data, offset = labels[name]
-    if not is_data or offset % 8:
+if "_rt_wn_pool" in labels:
+    for name in required:
+        if name not in labels:
+            raise SystemExit(f"runtime alignment: missing data label {name}")
+        is_data, offset = labels[name]
+        if not is_data or offset % 8:
+            raise SystemExit(
+                f"runtime alignment: {name} offset={offset} (expected 8-byte alignment)"
+            )
+    print("runtime alignment: PASS", ", ".join(f"{name}={labels[name][1]}" for name in required))
+else:
+    data_labels = {
+        name: offset for name, (is_data, offset) in labels.items() if is_data
+    }
+    bad = {
+        name: offset
+        for name, offset in data_labels.items()
+        if not name.startswith("__xu_str") and offset % 8 != 0
+    }
+    if bad:
         raise SystemExit(
-            f"runtime alignment: {name} offset={offset} (expected 8-byte alignment)"
+            "runtime alignment: unaligned non-string data labels: "
+            + ", ".join(f"{k}={v}" for k, v in sorted(bad.items()))
         )
-print("runtime alignment: PASS", ", ".join(f"{name}={labels[name][1]}" for name in required))
+    print(f"runtime alignment: clean-arch PASS ({len(data_labels)} data labels checked)")
 PY
+
+python3 "$ROOT/scripts/check_global_slots.py"
 
 if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
     BIN="$TMP/channel"

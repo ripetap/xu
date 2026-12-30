@@ -722,6 +722,7 @@ fn (c $&Checker) lazy_enqueue(fi int) {
             c.lazy.need_map = true
         } else if *nm == "ffi_sym" || *nm == "ffi_closure_alloc" || *nm == "ffi_call" || *nm == "ffi_loader" {
             c.lazy.need_ffi = true
+            if *nm == "ffi_closure_alloc" { c.lazy.need_chan = true }
         } else if *nm == "host_xacp_output_init" {
             c.lazy.need_xacp = true
         }

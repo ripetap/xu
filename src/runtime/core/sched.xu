@@ -247,7 +247,7 @@ fn rt_mcache_current() int {
     s := gword(G_SCHED)
     if s == 0 { << 0 }
     mt := ld(s + S_MT_STATE)
-    if mt == 0 { << 0 }
+    if mt == 0 || atomic_load(c_ptr(mt + MT_NPROCS)) <= 1 { << 0 }
     ms := current_ms_strict(mt)
     if ms == 0 { << 0 }
     << mt + MT_MCACHE_OFF + ((ms - mt - MT_M_OFF) >> 1)
@@ -280,7 +280,9 @@ fn sched_m_state() int {
     if !rt_mt_active() { << 0 }
     s := gword(G_SCHED)
     if s == 0 { << 0 }
-    << ld(s + S_MT_STATE)
+    mt := ld(s + S_MT_STATE)
+    if mt == 0 || atomic_load(c_ptr(mt + MT_NPROCS)) <= 1 { << 0 }
+    << mt
 }
 
 pub fn task_empty_args() int {

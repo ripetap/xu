@@ -217,12 +217,14 @@ fn slp_la_match_4x32_window(
 }
 
 struct SlpSide4x32 {
-    kind int // 0=none, 1=load window, 2=splat32
+    kind int // 0=none, 1=load window, 2=splat32, 3=const pack4x32
     base int
     min_off int
     mask int
     w int
     splat_v int
+    pack_lo int
+    pack_hi int
     ld_iis []int
 }
 
@@ -290,7 +292,7 @@ fn slp_la_match_4x32_side(
     bi int, seg_lo int, max_pos int, consumed &[]bool,
     ops &[]int
 ) SlpSide4x32 {
-    $res := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, ld_iis: []int{}}
+    $res := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, pack_lo: 0, pack_hi: 0, ld_iis: []int{}}
     if ops.len != 4 { << res }
     if slp_la_match_4x32_window(f, def_cnt, def_blk, def_ii, pos_of, bi, seg_lo, max_pos, consumed, ops, 0, $&res.base, $&res.min_off, $&res.mask, $&res.w, $&res.ld_iis) {
         res.kind = 1
@@ -300,6 +302,23 @@ fn slp_la_match_4x32_side(
        slp_la_val_fits_i32(f, def_cnt, def_ii, ops[0], 0) {
         res.kind = 2
         res.splat_v = ops[0]
+        << res
+    }
+    $c0 := 0
+    $c1 := 0
+    $c2 := 0
+    $c3 := 0
+    if slp_la_const_of(f, def_cnt, def_ii, ops[0], $&c0) &&
+       slp_la_const_of(f, def_cnt, def_ii, ops[1], $&c1) &&
+       slp_la_const_of(f, def_cnt, def_ii, ops[2], $&c2) &&
+       slp_la_const_of(f, def_cnt, def_ii, ops[3], $&c3) &&
+       c0 >= -2147483648 && c0 <= 4294967295 &&
+       c1 >= -2147483648 && c1 <= 4294967295 &&
+       c2 >= -2147483648 && c2 <= 4294967295 &&
+       c3 >= -2147483648 && c3 <= 4294967295 {
+        res.kind = 3
+        res.pack_lo = (c0 & 4294967295) | ((c1 & 4294967295) << 32)
+        res.pack_hi = (c2 & 4294967295) | ((c3 & 4294967295) << 32)
         << res
     }
     << res
@@ -547,8 +566,8 @@ pub fn slp_la_vec_4x32_shuffle(f $&mir.MFn) bool {
 
                 $is_copy := false
                 $vop := -1
-                $side_l := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, ld_iis: []int{}}
-                $side_r := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, ld_iis: []int{}}
+                $side_l := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, pack_lo: 0, pack_hi: 0, ld_iis: []int{}}
+                $side_r := SlpSide4x32{kind: 0, base: -1, min_off: 0, mask: 0xE4, w: 0, splat_v: -1, pack_lo: 0, pack_hi: 0, ld_iis: []int{}}
                 $bin_iis := []int{}
 
                 side_copy := slp_la_match_4x32_side(f, &def_cnt, &def_blk, &def_ii, &pos_of, bi, seg_lo, emit_pos, &consumed, &roots)
@@ -751,6 +770,15 @@ pub fn slp_la_vec_4x32_shuffle(f $&mir.MFn) bool {
                         sh_l.line = line
                         vec_ins.push(sh_l)
                     }
+                } else if side_l.kind == 3 {
+                    vl = slp_alloc_vtemp(f)
+                    $vp_l := mir.minstr_new(mir.MI_VPACK128)
+                    vp_l.a = vl
+                    vp_l.b = mir.alloc_const(f, side_l.pack_lo)
+                    vp_l.c = mir.alloc_const(f, side_l.pack_hi)
+                    vp_l.d = 1
+                    vp_l.line = line
+                    vec_ins.push(vp_l)
                 } else {
                     vl = slp_alloc_vtemp(f)
                     $vp_l := mir.minstr_new(mir.MI_VPACK128)
@@ -793,6 +821,15 @@ pub fn slp_la_vec_4x32_shuffle(f $&mir.MFn) bool {
                             sh_r.line = line
                             vec_ins.push(sh_r)
                         }
+                    } else if side_r.kind == 3 {
+                        vr = slp_alloc_vtemp(f)
+                        $vp_r := mir.minstr_new(mir.MI_VPACK128)
+                        vp_r.a = vr
+                        vp_r.b = mir.alloc_const(f, side_r.pack_lo)
+                        vp_r.c = mir.alloc_const(f, side_r.pack_hi)
+                        vp_r.d = 1
+                        vp_r.line = line
+                        vec_ins.push(vp_r)
                     } else {
                         vr = slp_alloc_vtemp(f)
                         $vp_r := mir.minstr_new(mir.MI_VPACK128)

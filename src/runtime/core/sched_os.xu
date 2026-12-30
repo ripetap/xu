@@ -64,7 +64,7 @@ fn rt_ms_current() int {
     s := gword(G_SCHED)
     if s == 0 { << 0 }
     mt := ld(s + S_MT_STATE)
-    if mt == 0 { << 0 }
+    if mt == 0 || atomic_load(c_ptr(mt + MT_NPROCS)) <= 1 { << 0 }
     << current_ms_strict(mt)
 }
 // Per-M 64 KiB scratch buffer for synchronous I/O on active MT workers.
@@ -631,6 +631,9 @@ fn sched_init_mt_n(s int, target_procs int) int {
     }
 
     $mt := ld(s + S_MT_STATE)
+    if mt != 0 && atomic_load(c_ptr(mt + MT_NPROCS)) > 1 {
+        << atomic_load(c_ptr(mt + MT_NPROCS))
+    }
     $blk := 0
     $blk_owned := false
     if mt != 0 {
@@ -955,8 +958,8 @@ pub fn sched_stop_mt_and_join() {
         ch_free = nx_ch
     }
     mcache_flush_all(mcache_slot(mt, 0))
-    rt_mt_disable()
     atomic_store(c_ptr(mt + MT_NPROCS), 1)
+    rt_mt_disable()
     mt_reset_counters(mt, 0, 0, 0)
     st(s + S_NTASKS, 1)
     st(s + S_HEAD, 0)

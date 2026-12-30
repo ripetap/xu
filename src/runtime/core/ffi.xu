@@ -342,6 +342,7 @@ pub fn ffi_closure_alloc(adapter int, code int, env int, stubs_base int) int {
             atomic_store(c_ptr(slot), adapter)
             atomic_store(c_ptr(rt_globals() + G_FFI_USED * 8), 1)
             if mt { spin_unlock(G_FFI_LOCK) }
+            rt_mt_enable()
             << stubs_base + i * FFI_CLOS_STRIDE
         }
     }
@@ -368,6 +369,7 @@ pub fn ffi_closure_take_env(p int, stubs_base int) int {
     rt_store(slot + 8, 8, 0)
     rt_store(slot + 16, 8, 0)
     if mt { spin_unlock(G_FFI_LOCK) }
+    rt_mt_disable()
     << env
 }
 

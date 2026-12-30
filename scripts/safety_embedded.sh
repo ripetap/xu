@@ -137,16 +137,11 @@ run_pair() {
 
 if command -v qemu-system-arm >/dev/null 2>&1; then
     run_pair thumbv7em-none thumb qemu-system-arm -M mps2-an386 -semihosting
-    if qemu-system-arm -M help 2>&1 | grep -F "olimex-stm32-h405" >/dev/null; then
-        if compile_product tests/embedded/stm32f4_smoke.xu --target thumbv7em-none --board stm32f4 -o "$tmp/stm32f4_smoke.elf"; then
-            run_embedded "$tmp/stm32f4_smoke.elf" "STM32F4_OK" stm32f4_smoke stm32f4 qemu-system-arm -M olimex-stm32-h405 -semihosting
-        else
-            echo "FAIL stm32f4_smoke (stm32f4 build)"
-            fail_n=$((fail_n + 1))
-        fi
+    if compile_product tests/embedded/stm32f4_smoke.xu --target stm32 -o "$tmp/stm32f4_smoke.elf"; then
+        run_embedded "$tmp/stm32f4_smoke.elf" "STM32F4_OK" stm32f4_smoke stm32 qemu-system-arm -M mps2-an386 -semihosting
     else
-        echo "SKIP stm32f4 (no olimex-stm32-h405 machine in qemu-system-arm)"
-        skip=$((skip + 1))
+        echo "FAIL stm32f4_smoke (stm32 build)"
+        fail_n=$((fail_n + 1))
     fi
 else
     echo "SKIP thumb chan_xu_basic + irq_xu and stm32f4 (no qemu-system-arm)"

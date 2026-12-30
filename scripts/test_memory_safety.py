@@ -2596,6 +2596,69 @@ fn main() {
         expect_stdout="27\n",
         test_no_opt=True,
     ),
+    PosCase(
+        name="F01_mut_slice_ref_noinline_write_read",
+        code="""@main
+@noinline
+fn seed_val() int { << 11 }
+@noinline
+fn fill_pair(a int, dst $&[]int) {
+    dst[0] = a + 10
+    dst[1] = a * 3 + 7
+}
+fn main() {
+    $sd := []int{}
+    for _ in 0:4 { sd.push(0) }
+    fill_pair(seed_val(), $&sd)
+    println(str(sd[0]) + "," + str(sd[1]))
+}
+""",
+        expect_stdout="21,40\n",
+        test_no_opt=True,
+        debug_free=True,
+    ),
+    PosCase(
+        name="F02_threadpool_survives_stop_scheduler",
+        code="""@main
+#sync/pool
+#ffi
+fn send_one(ch chan int) {
+    ch <- 1
+}
+fn worker_work(ctx c_ptr, start int, end int) {
+    $sum := 0
+    for i in start:end {
+        $buf := []int{}
+        buf.push(i)
+        buf.push(i + 1)
+        buf.push(i + 2)
+        buf.push(i + 3)
+        buf.push(i)
+        sum += buf[0] + buf[4]
+    }
+    unsafe {
+        _ := atomic_add(ctx, sum)
+    }
+}
+fn main() {
+    $p := pool.new_thread_pool(2)
+    _ := pool.set_max_procs(2)
+    ch := chan int{cap: 1}
+    xu send_one(ch)
+    _ := <-ch
+    pool.stop_scheduler()
+    unsafe {
+        acc := p.scratch()
+        ffi.write_i64(acc, 0, 0)
+        p.parallel_for_raw(1000, 50, acc, c_callback(worker_work))
+        println(ffi.read_i64(acc, 0))
+    }
+    p.close()
+}
+""",
+        expect_stdout="999000\n",
+        debug_free=True,
+    ),
 ]
 
 

@@ -17,7 +17,7 @@ safety: xu
 
 # Product-lane multi-instance memory-safety batteries.
 # Override compiler: make memsafe XU=/path/to/xu
-XU_PRODUCT ?= /tmp/xu_prod
+XU_PRODUCT ?= $(CURDIR)/bin/xu
 .PHONY: memsafe memsafe-gate
 memsafe:
 	XU="$(XU_PRODUCT)" python3 scripts/memsafe_multi_test.py --xu "$(XU_PRODUCT)"

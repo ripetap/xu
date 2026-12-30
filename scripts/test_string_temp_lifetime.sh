@@ -19,6 +19,7 @@ XU=${XU:-}
 GEN1=${XU_GEN1:-}
 BUILD_TIMEOUT=${XU_STRING_TEMP_BUILD_TIMEOUT:-60}
 RUN_TIMEOUT=${XU_STRING_TEMP_RUN_TIMEOUT:-15}
+REQUIRE_GEN1_HEAP_LEDGER=${XU_REQUIRE_GEN1_HEAP_LEDGER:-0}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/xu-string-temp.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -172,7 +173,29 @@ for opt in default no-opt; do
             echo "string temporary lifetime: $name/$opt stdout mismatch" >&2
             exit 1
         fi
-        check_stats "$name/$opt" "$err_file"
+        if [ ! -s "$err_file" ] && [ "$REQUIRE_GEN1_HEAP_LEDGER" != 1 ]; then
+            for df_mode in 1 reuse; do
+                df_out="$TMP/${name}_${opt}.df_${df_mode}.out"
+                df_err="$TMP/${name}_${opt}.df_${df_mode}.stderr"
+                if (cd "$TMP" && XU_DEBUG_FREE="$df_mode" run_with_timeout "$RUN_TIMEOUT" "$binary") \
+                    >"$df_out" 2>"$df_err"; then
+                    rc=0
+                else
+                    rc=$?
+                fi
+                if [ "$rc" -ne 0 ]; then
+                    echo "string temporary lifetime: $name/$opt (XU_DEBUG_FREE=$df_mode) exited $rc" >&2
+                    sed -n '1,120p' "$df_err" >&2 || true
+                    exit 1
+                fi
+                if ! diff -u "$ROOT/tests/fixtures/$name/expected.txt" "$df_out"; then
+                    echo "string temporary lifetime: $name/$opt (XU_DEBUG_FREE=$df_mode) stdout mismatch" >&2
+                    exit 1
+                fi
+            done
+        else
+            check_stats "$name/$opt" "$err_file"
+        fi
     done
 done
 

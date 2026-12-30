@@ -604,7 +604,8 @@ pub fn dfe_is_sched_trigger(sval &string) bool {
        *sval == rtabi.RT_TASK_SPAWN_INLINE ||
        *sval == rtabi.RT_TASK_SPAWN_INLINE_TIER ||
        *sval == rtabi.RT_SCHED_SET_MAX_PROCS ||
-       *sval == rtabi.RT_RT_MT_ENABLE
+       *sval == rtabi.RT_RT_MT_ENABLE ||
+       *sval == rtabi.RT_FFI_CLOSURE_ALLOC
 }
 
 pub fn dfe_is_ffi_trigger(sval &string) bool {

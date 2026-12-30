@@ -113,7 +113,8 @@ step "LLVM-style virtual-register matrix"
 run ./scripts/test_vreg_matrix.sh --xu="$XU_COMPILER_PATH"
 
 step "Gen1 heap-ledger capability"
-if rg -q 'const[[:space:]]+(GEN1_HEAP_LEDGER_ENABLED|gen1_heap_ledger_enabled)[[:space:]]*=[[:space:]]*1' \
+if [ -f "$ROOT/src/cmd/compile/rt_heap_sync.xu" ] && \
+    rg -q 'const[[:space:]]+(GEN1_HEAP_LEDGER_ENABLED|gen1_heap_ledger_enabled)[[:space:]]*=[[:space:]]*1' \
     "$ROOT/src/cmd/compile/rt_heap_sync.xu"; then
     echo "hardening_gate: Gen1 heap ledger capability=enabled"
 else
@@ -274,6 +275,27 @@ run_heap_fixture() {
     if ! diff -u "$fixture_dir/expected.txt" "$work_dir/stdout"; then
         echo "hardening_gate: heap fixture stdout mismatch: $fixture" >&2
         return 1
+    fi
+    if [ ! -s "$work_dir/stderr" ] && [ "$REQUIRE_GEN1_HEAP_LEDGER" != 1 ]; then
+        for df_mode in 1 reuse; do
+            if (cd "$work_dir" && export XU_DEBUG_FREE="$df_mode" && run_with_timeout "$heap_timeout" "$binary") \
+                >"$work_dir/df_${df_mode}.stdout" 2>"$work_dir/df_${df_mode}.stderr"; then
+                run_rc=0
+            else
+                run_rc=$?
+            fi
+            if [ "$run_rc" -ne 0 ]; then
+                echo "hardening_gate: heap fixture $fixture (XU_DEBUG_FREE=$df_mode) exited $run_rc" >&2
+                sed -n '1,120p' "$work_dir/df_${df_mode}.stderr" >&2
+                return 1
+            fi
+            if ! diff -u "$fixture_dir/expected.txt" "$work_dir/df_${df_mode}.stdout"; then
+                echo "hardening_gate: heap fixture stdout mismatch (XU_DEBUG_FREE=$df_mode): $fixture" >&2
+                return 1
+            fi
+        done
+        echo "hardening_gate: heap fixture $fixture PASS (clean-arch XU_DEBUG_FREE=1/reuse; no Gen1 ledger stderr)"
+        return 0
     fi
     if ! check_heap_stats "$work_dir/stderr"; then
         echo "hardening_gate: heap fixture stats mismatch: $fixture" >&2

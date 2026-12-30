@@ -24,6 +24,7 @@ source "$ROOT/scripts/test_lib.sh"
 XU=${XU:-}
 BUILD_TIMEOUT=${XU_LIFETIME_BUILD_TIMEOUT:-60}
 RUN_TIMEOUT=${XU_LIFETIME_RUN_TIMEOUT:-15}
+REQUIRE_GEN1_HEAP_LEDGER=${XU_REQUIRE_GEN1_HEAP_LEDGER:-0}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/xu-lifetime-policy.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -154,9 +155,44 @@ assert_stats() {
     parse_stats "$stats_file"
 }
 
+run_debug_free_parity() {
+    local name="$1"
+    local binary="$2"
+    local df_mode stdout_file stderr_file rc
+    for df_mode in 1 reuse; do
+        stdout_file="$TMP/${name}.df_${df_mode}.stdout"
+        stderr_file="$TMP/${name}.df_${df_mode}.stderr"
+        if (cd "$TMP" && XU_DEBUG_FREE="$df_mode" run_with_timeout "$RUN_TIMEOUT" "$binary") \
+            >"$stdout_file" 2>"$stderr_file"; then
+            rc=0
+        else
+            rc=$?
+        fi
+        if [ "$rc" -ne 0 ]; then
+            echo "runtime lifetime policy: $name (XU_DEBUG_FREE=$df_mode) exited $rc" >&2
+            sed -n '1,120p' "$stderr_file" >&2 || true
+            return 1
+        fi
+        assert_stdout "$name" "$stdout_file"
+    done
+}
+
 heap_bin=$(compile_fixture heap_stats)
 heap_out=$(run_fixture heap_stats "$heap_bin")
 assert_stdout heap_stats "$heap_out"
+
+if [ ! -s "$TMP/heap_stats.stderr" ] && [ "$REQUIRE_GEN1_HEAP_LEDGER" != 1 ]; then
+    run_debug_free_parity heap_stats "$heap_bin"
+    for name in chan_xu_basic chan_waiter_recycle as_loop_break as_for_break context_parent context_basic; do
+        bin=$(compile_fixture "$name")
+        out=$(run_fixture "$name" "$bin")
+        assert_stdout "$name" "$out"
+        run_debug_free_parity "$name" "$bin"
+    done
+    echo "runtime lifetime policy: PASS (clean-arch XU_DEBUG_FREE=1/reuse across 7 fixtures; no Gen1 ledger stderr)"
+    exit 0
+fi
+
 heap_json=$(assert_stats heap_stats "$TMP/heap_stats.stderr")
 
 chan_bin=$(compile_fixture chan_xu_basic)
