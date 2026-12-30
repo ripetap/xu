@@ -174,13 +174,12 @@ pub const PS_DISPATCH_BST = 89
 pub const PS_ERR_REG2 = 90
 pub const PS_SRET_REG2 = 91
 pub const PS_SINK_LOCAL_IV_STEP = 92
-pub const PS_PROPAGATE_LAYOUT = 93
-pub const PS_V128_SCALARIZE = 94
-pub const PS_FOLD_PTR_OFFS = 95
-pub const PS_CANON_LOOPS = 96
-pub const PS_SCEV_VRA = 97
-pub const PS_HOIST_OVERWRITE_DROPS = 98
-pub const PS_COUNT = 99
+pub const PS_V128_SCALARIZE = 93
+pub const PS_FOLD_PTR_OFFS = 94
+pub const PS_CANON_LOOPS = 95
+pub const PS_SCEV_VRA = 96
+pub const PS_HOIST_OVERWRITE_DROPS = 97
+pub const PS_COUNT = 98
 
 
 struct PmPassTimings {
@@ -472,7 +471,6 @@ fn pm_ps_new(enabled bool) PmPassStats {
     names.push("err_reg2")
     names.push("sret_reg2")
     names.push("sink_local_iv_step")
-    names.push("propagate_layout")
     names.push("v128_scalarize")
     names.push("fold_ptr_offs")
     names.push("canon_loops")

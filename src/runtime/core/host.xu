@@ -1948,3 +1948,19 @@ pub fn p27_mux_find_lit_kid(lit_keys &[]string, lit_kids &[]int, path &string, l
     }
     << -1
 }
+
+pub fn lzw_grow_buf(buf &string, used int, need int, limit int) string {
+    $ncap := buf.len * 2
+    if ncap < 64 { ncap = 64 }
+    if ncap < used + need {
+        ncap = used + need + (used >> 1)
+    }
+    if limit > 0 && ncap > limit && used + need <= limit {
+        ncap = limit
+    }
+    $nb := make_string_unzeroed(ncap)
+    if used > 0 {
+        mem_copy(str_ptr(&nb), str_ptr(buf), used)
+    }
+    << nb
+}

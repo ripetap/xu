@@ -264,20 +264,41 @@ pub fn base64_decode_fast(src &string, is_url bool) string {
 
 // ===== LZW Raw-Pointer Fast Helpers =====
 
-pub fn lzw_grow_buf(buf &string, used int, need int, limit int) string {
-    $ncap := buf.len * 2
-    if ncap < 64 { ncap = 64 }
-    if ncap < used + need {
-        ncap = used + need + (used >> 1)
+pub fn xuos_base64_encode(src &string, is_url bool, pad bool) string {
+    $alpha := B64_STD_CHARS
+    if is_url { alpha = B64_URL_CHARS }
+    << base64_encode(src, &alpha, pad)
+}
+
+pub fn xuos_base64_decode(src &string, is_url bool, out_ok $&bool) string {
+    n := src.len
+    if n == 0 {
+        *out_ok = true
+        << ""
     }
-    if limit > 0 && ncap > limit && used + need <= limit {
-        ncap = limit
+    $alpha := B64_STD_MAP
+    if is_url { alpha = B64_URL_MAP }
+    rem := n & 3
+    if rem == 1 {
+        *out_ok = false
+        << ""
     }
-    $nb := make_string_unzeroed(ncap)
-    if used > 0 {
-        mem_copy(str_ptr(&nb), str_ptr(buf), used)
+    $dec := ""
+    if rem == 2 {
+        padded2 := src + "=="
+        dec = base64_decode(&padded2, &alpha)
+    } else if rem == 3 {
+        padded1 := src + "="
+        dec = base64_decode(&padded1, &alpha)
+    } else {
+        dec = base64_decode(src, &alpha)
     }
-    << nb
+    if dec.len == 0 {
+        *out_ok = false
+        << ""
+    }
+    *out_ok = true
+    << dec
 }
 
 fn lzw_raw_grow(dp int, cap_cur int, used int, need int, limit int, out_cap $&int) int {
@@ -1460,35 +1481,6 @@ fn flate_match_len_raw(sp int, cand int, pos int, rem int, best_len int, fast_le
         n += 1
     }
     << n
-}
-
-pub fn flate_dist_to_sym_raw(distance int) int {
-    if distance <= 4 { << distance - 1 }
-    if distance <= 64 {
-        if distance <= 16 {
-            if distance <= 8 { << 4 + ((distance - 5) >> 1) }
-            << 6 + ((distance - 9) >> 2)
-        }
-        if distance <= 32 { << 8 + ((distance - 17) >> 3) }
-        << 10 + ((distance - 33) >> 4)
-    }
-    if distance <= 1024 {
-        if distance <= 256 {
-            if distance <= 128 { << 12 + ((distance - 65) >> 5) }
-            << 14 + ((distance - 129) >> 6)
-        }
-        if distance <= 512 { << 16 + ((distance - 257) >> 7) }
-        << 18 + ((distance - 513) >> 8)
-    }
-    if distance <= 4096 {
-        if distance <= 2048 { << 20 + ((distance - 1025) >> 9) }
-        << 22 + ((distance - 2049) >> 10)
-    }
-    if distance <= 16384 {
-        if distance <= 8192 { << 24 + ((distance - 4097) >> 11) }
-        << 26 + ((distance - 8193) >> 12)
-    }
-    << 28 + ((distance - 16385) >> 13)
 }
 
 fn flate_find_u16_raw(sp int, end int, pos int, max_len int, max_probes int, hp int, pp int, fast_le bool, out_dist $&int) int {

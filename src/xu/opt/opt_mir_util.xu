@@ -306,3 +306,55 @@ fn opt_replace_temp(f $&mir.MFn, old_t int, new_v int) {
         }
     }
 }
+
+// Shift parameter layout metadata right by 1 slot when err/sret promotion drops param 0.
+pub fn opt_layout_shift_param0(g $&mir.MFn) {
+    g.param_unit_stride_mask = g.param_unit_stride_mask >> 1
+    g.param_ptr_align_mask = g.param_ptr_align_mask >> 1
+    if g.param_align.len > 0 {
+        $na := []int{}
+        for i in 1:g.param_align.len {
+            na.push(g.param_align[i])
+        }
+        g.param_align = na
+    }
+    if g.param_const_len.len > 0 {
+        $nc := []int{}
+        for i in 1:g.param_const_len.len {
+            nc.push(g.param_const_len[i])
+        }
+        g.param_const_len = nc
+    }
+}
+
+// Remap parameter layout metadata when dead-param elimination compacts parameters.
+pub fn opt_layout_remap_params(g $&mir.MFn, param_keep &[]bool, po int, np0 int) {
+    $new_unit := 0
+    $new_ptrm := 0
+    $new_pa := []int{}
+    $new_cl := []int{}
+    $ni := 0
+    for pi in 0:np0 {
+        if param_keep[po + pi] {
+            if pi < 62 && ni < 62 {
+                if ((g.param_unit_stride_mask >> pi) & 1) != 0 {
+                    new_unit = new_unit | (1 << ni)
+                }
+                if ((g.param_ptr_align_mask >> pi) & 1) != 0 {
+                    new_ptrm = new_ptrm | (1 << ni)
+                }
+            }
+            $pa := 0
+            if pi < g.param_align.len { pa = g.param_align[pi] }
+            new_pa.push(pa)
+            $cl := 0
+            if pi < g.param_const_len.len { cl = g.param_const_len[pi] }
+            new_cl.push(cl)
+            ni += 1
+        }
+    }
+    g.param_unit_stride_mask = new_unit
+    g.param_ptr_align_mask = new_ptrm
+    g.param_align = new_pa
+    g.param_const_len = new_cl
+}

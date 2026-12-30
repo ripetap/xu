@@ -561,7 +561,7 @@ pub fn alloc(size int) int {
     if n <= 64 && slab_enabled() && !rt_mt_active() {
         c := (n - 1) >> 4
         g := rt_globals()
-        if rt_load(g + G_MT_ACTIVE * 8, 8) == 0 {
+        if !rt_mt_active() {
             fslot := g + (G_SLAB_FREE + c) * 8
             head := rt_load(fslot, 8)
             if head != 0 {
@@ -655,7 +655,7 @@ pub fn alloc_zeroed_tagged(size int) int {
 
 fn alloc_small_raw(c int) int {
     g := rt_globals()
-    if rt_load(g + G_MT_ACTIVE * 8, 8) == 0 {
+    if !rt_mt_active() {
         slot := g + (G_FREE + c) * 8
         $p := rt_load(slot, 8)
         if p != 0 {
@@ -1111,6 +1111,9 @@ pub fn desc_reserve(d int, need int, esize int) {
     $ncap := 0
     if cap > 4611686018427387903 {
         ncap = need
+    } else if cap * esize >= 65536 && cap <= 6148914691236517204 {
+        // Grow large buffers (>= 64 KB) by 1.5x to cut peak RSS overhead vs 2x.
+        ncap = cap + (cap >> 1)
     } else {
         ncap = cap * 2
     }

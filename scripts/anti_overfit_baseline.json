@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "snapshot_version": "0.21.2",
-  "max_opt_passes": 99,
+  "max_opt_passes": 98,
   "xu_fast_zero_hit_allowlist": [
     "bit_cond_xor",
     "const_stack_arr",
@@ -10,7 +10,6 @@
     "peel_self_rec",
     "pingpong_loop_fixed_slice",
     "prereserve_str_push_byte_loops",
-    "propagate_layout",
     "ro_wide_param_copies",
     "sr_unit_iv_mod_const",
     "tail_dup_branch",
@@ -28,7 +27,6 @@
     "peel_self_rec",
     "pingpong_loop_fixed_slice",
     "prereserve_str_push_byte_loops",
-    "propagate_layout",
     "ro_wide_param_copies",
     "sr_unit_iv_mod_const",
     "tail_dup_branch",
@@ -44,7 +42,6 @@
   ],
   "overfit_skew_allowlist": [],
   "dead_everywhere_allowlist": [
-    "propagate_layout",
     "v128_scalarize",
     "v128_sroa"
   ],

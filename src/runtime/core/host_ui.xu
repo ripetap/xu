@@ -625,18 +625,6 @@ pub fn cipher_pad_pkcs7_fast(src &string, block_size int) string {
     << out
 }
 
-pub fn cipher_make_unzeroed(n int) string {
-    if n <= 0 { << "" }
-    if n == 16 { << make_block16_fast() }
-    << make_string_unzeroed(n)
-}
-
-pub fn cipher_clone_block16(iv &string) string {
-    $out := make_block16_fast()
-    mem_copy(str_ptr(&out), str_ptr(iv), 16)
-    << out
-}
-
 pub fn cipher_init_stack16(buf2 $&[2]int, desc $&string, iv &string) {
     bp := rt_addr(buf2)
     mem_copy(bp, str_ptr(iv), 16)

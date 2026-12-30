@@ -629,8 +629,10 @@ fn inl_caller(unit $&mir.Mir, fi int, li &mir.LabelIndex, size &[]int, single_sz
                                 if is_const_dead { max_sz = INL_CONST_DEAD_INSTRS }
                                 else { max_sz = INL_MAX_INSTRS }
                             } else {
-                                max_sz = INL_LOOP_LEAF
+                                max_sz = 32
                             }
+                        } else if !in_lp && !caller_self_rec {
+                            max_sz = 40
                         }
                         blk_ok := real_blks[gi] <= INL_MAX_REAL_BLOCKS || is_few || is_pleaf || (is_const_dead && cd_real_blks <= INL_CONST_DEAD_REAL_BLOCKS)
                         $ncalls := hot_calls_c[gi]

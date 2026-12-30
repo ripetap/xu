@@ -239,19 +239,7 @@ fn pm_put_par_gvn(pm $&PassManager, w_in GvnWork) {
 }
 
 fn pm_run_licm_tv(pm $&PassManager, f $&mir.MFn) bool {
-    if !pm.cfg.verify_mir {
-        << pm_ps_b($&pm.stats, PS_LICM, opt_licm_typed_with_calls(f, $&pm.licm_w, &pm.gvn_w))
-    }
-    snap := tv_snap_licm_fn(f)
-    ch := pm_ps_b($&pm.stats, PS_LICM, opt_licm_typed_with_calls(f, $&pm.licm_w, &pm.gvn_w))
-    if ch {
-        $errs := []string{}
-        if !tv_verify_licm_fn(f, &snap, $&errs) {
-            _ := tv_report_errs(&errs)
-            pm.tv_failed = true
-        }
-    }
-    << ch
+    << pm_par_licm_tv(&pm.cfg, f, $&pm.licm_w, &pm.gvn_w, $&pm.tv_failed, $&pm.stats)
 }
 
 fn pm_run_slp_tv(pm $&PassManager, f $&mir.MFn) {
@@ -387,74 +375,23 @@ fn pm_count_call_ind(f &mir.MFn) int {
 }
 
 fn pm_run_gvn_tv(pm $&PassManager, f $&mir.MFn) bool {
-    if !pm.cfg.verify_mir {
-        << pm_ps_b($&pm.stats, PS_GVN, opt_gvn_with(f, $&pm.gvn_w))
-    }
-    snap := tv_snap_gvn_bce_fn(f)
-    ch := pm_ps_b($&pm.stats, PS_GVN, opt_gvn_with(f, $&pm.gvn_w))
-    if ch {
-        opt_fold_with(f, $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-        $errs := []string{}
-        if !tv_verify_gvn_bce_fn(f, &snap, $&errs) {
-            _ := tv_report_errs(&errs)
-            pm.tv_failed = true
-        }
-    }
-    << ch
+    << pm_par_gvn_tv(&pm.cfg, f, $&pm.fold_w, $&pm.gvn_w, $&pm.tv_failed, $&pm.stats)
 }
 
 fn pm_fold_gvn(pm $&PassManager, f $&mir.MFn, do_cfg bool) {
-    opt_fold_with(f, $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-    if pm.cfg.do_gvn && pm_run_gvn_tv(pm, f) {
-        if !pm.cfg.verify_mir {
-            opt_fold_with(f, $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-        }
-    }
-    if do_cfg {
-        if pm.cfg.opt64 && pm_ps_b($&pm.stats, PS_DISPATCH_BST, opt_dispatch_bst_ex(f, true)) {
-            fuse_plain(f)
-        }
-        simplify_cfg(f)
-    }
+    pm_par_fold_gvn_tv(&pm.cfg, f, $&pm.fold_w, $&pm.gvn_w, do_cfg, $&pm.tv_failed, $&pm.stats)
 }
 
 fn pm_fold_ptr_offs(pm $&PassManager, f $&mir.MFn) {
-    if pm.cfg.use_ra && pm.cfg.is_arm64 {
-        _ := pm_ps_b($&pm.stats, PS_FOLD_PTR_OFFS, opt_fold_ptr_offs(f, 32768, true))
-    } else if pm.cfg.use_ra && pm.cfg.is_x64 {
-        _ := pm_ps_b($&pm.stats, PS_FOLD_PTR_OFFS, opt_fold_ptr_offs(f, 2147483647, false))
-    } else if pm.cfg.use_ra && pm.cfg.is_rv32 {
-        _ := pm_ps_b($&pm.stats, PS_FOLD_PTR_OFFS, opt_fold_ptr_offs(f, 2040, false))
-    }
+    pm_par_fold_ptr_offs(&pm.cfg, f, $&pm.stats)
 }
 
 fn pm_licm_and_promote(pm $&PassManager, f $&mir.MFn) {
-    if !pm.cfg.do_licm || !pm_fn_has_backedge(f) { << }
-    if pm_run_licm_tv(pm, f) {
-        pm_fold_gvn(pm, f, false)
-    }
-    if pm_ps_b($&pm.stats, PS_LOOP_PROMOTE, opt_loop_promote_with_arch(f, $&pm.licm_w, pm.cfg.is_arm64)) {
-        pm_fold_gvn(pm, f, false)
-    }
+    pm_par_licm_and_promote_tv(&pm.cfg, f, $&pm.fold_w, $&pm.gvn_w, $&pm.licm_w, $&pm.tv_failed, $&pm.stats)
 }
 
 fn pm_opt_scalar(pm $&PassManager, f $&mir.MFn, locals_too bool) {
-    opt_fold_with(f, $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-    $again := false
-    if pm.cfg.do_tail && pm_ps_b($&pm.stats, PS_TAIL, opt_tail(f)) {
-        again = true
-    }
-    if pm.cfg.do_locals && (again || locals_too) {
-        _ := pm_ps_b($&pm.stats, PS_LOCALS, opt_locals(f))
-    }
-    if pm.cfg.do_gvn && pm_run_gvn_tv(pm, f) {
-        // The validator already folded the changed function before checking it.
-        if pm.cfg.verify_mir { << }
-        again = true
-    }
-    if again || locals_too {
-        opt_fold_with(f, $&pm.fold_w)  pm_ps_u_add($&pm.stats, PS_FOLD, 1, 0)
-    }
+    pm_par_opt_scalar_tv(&pm.cfg, f, $&pm.fold_w, $&pm.gvn_w, locals_too, $&pm.tv_failed, $&pm.stats)
 }
 
 // Phase 1: Initial GVN call-effect summary, leaf & typed inlining, and
@@ -1028,9 +965,9 @@ pub fn pm_run_post_dfe(
         $pt0 := pm_pt_t0(&pt)
         pm_run_post_dfe_part1a_par(pm, mir_unit, fn_hit)
         pm_pt_step($&pt, PT_POST_ULT_ARGMIN, $&pt0)
-        pm_run_post_dfe_part1b_par(pm, mir_unit, fn_hit, do_vec, can_bss_post)
+        p1b_changed := pm_run_post_dfe_part1b_par(pm, mir_unit, fn_hit, do_vec, can_bss_post)
         pm_pt_step($&pt, PT_POST_STACK_ARENA, $&pt0)
-        if pm.cfg.do_sroa && pm.cfg.do_imm_ref_const {
+        if p1b_changed && pm.cfg.do_sroa && pm.cfg.do_imm_ref_const {
             dss_post := opt_dead_scratch_slice_param_stores(mir_unit, fn_in_cache_closure, inl_skip_entries, fn_hit)
             pm_ps_u($&pm.stats, PS_CONST_SLICE_REF_LEN_PROP, &dss_post, fn_hit)
             pm_run_changed_csl_cleanup_par(pm, mir_unit, fn_hit, &dss_post)
@@ -1039,7 +976,7 @@ pub fn pm_run_post_dfe(
         pm_pt_step($&pt, PT_POST_MOD_AFFINE_ROTR, $&pt0)
     }
     use_par_post := pm.cfg.jobs > 1 && !pm.cfg.verify_mir && !pm.cfg.emit_pgo_map &&
-        pm.cfg.dump_cfg.len == 0 && pgo_keys.len == 0 && pgo_counts.len == 0
+        !pm.cfg.pass_stats && pm.cfg.dump_cfg.len == 0 && pgo_keys.len == 0 && pgo_counts.len == 0
     $did_par_post := false
     if use_par_post {
         $pt_par := pm_pt_t0(&pt)
@@ -1071,7 +1008,6 @@ pub fn pm_run_post_dfe(
             s2 := pm.cfg.is_x64 && opt_sink_single_use_loads($&mir_unit.fns[fi])
             _ := pm_ps_b($&pm.stats, PS_SINK_LOCAL_IV_STEP, s1 || s2)
         }
-        _ := pm_ps_b($&pm.stats, PS_PROPAGATE_LAYOUT, opt_propagate_layout($&mir_unit.fns[fi]))
     }
     pm_pt_step($&pt, PT_POST_SINK_BR_PROP, $&pt0)
     if !pm.cfg.supports_v128 {
@@ -1090,28 +1026,6 @@ pub fn pm_run_post_dfe(
         mir.mfn_release_pools($&mir_unit.fns[fi], false)
     }
     << pm_verify_stage(pm, mir_unit, "pre-codegen")
-}
-
-struct ParMidItem {
-    fi int
-    in_flag bool
-    out_flag bool
-    mf mir.MFn
-}
-
-struct ParMidBatch {
-    stage int
-    cfg PipelineConfig
-    flag_a bool
-    flag_b bool
-    gvn_w GvnWork
-    items []ParMidItem
-}
-
-struct ParMidOutBatch {
-    gvn_w GvnWork
-    has_gvn bool
-    items []ParMidItem
 }
 
 fn pm_mid_stage_wants_fn(stage int, f &mir.MFn, infl bool) bool {
@@ -1242,18 +1156,6 @@ fn pm_mid_stage_fn(
     }
 }
 
-fn pm_par_mid_worker(batch_in ParMidBatch, out_ch chan ParMidOutBatch) {
-    $batch := batch_in
-    $fold_w := fold_work_new()
-    $ifc_w := ifc_work_new()
-    for ji in 0:batch.items.len {
-        $of := batch.items[ji].out_flag
-        $no_ps := pm_ps_new(false)  pm_mid_stage_fn(batch.stage, &batch.cfg, batch.flag_a, batch.flag_b, $&batch.items[ji].mf, batch.items[ji].in_flag, $&of, $&fold_w, $&batch.gvn_w, $&ifc_w, $&no_ps)
-        batch.items[ji].out_flag = of
-    }
-    out_ch <- ParMidOutBatch{gvn_w: gvn_work_take($&batch.gvn_w), has_gvn: batch.stage != 5, items: core.slice_take($&batch.items)}
-}
-
 fn pm_run_mid_stage_par(
     pm $&PassManager,
     mir_unit $&mir.Mir,
@@ -1264,64 +1166,20 @@ fn pm_run_mid_stage_par(
     in_flags &[]bool
 ) bool {
     $eligible := []int{}
+    $in_flags_e := []bool{}
     $tot_instrs := 0
     for fi in 0:mir_unit.fns.len {
         if fi < fn_hit.len && fn_hit[fi] { -> }
         infl := fi < in_flags.len && in_flags[fi]
         if pm_mid_stage_wants_fn(stage, &mir_unit.fns[fi], infl) {
             eligible.push(fi)
+            in_flags_e.push(infl)
             tot_instrs += mir_unit.fns[fi].instrs.len
         }
     }
-    $can_par := !pm.cfg.verify_mir && pm.cfg.dump_cfg.len == 0 && pm.cfg.jobs > 1 &&
-        eligible.len >= 8 && tot_instrs >= 4096 && (stage != 5 || tot_instrs >= 16384)
-    nworkers := pm_par_pick_workers(mir_unit, &eligible, pm.cfg.jobs)
-    $any_out := false
-    if !can_par || nworkers <= 1 {
-        for ei in 0:eligible.len {
-            fi := eligible[ei]
-            infl := fi < in_flags.len && in_flags[fi]
-            $of := false
-            pm_mid_stage_fn(stage, &pm.cfg, flag_a, flag_b, $&mir_unit.fns[fi], infl, $&of, $&pm.fold_w, $&pm.gvn_w, $&pm.ifc_w, $&pm.stats)
-            if of { any_out = true }
-        }
-        << any_out
-    }
-    buckets := pm_par_lpt_buckets(mir_unit, &eligible, nworkers)
-    out_ch := chan ParMidOutBatch{cap: nworkers}
-    for wid in 0:nworkers {
-        $items := []ParMidItem{}
-        items.reserve(buckets[wid].len)
-        for ei in 0:buckets[wid].len {
-            fi := buckets[wid][ei]
-            infl := fi < in_flags.len && in_flags[fi]
-            items.push(ParMidItem{fi: fi, in_flag: infl, out_flag: false, mf: mir.mfn_take($&mir_unit.fns[fi])})
-        }
-        $w_gvn := gvn_work_new()
-        if stage != 5 {
-            w_gvn = pm_take_par_gvn(pm)
-        }
-        $w_cfg := ~pm.cfg
-        w_cfg.dump_cfg = ""
-        xu pm_par_mid_worker(ParMidBatch{
-            stage: stage,
-            cfg: w_cfg,
-            flag_a: flag_a,
-            flag_b: flag_b,
-            gvn_w: w_gvn,
-            items: items
-        }, out_ch)
-    }
-    for _ in 0:nworkers {
-        $done := <-out_ch
-        if done.has_gvn { pm_put_par_gvn(pm, gvn_work_take($&done.gvn_w)) }
-        for di in 0:done.items.len {
-            if done.items[di].out_flag { any_out = true }
-            fi := done.items[di].fi
-            mir_unit.fns[fi] = mir.mfn_take($&done.items[di].mf)
-        }
-    }
-    << any_out
+    $extra_ok := eligible.len >= 8 && tot_instrs >= 4096 && (stage != 5 || tot_instrs >= 16384)
+    $no_in_i := []int{}
+    << pm_par_run_stage(pm, mir_unit, &eligible, &no_in_i, &in_flags_e, PM_STAGE_MID_BASE + stage, flag_a, flag_b, false, false, stage != 5, false, extra_ok)
 }
 
 fn pm_par_pick_workers(mir_unit &mir.Mir, eligible &[]int, jobs int) int {

@@ -695,3 +695,70 @@ pub fn poly1305_xuos_x64_aead_to_ptr(key32 &string, aad &string, ct_ptr int, ct_
     }
     << false
 }
+
+// Moved into runtime/core_crypto shard so base runtime/core has zero md5.xu dependencies.
+
+pub fn aes_static_table256(tbl &[256]int) []int {
+    p := rt_addr(tbl)
+    ta := xu_target_arch()
+    if ta == ARCH_ARM64 || ta == ARCH_X64 || (p & 7) == 0 {
+        $out := []int{}
+        set_desc(rt_addr($&out), p, 256, 0)
+        << out
+    }
+    << aes_clone_table256(tbl)
+}
+
+pub fn aes_enc_arr2_sw_fast(te &[]int, erk &[]int, rk &[]int, sbox &[256]u8, nr int, dst2 $&[2]int, src2 &[2]int) {
+    aes_enc_ptr_fast(desc_ptr(rt_addr(te)), desc_ptr(rt_addr(erk)), desc_ptr(rt_addr(rk)), rt_addr(sbox), nr, rt_addr(dst2), rt_addr(src2), true, true)
+}
+
+fn sha1_hex40_into_buf(buf int, st5 &[5]int) {
+    sp := rt_addr(st5)
+    if xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64 {
+        for i in 0:5 {
+            v := bswap32_u(rt_load(sp + (i << 3), 8))
+            rt_store(buf + (i << 3), 8, md5_hex_word(v))
+        }
+    } else {
+        digits := MD5_HEX
+        hexp := str_ptr(&digits)
+        for i in 0:5 {
+            v := bswap32_u(rt_load(sp + (i << 3), 8))
+            md5_store_hex_bytes(buf + (i << 3), hexp, v)
+        }
+    }
+    rt_store(buf + 40, 1, 0)
+}
+
+pub fn sha1_can_reuse_owned40(s &string) bool {
+    << md5_can_reuse_owned32(s)
+}
+
+pub fn sha1_write_hex_owned40(s $&string, st5 &[5]int) {
+    d := rt_addr(s)
+    ptr := desc_ptr(d)
+    sha1_hex40_into_buf(ptr, st5)
+    rt_store(d + 8, 8, 40)
+    rt_store(d + 16, 8, block_cap_for_need(ptr, 40))
+}
+
+pub fn sha1_encode_hex40(st5 &[5]int) string {
+    buf := alloc_small_unzeroed(41)
+    sha1_hex40_into_buf(buf, st5)
+    $out := ""
+    set_desc(rt_addr($&out), buf, 40, block_cap_for_need(buf, 40))
+    << out
+}
+
+pub fn cipher_make_unzeroed(n int) string {
+    if n <= 0 { << "" }
+    if n == 16 { << make_block16_fast() }
+    << make_string_unzeroed(n)
+}
+
+pub fn cipher_clone_block16(iv &string) string {
+    $out := make_block16_fast()
+    mem_copy(str_ptr(&out), str_ptr(iv), 16)
+    << out
+}

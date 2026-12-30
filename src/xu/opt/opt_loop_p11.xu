@@ -326,6 +326,7 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
         $cold_guard_fb := false
         if f.blocks[ep0].tkind == mir.TKIND_BRANCH && f.blocks[ep0].tb == h && f.blocks[ep0].tc != h {
             $gii := f.blocks[ep0].head
+            $has_btag := false
             while gii >= 0 {
                 gs := f.instrs[gii].sym
                 if gs > 0 && (mir.mfn_sval_eq(f, gs, "bce_guard") || mir.mfn_sval_eq(f, gs, "subrange_bce_guard") ||
@@ -333,7 +334,13 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
                     cold_guard_fb = true
                     <-
                 }
+                if gs > 0 && mir.mfn_sval_eq(f, gs, "bounds") {
+                    has_btag = true
+                }
                 gii = f.instrs[gii].next
+            }
+            if !cold_guard_fb && has_btag && has_panic_in_lp {
+                cold_guard_fb = true
             }
         } else if f.blocks[ep0].tkind == mir.TKIND_JUMP && f.blocks[ep0].ta == h {
             $gp_cnt := 0
@@ -347,6 +354,7 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
             if gp_cnt == 1 && gp_b >= 0 && f.blocks[gp_b].tkind == mir.TKIND_BRANCH &&
                f.blocks[gp_b].tb == ep0 && f.blocks[gp_b].tc != ep0 {
                 $gii := f.blocks[gp_b].head
+                $has_btag := false
                 while gii >= 0 {
                     gs := f.instrs[gii].sym
                     if gs > 0 && (mir.mfn_sval_eq(f, gs, "bce_guard") || mir.mfn_sval_eq(f, gs, "subrange_bce_guard") ||
@@ -354,7 +362,13 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
                         cold_guard_fb = true
                         <-
                     }
+                    if gs > 0 && mir.mfn_sval_eq(f, gs, "bounds") {
+                        has_btag = true
+                    }
                     gii = f.instrs[gii].next
+                }
+                if !cold_guard_fb && has_btag && has_panic_in_lp {
+                    cold_guard_fb = true
                 }
             }
         }

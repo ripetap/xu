@@ -1868,6 +1868,9 @@ pub fn opt_slp(f $&mir.MFn) bool {
                                 <-
                             }
                         }
+                        if slp_pair_breaks_scalar_fma(f, bi, &use_cnt, &seg_iis, seg_lo, seg_hi, u0, u1) {
+                            ->
+                        }
                         $nodes := []SlpNode{}
                         $tree_iis := []int{}
                         $score := [-1] // 2 lane extracts cost 1..2; require net >= 2

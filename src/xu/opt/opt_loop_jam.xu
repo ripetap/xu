@@ -1476,9 +1476,43 @@ fn jam_try_one_outer(f $&mir.MFn, loops &[]mir.LoopInfo, oi int, addr_taken &[]b
         }
     }
 
-    // Emit UF-way jammed loop followed by untouched scalar original loop `outer_h`.
+    // Choose unroll factor based on inner-loop invariant FP/scalar load pressure:
+    // wide inner loops (many shared invariant values across outer rows) saturate
+    // the 32-register vector file at UF=4 and benefit from UF=2.
     $uf := 4
-    if is_x64 { uf = 2 }
+    if is_x64 {
+        uf = 2
+    } else {
+        $mid_fp_loads := 0
+        for pi in 0:mid_spine.len {
+            $mii := f.blocks[mid_spine[pi]].head
+            while mii >= 0 {
+                min := &f.instrs[mii]
+                if min.kind == mir.MI_LOAD_PTR && min.a >= 0 && min.a < f.temps.len {
+                    $is_fp_ld := f.temps[min.a] == 2
+                    if !is_fp_ld {
+                        $ui := f.instrs[mii].next
+                        while ui >= 0 {
+                            uins := &f.instrs[ui]
+                            if uins.kind == mir.MI_BIN && uins.b >= mir.BIN_FADD && uins.b <= mir.BIN_FDIV &&
+                               (uins.c == min.a || uins.d == min.a) {
+                                is_fp_ld = true
+                                <-
+                            }
+                            ui = uins.next
+                        }
+                    }
+                    if is_fp_ld { mid_fp_loads += 1 }
+                } else if min.kind == mir.MI_VLOAD128 {
+                    mid_fp_loads += 2
+                }
+                mii = min.next
+            }
+        }
+        if mid_fp_loads >= 8 {
+            uf = 2
+        }
+    }
     line := f.blocks[outer_h].line
 
     $lane_locs := []int{}

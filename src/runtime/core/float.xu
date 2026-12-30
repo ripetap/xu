@@ -1640,7 +1640,7 @@ pub fn re_build_rows_fixed_fast(rows $&[][]string, s &string, spans &[]int, fixe
 
     fast64 := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
     g := rt_globals()
-    fast_slab := fast64 && rt_load(g + G_MT_ACTIVE * 8, 8) == 0 && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
+    fast_slab := fast64 && !rt_mt_active() && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
     free_base := g + G_FREE * 8
     row_cls := size_class_of(row_bytes)
     $g_fast := 0
@@ -1743,7 +1743,7 @@ pub fn re_build_rows_bitstate_fast(
 
     fast64 := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
     g := rt_globals()
-    fast_slab := fast64 && rt_load(g + G_MT_ACTIVE * 8, 8) == 0 && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
+    fast_slab := fast64 && !rt_mt_active() && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
     free_base := g + G_FREE * 8
     row_cls := size_class_of(row_bytes)
     $g_fast := 0
@@ -1828,7 +1828,7 @@ pub fn re_push_row_caps_fast(rows $&[][]string, s &string, ms int, me int, caps 
     row_bytes := rlen * 24
     fast64 := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
     g := rt_globals()
-    fast_slab := fast64 && rt_load(g + G_MT_ACTIVE * 8, 8) == 0 && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
+    fast_slab := fast64 && !rt_mt_active() && !is_esp_bare() && rt_load(g + G_DEBUG_FREE * 8, 8) == DEBUG_FREE_DISABLED && row_bytes <= 16384
     free_base := g + G_FREE * 8
     $g_fast := 0
     if fast_slab { g_fast = g }

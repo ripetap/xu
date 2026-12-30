@@ -862,6 +862,11 @@ pub fn opt_coalesce_stack_arena_ex(f $&mir.MFn, allow_entry_128k bool, can_bss b
                 ii = ins.next
             }
         }
+        $any_safe := false
+        for sk in 1:(ncand + 1) {
+            if alloc_safe[sk] { any_safe = true  <- }
+        }
+        if !any_safe { << false }
     }
 
     // Strict escape audit across every instruction and terminator.

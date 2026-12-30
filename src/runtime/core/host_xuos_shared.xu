@@ -36,11 +36,6 @@ const XUOS_CRC32C_NIB [16]int = [
     0xC38D26C4, 0xD3D3E1AB, 0xE330A81A, 0xF36E6F75
 ]
 
-const XUOS_B64_STD_ENC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-const XUOS_B64_URL_ENC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-const XUOS_B64_STD_DEC = "                                           _   `UVWXYZ[\\]^       !\"#$%&'()*+,-./0123456789:      ;<=>?@ABCDEFGHIJKLMNOPQRST                                                                                                                                     "
-const XUOS_B64_URL_DEC = "                                           _ _ `UVWXYZ[\\]^       !\"#$%&'()*+,-./0123456789:    ` ;<=>?@ABCDEFGHIJKLMNOPQRST                                                                                                                                     "
-
 fn host_xuos() bool {
     << xu_target_os() == OS_XUOS
 }
@@ -596,47 +591,6 @@ pub fn xuos_b64_decode_strict_prefix(dst &string, src &string, nblocks int, is_u
         << -1
     }
     << b32 << 3
-}
-
-pub fn xuos_base64_encode(src &string, is_url bool, pad bool) string {
-    $alpha := XUOS_B64_STD_ENC
-    if is_url {
-        alpha = XUOS_B64_URL_ENC
-    }
-    << base64_encode(src, &alpha, pad)
-}
-
-pub fn xuos_base64_decode(src &string, is_url bool, out_ok $&bool) string {
-    n := src.len
-    if n == 0 {
-        *out_ok = true
-        << ""
-    }
-    $alpha := XUOS_B64_STD_DEC
-    if is_url {
-        alpha = XUOS_B64_URL_DEC
-    }
-    rem := n & 3
-    if rem == 1 {
-        *out_ok = false
-        << ""
-    }
-    $dec := ""
-    if rem == 2 {
-        padded2 := src + "=="
-        dec = base64_decode(&padded2, &alpha)
-    } else if rem == 3 {
-        padded1 := src + "="
-        dec = base64_decode(&padded1, &alpha)
-    } else {
-        dec = base64_decode(src, &alpha)
-    }
-    if dec.len == 0 {
-        *out_ok = false
-        << ""
-    }
-    *out_ok = true
-    << dec
 }
 
 pub fn xuos_adler32_update(d int, data &string) int {
@@ -1740,8 +1694,33 @@ pub fn gcm_xor_arr2_stream_ptr(dst_ptr int, src_ptr int, ks2 &[2]int, n int) {
     }
 }
 
-pub fn aes_enc_arr2_sw_fast(te &[]int, erk &[]int, rk &[]int, sbox &[256]u8, nr int, dst2 $&[2]int, src2 &[2]int) {
-    aes_enc_ptr_fast(desc_ptr(rt_addr(te)), desc_ptr(rt_addr(erk)), desc_ptr(rt_addr(rk)), rt_addr(sbox), nr, rt_addr(dst2), rt_addr(src2), true, true)
+pub fn flate_dist_to_sym_raw(distance int) int {
+    if distance <= 4 { << distance - 1 }
+    if distance <= 64 {
+        if distance <= 16 {
+            if distance <= 8 { << 4 + ((distance - 5) >> 1) }
+            << 6 + ((distance - 9) >> 2)
+        }
+        if distance <= 32 { << 8 + ((distance - 17) >> 3) }
+        << 10 + ((distance - 33) >> 4)
+    }
+    if distance <= 1024 {
+        if distance <= 256 {
+            if distance <= 128 { << 12 + ((distance - 65) >> 5) }
+            << 14 + ((distance - 129) >> 6)
+        }
+        if distance <= 512 { << 16 + ((distance - 257) >> 7) }
+        << 18 + ((distance - 513) >> 8)
+    }
+    if distance <= 4096 {
+        if distance <= 2048 { << 20 + ((distance - 1025) >> 9) }
+        << 22 + ((distance - 2049) >> 10)
+    }
+    if distance <= 16384 {
+        if distance <= 8192 { << 24 + ((distance - 4097) >> 11) }
+        << 26 + ((distance - 8193) >> 12)
+    }
+    << 28 + ((distance - 16385) >> 13)
 }
 
 pub fn xuos_ghash_pclmul_into_arr2(st2 $&[2]int, h2 &[2]int, aad_ptr int, alen int, ct_ptr int, clen int) {

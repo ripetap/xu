@@ -1266,7 +1266,7 @@ pub fn xml_unescape_fast(s &string, start_pos int, end_pos int) string {
     $df := rt_load(g + G_DEBUG_FREE * 8, 8)
     if df == 0 { df = debug_free_mode() }
     fast64 := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
-    fast_slab := fast64 && df == DEBUG_FREE_DISABLED && rt_load(g + G_MT_ACTIVE * 8, 8) == 0 && !is_esp_bare()
+    fast_slab := fast64 && df == DEBUG_FREE_DISABLED && !rt_mt_active() && !is_esp_bare()
     free_base := g + G_FREE * 8
     amp := xml_find_byte_inline(sp, start_pos, end_pos, 38)
     $out := ""
@@ -1345,7 +1345,7 @@ pub fn xml_next_token_fast(data &string, pos $&int, pending_end $&string, stack_
     $df := rt_load(g + G_DEBUG_FREE * 8, 8)
     if df == 0 { df = debug_free_mode() }
     fast64 := xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64
-    fast_slab := fast64 && df == DEBUG_FREE_DISABLED && rt_load(g + G_MT_ACTIVE * 8, 8) == 0 && !is_esp_bare()
+    fast_slab := fast64 && df == DEBUG_FREE_DISABLED && !rt_mt_active() && !is_esp_bare()
     free_base := g + G_FREE * 8
 
     sp := str_ptr(data)

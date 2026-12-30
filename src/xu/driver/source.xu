@@ -247,11 +247,19 @@ fn any_path_seen(paths &[]string, seen &ds.StrMap) bool {
 
 fn is_core_crypto_file(path &string) bool {
     bn := filepath.base(path)
-    << bn == "host_xuos_crypto.xu" || bn == "host_xuos_crypto_consts.xu" || bn == "host_crypto_sw.xu"
+    << bn == "host_xuos_crypto.xu" || bn == "host_xuos_crypto_consts.xu" || bn == "host_crypto_sw.xu" || bn == "md5.xu"
 }
 
 fn is_core_doc_file(path &string) bool {
     << filepath.base(path) == "fast_doc.xu"
+}
+
+fn is_core_codecs_file(path &string) bool {
+    << filepath.base(path) == "base64.xu"
+}
+
+fn is_core_iface_file(path &string) bool {
+    << filepath.base(path) == "host_iface.xu"
 }
 
 fn is_core_file_excluded_for_os(path &string, tgt_os_code int, tgt_arch_code int) bool {
@@ -290,12 +298,17 @@ fn is_core_file_excluded_for_os(path &string, tgt_os_code int, tgt_arch_code int
             << true
         }
     }
+    if tgt_arch_code != target.ARCH_THUMB && tgt_arch_code != target.ARCH_RISCV32 && tgt_arch_code != target.ARCH_XTENSA {
+        if bn == "softfloat.xu" {
+            << true
+        }
+    }
     << false
 }
 
 // Core files can be loaded together or split into separately cached shards.
 fn is_runtime_core_pkg(name &string) bool {
-    << *name == "runtime/core" || *name == "runtime/core_crypto" || *name == "runtime/core_doc"
+    << *name == "runtime/core" || *name == "runtime/core_crypto" || *name == "runtime/core_doc" || *name == "runtime/core_codecs" || *name == "runtime/core_iface"
 }
 
 fn queue_core_shard(
@@ -320,9 +333,13 @@ fn maybe_queue_core_shards_for_import(
     allow_doc_from_core_imp bool,
     core_crypto_paths &[]string,
     core_doc_paths &[]string,
+    core_codecs_paths &[]string,
+    core_iface_paths &[]string,
     ast_enabled bool,
     core_crypto_queued $&bool,
     core_doc_queued $&bool,
+    core_codecs_queued $&bool,
+    core_iface_queued $&bool,
     work $&[]SourceInput,
     seen_files $&ds.StrMap
 ) {
@@ -331,7 +348,10 @@ fn maybe_queue_core_shards_for_import(
         *imp == "runtime" ||
         *imp == "runtime/core" ||
         str_starts_with(imp, "crypto/") ||
-        str_starts_with(imp, "hash/")
+        str_starts_with(imp, "hash/") ||
+        *imp == "compress/lz4" ||
+        *imp == "compress/zstd" ||
+        *imp == "image/webp"
     ) {
         *core_crypto_queued = true
         queue_core_shard("runtime/core_crypto", core_crypto_paths, ast_enabled, work, seen_files)
@@ -343,6 +363,30 @@ fn maybe_queue_core_shards_for_import(
     ) {
         *core_doc_queued = true
         queue_core_shard("runtime/core_doc", core_doc_paths, ast_enabled, work, seen_files)
+    }
+    if !*core_codecs_queued && (
+        *imp == "runtime" ||
+        *imp == "runtime/core" ||
+        str_starts_with(imp, "compress/") ||
+        *imp == "encoding/base64" ||
+        *imp == "regexp" ||
+        *imp == "xu/sym"
+    ) {
+        *core_codecs_queued = true
+        queue_core_shard("runtime/core_codecs", core_codecs_paths, ast_enabled, work, seen_files)
+    }
+    if !*core_iface_queued && (
+        *imp == "runtime" ||
+        *imp == "runtime/core" ||
+        *imp == "os" ||
+        *imp == "net" ||
+        str_starts_with(imp, "net/") ||
+        str_starts_with(imp, "crypto/") ||
+        str_starts_with(imp, "image/") ||
+        *imp == "unicode/utf16"
+    ) {
+        *core_iface_queued = true
+        queue_core_shard("runtime/core_iface", core_iface_paths, ast_enabled, work, seen_files)
     }
 }
 
@@ -861,8 +905,12 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
     }
     $core_crypto_paths := []string{}
     $core_doc_paths := []string{}
+    $core_codecs_paths := []string{}
+    $core_iface_paths := []string{}
     $core_crypto_queued := false
     $core_doc_queued := false
+    $core_codecs_queued := false
+    $core_iface_queued := false
     allow_runtime_pkg := (tgt_os_code != target.OS_NONE && tgt_os_code != target.OS_UEFI && tgt_os_code != target.OS_XUOS) || xuos_hosted || is_mcu32
     if link_core && allow_runtime_pkg {
         core := "runtime/core"
@@ -881,6 +929,10 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                 core_crypto_paths.push(*p_item + "")
             } else if is_core_doc_file(p_item) {
                 core_doc_paths.push(*p_item + "")
+            } else if is_core_codecs_file(p_item) {
+                core_codecs_paths.push(*p_item + "")
+            } else if is_core_iface_file(p_item) {
+                core_iface_paths.push(*p_item + "")
             } else {
                 core_base_paths.push(*p_item + "")
             }
@@ -894,6 +946,10 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
         if tgt_os_code == target.OS_XUOS {
             core_crypto_queued = true
             queue_core_shard("runtime/core_crypto", &core_crypto_paths, ast_cache.enabled, $&work, $&seen_files)
+            core_codecs_queued = true
+            queue_core_shard("runtime/core_codecs", &core_codecs_paths, ast_cache.enabled, $&work, $&seen_files)
+            core_iface_queued = true
+            queue_core_shard("runtime/core_iface", &core_iface_paths, ast_cache.enabled, $&work, $&seen_files)
         }
     }
     if xacp_port >= 0 {
@@ -928,7 +984,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
             allow_doc_imp := work[i].pkg_name != "runtime" && work[i].pkg_name != "runtime_algo"
             for j in 0:pkg_imports.len {
                 imp := pkg_imports[j] + ""
-                maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
+                maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, &core_codecs_paths, &core_iface_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&core_codecs_queued, $&core_iface_queued, $&work, $&seen_files)
                 if seen_pkgs.lookup(&imp) < 0 {
                     seen_pkgs.put(~imp, 1)
                     native_index := requirements.native_imports.lookup(&imp)
@@ -983,7 +1039,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
                 allow_doc_imp := parsed.module_id != "runtime"
                 for j in 0:parsed.imports.len {
                     imp := ~parsed.imports[j]
-                    maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
+                    maybe_queue_core_shards_for_import(&imp, from_core, allow_doc_imp, &core_crypto_paths, &core_doc_paths, &core_codecs_paths, &core_iface_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&core_codecs_queued, $&core_iface_queued, $&work, $&seen_files)
                     if seen_pkgs.lookup(&imp) < 0 {
                         seen_pkgs.put(~imp, 1)
                         native_index := requirements.native_imports.lookup(&imp)
@@ -1024,7 +1080,7 @@ fn load_unit_cfg_core(files &[]string, count int, code int, link_core bool, xacp
             $paths := []string{}
             if pkgmgr.resolve_package_files(&runtime, &stdlib, $&paths) {
                 if force_runtime {
-                    maybe_queue_core_shards_for_import(&runtime, false, false, &core_crypto_paths, &core_doc_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&work, $&seen_files)
+                    maybe_queue_core_shards_for_import(&runtime, false, false, &core_crypto_paths, &core_doc_paths, &core_codecs_paths, &core_iface_paths, ast_cache.enabled, $&core_crypto_queued, $&core_doc_queued, $&core_codecs_queued, $&core_iface_queued, $&work, $&seen_files)
                     if ast_cache.enabled {
                         queue_stdlib_pkg(&runtime, &paths, $&work, $&seen_files, stdlib_mods)
                     } else {

@@ -211,6 +211,7 @@ pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.S
         a64_prepare_idx(f, &ra, &uses, $&idx_mode, $&idx_opc, $&idx_base, $&idx_off, $&idx_shift)
         a64_prepare_select(f, &ra, &uses, $&idx_mode, $&sel_mod_kind, $&sel_mod_side, $&sel_mod_src)
         a64_prepare_post_idx_all(f, &fr, &ra, &uses, &idx_mode, $&post_step, $&post_adj, $&post_skip)
+        a64_prepare_vpack_elem(f, &ra, &uses, $&idx_mode)
         for _ in 0:f.temps.len { def_ii.push(-1) }
         for bi2 in 0:f.blocks.len {
             $dii := f.blocks[bi2].head
@@ -576,6 +577,11 @@ pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.S
             } else if pk == 9 || pk == 10 || pk == 11 || pk == 12 {
                 nx := ~f.instrs[ins.next]
                 if nx.a >= 0 && nx.a < uses.len && uses[nx.a] == 0 {
+                    paired = ins.next
+                    ii = ins.next
+                    ->
+                }
+                if (pk == 9 || pk == 10) && a64_try_vfma_elem(cb, f, &fr, &ra, &uses, bi, ii, ins.next) {
                     paired = ins.next
                     ii = ins.next
                     ->

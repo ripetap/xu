@@ -542,44 +542,6 @@ fn p16_rotl32(x int, r int) int {
 
 // ----- 1. SHA-1 Kernels -----
 
-fn sha1_hex40_into_buf(buf int, st5 &[5]int) {
-    sp := rt_addr(st5)
-    if xu_target_arch() == ARCH_ARM64 || xu_target_arch() == ARCH_X64 {
-        for i in 0:5 {
-            v := bswap32_u(rt_load(sp + (i << 3), 8))
-            rt_store(buf + (i << 3), 8, md5_hex_word(v))
-        }
-    } else {
-        digits := MD5_HEX
-        hexp := str_ptr(&digits)
-        for i in 0:5 {
-            v := bswap32_u(rt_load(sp + (i << 3), 8))
-            md5_store_hex_bytes(buf + (i << 3), hexp, v)
-        }
-    }
-    rt_store(buf + 40, 1, 0)
-}
-
-pub fn sha1_can_reuse_owned40(s &string) bool {
-    << md5_can_reuse_owned32(s)
-}
-
-pub fn sha1_write_hex_owned40(s $&string, st5 &[5]int) {
-    d := rt_addr(s)
-    ptr := desc_ptr(d)
-    sha1_hex40_into_buf(ptr, st5)
-    rt_store(d + 8, 8, 40)
-    rt_store(d + 16, 8, block_cap_for_need(ptr, 40))
-}
-
-pub fn sha1_encode_hex40(st5 &[5]int) string {
-    buf := alloc_small_unzeroed(41)
-    sha1_hex40_into_buf(buf, st5)
-    $out := ""
-    set_desc(rt_addr($&out), buf, 40, block_cap_for_need(buf, 40))
-    << out
-}
-
 pub fn sha1_encode_raw20(st5 &[5]int) string {
     $out := make_string_unzeroed(20)
     dp := str_ptr(&out)

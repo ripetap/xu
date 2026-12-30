@@ -954,3 +954,40 @@ fn slp_fma_collect_sink_tail(
     }
     << true
 }
+
+// Return true if pairing `(u0, u1)` (both BIN_FMUL) into a 128-bit vector multiply
+// with lane extracts would prevent backend scalar FMA fusion (`fmadd` / `vfmadd231sd`)
+// into single-use same-block `BIN_FADD`/`BIN_FSUB` consumers.
+fn slp_pair_breaks_scalar_fma(
+    f &mir.MFn,
+    bi int,
+    use_cnt &[]int,
+    seg_iis &[]int,
+    seg_lo int,
+    seg_hi int,
+    u0 int,
+    u1 int
+) bool {
+    if f.instrs[u0].b != mir.BIN_FMUL || f.instrs[u1].b != mir.BIN_FMUL {
+        << false
+    }
+    a0 := f.instrs[u0].a
+    a1 := f.instrs[u1].a
+    if a0 < 0 || a1 < 0 || a0 >= use_cnt.len || a1 >= use_cnt.len {
+        << false
+    }
+    if use_cnt[a0] != 1 || use_cnt[a1] != 1 {
+        << false
+    }
+    $c0_fma := false
+    $c1_fma := false
+    for pk in seg_lo:(seg_hi + 1) {
+        sii := seg_iis[pk]
+        ins := &f.instrs[sii]
+        if ins.kind == mir.MI_BIN && (ins.b == mir.BIN_FADD || ins.b == mir.BIN_FSUB) {
+            if ins.c == a0 || ins.d == a0 { c0_fma = true }
+            if ins.c == a1 || ins.d == a1 { c1_fma = true }
+        }
+    }
+    << c0_fma && c1_fma
+}

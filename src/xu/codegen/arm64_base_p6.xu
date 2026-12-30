@@ -528,3 +528,196 @@ fn a64_is_u32_zext(f &mir.MFn, def_cnt &[]int, def_ii &[]int, v int) bool {
     }
     << false
 }
+
+// Emit ARMv8.0-A AdvSIMD vector-by-element FMUL/FMLA/FMLS when one operand of
+// `MI_VBIN128` (`BIN_FMUL`, optionally fused with `BIN_FADD`/`BIN_FSUB`) is a
+// same-block `MI_VPACK128` scalar broadcast (`d == 0`) from an FP vector register,
+// eliminating the preceding `dup.2d` instruction.
+fn a64_find_vpack_scalar_elem_ex(f &mir.MFn, ra &RaInfo, bi int, target_ii int, v_t int, out_vreg $&int, out_def_ii $&int) bool {
+    if v_t < 0 || v_t >= ra.temp_reg.len { << false }
+    $ii := f.blocks[bi].head
+    $def_ii := -1
+    $def_src := -1
+    $def_cnt := 0
+    while ii >= 0 && ii != target_ii {
+        ins := &f.instrs[ii]
+        if a64_defines(ins.kind) && ins.a == v_t {
+            def_cnt += 1
+            if ins.kind == mir.MI_VPACK128 && ins.d == 0 && ins.b >= 0 {
+                def_ii = ii
+                def_src = ins.b
+            } else {
+                def_ii = -1
+            }
+        }
+        ii = ins.next
+    }
+    if def_cnt != 1 || def_ii < 0 || def_src < 0 { << false }
+    sreg := a64_temp_reg(ra, def_src)
+    // Require elem_reg >= 3 (v3..v31) so scratch regs v0/v1/v2 never collide.
+    if sreg < 35 { << false }
+    elem_reg := sreg - 32
+    // Verify `def_src` and its register are not overwritten between `def_ii` and `target_ii`.
+    $wi := f.instrs[def_ii].next
+    while wi >= 0 && wi != target_ii {
+        wins := &f.instrs[wi]
+        if a64_defines(wins.kind) && wins.a >= 0 {
+            if wins.a == def_src || a64_temp_reg(ra, wins.a) == sreg {
+                << false
+            }
+        }
+        if wins.kind == mir.MI_STORE_LOCAL && wins.a >= 0 && wins.a < ra.local_reg.len && ra.local_reg[wins.a] == sreg {
+            << false
+        }
+        if wins.kind == mir.MI_ASM {
+            << false
+        }
+        if a64_is_clobber_call(f, wins) && (elem_reg < 8 || elem_reg >= 16) {
+            << false
+        }
+        wi = wins.next
+    }
+    if wi != target_ii { << false }
+    *out_vreg = elem_reg
+    *out_def_ii = def_ii
+    << true
+}
+
+fn a64_find_vpack_scalar_elem(f &mir.MFn, ra &RaInfo, bi int, target_ii int, v_t int, out_vreg $&int) bool {
+    $def_ii := -1
+    << a64_find_vpack_scalar_elem_ex(f, ra, bi, target_ii, v_t, out_vreg, $&def_ii)
+}
+
+// Mark `MI_VPACK128` (`d == 0`) broadcasts whose every consumer in the function
+// is a `BIN_FMUL` (standalone or fused `fmla`/`fmls`) that will emit the indexed
+// vector-by-element form, eliminating the dead `dup.2d`.
+fn a64_prepare_vpack_elem(f &mir.MFn, ra &RaInfo, uses &[]int, idx_mode $&[]int) {
+    ni := f.instrs.len
+    $vpack_elide_cnt := []int{}
+    $vpack_vt := []int{}
+    for _ in 0:ni {
+        vpack_elide_cnt.push(0)
+        vpack_vt.push(-1)
+    }
+    for bi in 0:f.blocks.len {
+        $ii := f.blocks[bi].head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            if ins.kind == mir.MI_VBIN128 && ins.b == mir.BIN_FMUL &&
+               ins.c >= 0 && ins.d >= 0 && ins.c != ins.d &&
+               (ii >= idx_mode.len || idx_mode[ii] == 0) {
+                $nx_ok := true
+                nx_i := ins.next
+                if nx_i >= 0 && f.instrs[nx_i].kind == mir.MI_VBIN128 {
+                    nx := &f.instrs[nx_i]
+                    if nx.c < 0 || nx.d < 0 { nx_ok = false }
+                }
+                if nx_ok {
+                    $elem_reg := -1
+                    $dii := -1
+                    $vt := -1
+                    if a64_find_vpack_scalar_elem_ex(f, ra, bi, ii, ins.d, $&elem_reg, $&dii) {
+                        vt = ins.d
+                    } else if a64_find_vpack_scalar_elem_ex(f, ra, bi, ii, ins.c, $&elem_reg, $&dii) {
+                        vt = ins.c
+                    }
+                    if vt >= 0 && dii >= 0 && dii < ni &&
+                       dii < idx_mode.len && idx_mode[dii] == 0 {
+                        vpack_elide_cnt[dii] = vpack_elide_cnt[dii] + 1
+                        vpack_vt[dii] = vt
+                    }
+                }
+            }
+            ii = ins.next
+        }
+    }
+    for dii in 0:ni {
+        cnt := vpack_elide_cnt[dii]
+        vt := vpack_vt[dii]
+        if cnt > 0 && vt >= 0 && vt < uses.len && cnt == uses[vt] &&
+           dii < idx_mode.len && idx_mode[dii] == 0 {
+            idx_mode[dii] = 1
+        }
+    }
+}
+
+// Encode AdvSIMD vector-by-element for 2D lanes (`H:L:M = 0:0:0` -> D[0]):
+//   op_kind 0: fmla.2d vd, vn, vm[0]  (0x4FC01000)
+//   op_kind 1: fmls.2d vd, vn, vm[0]  (0x4FC05000)
+//   op_kind 2: fmul.2d vd, vn, vm[0]  (0x4FC09000)
+// Note: ARM64 encoded field Rm[20:16] is 5 bits, so all V0..V31 are valid for .D[0]!
+fn a64_emit_vfma_elem_2d(cb $&mc.CodeBuffer, op_kind int, vd int, vn int, vm int) {
+    $opc := 0x4FC01000
+    if op_kind == 1 { opc = 0x4FC05000 }
+    else if op_kind == 2 { opc = 0x4FC09000 }
+    e32(cb, opc | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+}
+
+fn a64_try_vfma_elem(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, uses &[]int, bi int, ii int, nx_ii int) bool {
+    if nx_ii < 0 { << false }
+    ins := &f.instrs[ii]
+    nx := &f.instrs[nx_ii]
+    if ins.kind != mir.MI_VBIN128 || nx.kind != mir.MI_VBIN128 || ins.b != mir.BIN_FMUL { << false }
+    if ins.c < 0 || ins.d < 0 || ins.c == ins.d { << false }
+    t_mul := ins.a
+    if t_mul < 0 || t_mul >= uses.len || uses[t_mul] != 1 { << false }
+    if nx.c == nx.d { << false }
+    $op_kind := -1
+    $t_acc := -1
+    if nx.b == mir.BIN_FADD && (nx.c == t_mul || nx.d == t_mul) {
+        op_kind = 0
+        if nx.c == t_mul { t_acc = nx.d } else { t_acc = nx.c }
+    } else if nx.b == mir.BIN_FSUB && nx.d == t_mul {
+        op_kind = 1
+        t_acc = nx.c
+    } else {
+        << false
+    }
+    if t_acc < 0 { << false }
+    $vn_t := -1
+    $elem_reg := -1
+    if a64_find_vpack_scalar_elem(f, ra, bi, ii, ins.d, $&elem_reg) {
+        vn_t = ins.c
+    } else if a64_find_vpack_scalar_elem(f, ra, bi, ii, ins.c, $&elem_reg) {
+        vn_t = ins.d
+    } else {
+        << false
+    }
+    vn := a64_vsrc(cb, fr, ra, vn_t, 0)
+    vd := a64_vdst(ra, nx.a, 2)
+    $work := vd
+    if vd == vn || vd == elem_reg {
+        work = 2
+    }
+    va := a64_vsrc(cb, fr, ra, t_acc, work)
+    if va != work {
+        a64_qmov(cb, work, va)
+    }
+    a64_emit_vfma_elem_2d(cb, op_kind, work, vn, elem_reg)
+    if work != vd {
+        a64_qmov(cb, vd, work)
+    }
+    a64_vput(cb, fr, ra, nx.a, vd)
+    << true
+}
+
+fn a64_try_vfmul_elem(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, bi int, ii int) bool {
+    ins := &f.instrs[ii]
+    if ins.kind != mir.MI_VBIN128 || ins.b != mir.BIN_FMUL || ins.c < 0 || ins.d < 0 || ins.c == ins.d {
+        << false
+    }
+    $vn_t := -1
+    $elem_reg := -1
+    if a64_find_vpack_scalar_elem(f, ra, bi, ii, ins.d, $&elem_reg) {
+        vn_t = ins.c
+    } else if a64_find_vpack_scalar_elem(f, ra, bi, ii, ins.c, $&elem_reg) {
+        vn_t = ins.d
+    } else {
+        << false
+    }
+    vn := a64_vsrc(cb, fr, ra, vn_t, 0)
+    vd := a64_vdst(ra, ins.a, 2)
+    a64_emit_vfma_elem_2d(cb, 2, vd, vn, elem_reg)
+    a64_vput(cb, fr, ra, ins.a, vd)
+    << true
+}

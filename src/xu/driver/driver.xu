@@ -350,6 +350,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     } else if want_ifaces {
         chk.take_pkg_ifaces($&pkg_ifaces)
     }
+    chk = checker.Checker{}
     if want_ifaces && pkg_ifaces.len > 0 {
         os_nm := target.target_os_name(tgt_os)
         arch_nm := target.target_arch_name(tgt_arch)
