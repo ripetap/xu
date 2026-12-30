@@ -283,8 +283,10 @@ fn tv_prove_callee_sret_const(g &mir.MFn, want_off int, want_val int) bool {
     tv_build_single_defs(g, $&ndef, $&def_ii)
 
     $is_sret := []bool{}
+    $sret_off := []int{}
     $is_laddr := []bool{}
     is_sret.resize_zero(nt)
+    sret_off.resize_zero(nt)
     is_laddr.resize_zero(nt)
     for _ in 0:8 {
         $prog := false
@@ -294,16 +296,42 @@ fn tv_prove_callee_sret_const(g &mir.MFn, want_off int, want_val int) bool {
             ins := &g.instrs[dii]
             if ins.kind == mir.MI_LOAD_LOCAL && ins.b == 0 && ins.c == 0 && !is_sret[t] {
                 is_sret[t] = true
+                sret_off[t] = 0
                 prog = true
             } else if ins.kind == mir.MI_ADDR && ins.b >= g.nparams && !is_laddr[t] {
                 is_laddr[t] = true
                 prog = true
             } else if ins.kind == mir.MI_COPY && ins.b >= 0 && ins.b < nt {
-                if is_sret[ins.b] && !is_sret[t] { is_sret[t] = true  prog = true }
+                if is_sret[ins.b] && !is_sret[t] {
+                    is_sret[t] = true
+                    sret_off[t] = sret_off[ins.b]
+                    prog = true
+                }
                 if is_laddr[ins.b] && !is_laddr[t] { is_laddr[t] = true  prog = true }
-            } else if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD && ins.c >= 0 && ins.c < nt && is_laddr[ins.c] && !is_laddr[t] {
-                is_laddr[t] = true
-                prog = true
+            } else if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD {
+                if !is_sret[t] {
+                    cv := tv_peel_copy(g, &ndef, &def_ii, ins.c)
+                    dv := tv_peel_copy(g, &ndef, &def_ii, ins.d)
+                    if ins.c >= 0 && ins.c < nt && is_sret[ins.c] && dv <= -2 && (0 - dv - 2) < g.consts.len {
+                        koff := g.consts[0 - dv - 2]
+                        if koff >= 0 && sret_off[ins.c] + koff <= 1048576 {
+                            is_sret[t] = true
+                            sret_off[t] = sret_off[ins.c] + koff
+                            prog = true
+                        }
+                    } else if ins.d >= 0 && ins.d < nt && is_sret[ins.d] && cv <= -2 && (0 - cv - 2) < g.consts.len {
+                        koff := g.consts[0 - cv - 2]
+                        if koff >= 0 && sret_off[ins.d] + koff <= 1048576 {
+                            is_sret[t] = true
+                            sret_off[t] = sret_off[ins.d] + koff
+                            prog = true
+                        }
+                    }
+                }
+                if ins.c >= 0 && ins.c < nt && is_laddr[ins.c] && !is_laddr[t] {
+                    is_laddr[t] = true
+                    prog = true
+                }
             }
         }
         if !prog { <- }
@@ -335,8 +363,9 @@ fn tv_prove_callee_sret_const(g &mir.MFn, want_off int, want_val int) bool {
                 k := ins.kind
                 if k == mir.MI_STORE_PTR {
                     if ins.a >= 0 && ins.a < nt && is_sret[ins.a] {
+                        eff_off := sret_off[ins.a] + ins.c
                         w := tv_abs_width(ins.d)
-                        if w == 8 && ins.c == want_off {
+                        if w == 8 && eff_off == want_off {
                             bv := tv_peel_copy(g, &ndef, &def_ii, ins.b)
                             if bv <= -2 && (0 - bv - 2) < g.consts.len {
                                 cst = TV_LAT_CONST
@@ -346,7 +375,7 @@ fn tv_prove_callee_sret_const(g &mir.MFn, want_off int, want_val int) bool {
                             }
                         } else {
                             // Overlap or dynamic/unaligned store to .sret clobbers lattice
-                            if ins.c < want_off + 8 && ins.c + w > want_off {
+                            if eff_off < want_off + 8 && eff_off + w > want_off {
                                 cst = TV_LAT_TOP
                             }
                         }
@@ -401,6 +430,184 @@ fn tv_prove_callee_sret_const(g &mir.MFn, want_off int, want_val int) bool {
         }
     }
     << ret_cnt > 0
+}
+
+fn tv_sret_fwd_callee(
+    unit &mir.Mir,
+    lbl_idx &mir.LabelIndex,
+    fn_escaped &[]bool,
+    gi int
+) int {
+    g := &unit.fns[gi]
+    if g.is_pub || g.is_weak || g.is_exported || g.is_extern || g.is_naked || g.is_interrupt ||
+       fn_escaped[gi] || g.blocks.len == 0 || g.nparams < 1 ||
+       g.local_names.len == 0 || g.local_names[0] != ".sret" {
+        << -1
+    }
+    for ii in 0:g.instrs.len {
+        k := g.instrs[ii].kind
+        if (k == mir.MI_STORE_LOCAL && g.instrs[ii].a == 0) ||
+           (k == mir.MI_ADDR && g.instrs[ii].b == 0) {
+            << -1
+        }
+    }
+    nt := g.temps.len
+    nb := g.blocks.len
+    $ndef := []int{}
+    $def_ii := []int{}
+    tv_build_single_defs(g, $&ndef, $&def_ii)
+    $is_sret := []bool{}
+    $sret_off := []int{}
+    is_sret.resize_zero(nt)
+    sret_off.resize_zero(nt)
+    for _ in 0:8 {
+        $prog := false
+        for t in 0:nt {
+            if ndef[t] != 1 || def_ii[t] < 0 { -> }
+            dii := def_ii[t]
+            ins := &g.instrs[dii]
+            if ins.kind == mir.MI_LOAD_LOCAL && ins.b == 0 && ins.c == 0 && !is_sret[t] {
+                is_sret[t] = true
+                sret_off[t] = 0
+                prog = true
+            } else if ins.kind == mir.MI_COPY && ins.b >= 0 && ins.b < nt && is_sret[ins.b] && !is_sret[t] {
+                is_sret[t] = true
+                sret_off[t] = sret_off[ins.b]
+                prog = true
+            } else if ins.kind == mir.MI_BIN && ins.b == mir.BIN_ADD && !is_sret[t] {
+                cv := tv_peel_copy(g, &ndef, &def_ii, ins.c)
+                dv := tv_peel_copy(g, &ndef, &def_ii, ins.d)
+                if ins.c >= 0 && ins.c < nt && is_sret[ins.c] && dv <= -2 && (0 - dv - 2) < g.consts.len {
+                    koff := g.consts[0 - dv - 2]
+                    if koff >= 0 && sret_off[ins.c] + koff <= 1048576 {
+                        is_sret[t] = true
+                        sret_off[t] = sret_off[ins.c] + koff
+                        prog = true
+                    }
+                } else if ins.d >= 0 && ins.d < nt && is_sret[ins.d] && cv <= -2 && (0 - cv - 2) < g.consts.len {
+                    koff := g.consts[0 - cv - 2]
+                    if koff >= 0 && sret_off[ins.d] + koff <= 1048576 {
+                        is_sret[t] = true
+                        sret_off[t] = sret_off[ins.d] + koff
+                        prog = true
+                    }
+                }
+            }
+        }
+        if !prog { <- }
+    }
+    reach := tv_bfs_reachable(g)
+    $ret_bi := -1
+    $ret_cnt := 0
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        btk := g.blocks[bi].tkind
+        if btk == mir.TKIND_SWITCH { << -1 }
+        if btk == mir.TKIND_BRANCH || btk == mir.TKIND_RETURN {
+            bta := g.blocks[bi].ta
+            if bta >= 0 && bta < nt && is_sret[bta] { << -1 }
+        }
+        if btk == mir.TKIND_RETURN {
+            btb := g.blocks[bi].tb
+            if btb >= 0 && btb < nt && is_sret[btb] { << -1 }
+            ret_bi = bi
+            ret_cnt += 1
+        }
+    }
+    if ret_cnt != 1 || ret_bi < 0 { << -1 }
+    $fwd_call_ii := -1
+    for bi in 0:nb {
+        if !reach[bi] { -> }
+        $fii := g.blocks[bi].head
+        while fii >= 0 {
+            fins := &g.instrs[fii]
+            fk := fins.kind
+            if fk == mir.MI_LOAD_LOCAL {
+                if fins.b == 0 && fins.c == 0 && (fins.a < 0 || fins.a >= nt || ndef[fins.a] != 1) {
+                    << -1
+                }
+            } else if fk == mir.MI_COPY {
+                if fins.b >= 0 && fins.b < nt && is_sret[fins.b] && (fins.a < 0 || fins.a >= nt || !is_sret[fins.a]) {
+                    << -1
+                }
+            } else if fk == mir.MI_CALL {
+                $fap := fins.c
+                $fai := 0
+                while fap >= 0 && fap < g.margs.len {
+                    fav := g.margs[fap].v
+                    if fav >= 0 && fav < nt && is_sret[fav] {
+                        if bi != ret_bi || fai != 0 || fwd_call_ii >= 0 || sret_off[fav] != 0 {
+                            << -1
+                        }
+                        fwd_call_ii = fii
+                    }
+                    fai += 1
+                    fap = g.margs[fap].next
+                }
+            } else if fk == mir.MI_STORE_LOCAL {
+                if fins.b >= 0 && fins.b < nt && is_sret[fins.b] { << -1 }
+            } else if fk == mir.MI_LOAD_PTR {
+                if fins.b >= 0 && fins.b < nt && is_sret[fins.b] { << -1 }
+            } else if fk == mir.MI_STORE_PTR || fk == mir.MI_VSTORE128 {
+                if (fins.a >= 0 && fins.a < nt && is_sret[fins.a]) ||
+                   (fins.b >= 0 && fins.b < nt && is_sret[fins.b]) {
+                    << -1
+                }
+            } else if fk == mir.MI_BIN {
+                if (fins.c >= 0 && fins.c < nt && is_sret[fins.c]) ||
+                   (fins.d >= 0 && fins.d < nt && is_sret[fins.d]) {
+                    << -1
+                }
+            } else if fk == mir.MI_UN {
+                if fins.c >= 0 && fins.c < nt && is_sret[fins.c] { << -1 }
+            } else if fk == mir.MI_CALL_IND || fk == mir.MI_ASM || fk == mir.MI_VOLATILE_STORE {
+                if bi == ret_bi && fwd_call_ii >= 0 { << -1 }
+            }
+            fii = fins.next
+        }
+    }
+    if fwd_call_ii < 0 { << -1 }
+    // Ensure no post-call stores, calls, or asm intervene before TKIND_RETURN.
+    $pjj := g.instrs[fwd_call_ii].next
+    while pjj >= 0 {
+        rins := &g.instrs[pjj]
+        rk := rins.kind
+        if (rk == mir.MI_CALL && !mir.mfn_sval_eq(g, rins.sym, rtabi.RT_FREE_OWNED)) ||
+           rk == mir.MI_CALL_IND || rk == mir.MI_ASM ||
+           rk == mir.MI_STORE_PTR || rk == mir.MI_VSTORE128 || rk == mir.MI_VOLATILE_STORE {
+            << -1
+        }
+        pjj = rins.next
+    }
+    tfi := lbl_idx.get(mir.mfn_sval_ref(g, g.instrs[fwd_call_ii].sym))
+    if tfi < 0 || tfi == gi || tfi >= unit.fns.len || fn_escaped[tfi] { << -1 }
+    << tfi
+}
+
+fn tv_prove_callee_sret_const_unit(
+    unit &mir.Mir,
+    lbl_idx &mir.LabelIndex,
+    fn_escaped &[]bool,
+    callee_fi int,
+    want_off int,
+    want_val int
+) bool {
+    $cur := callee_fi
+    $seen := []int{}
+    for _ in 0:9 {
+        if cur < 0 || cur >= unit.fns.len || fn_escaped[cur] { << false }
+        for si in 0:seen.len {
+            if seen[si] == cur { << false }
+        }
+        seen.push(cur)
+        if tv_prove_callee_sret_const(&unit.fns[cur], want_off, want_val) {
+            << true
+        }
+        nxt := tv_sret_fwd_callee(unit, lbl_idx, fn_escaped, cur)
+        if nxt < 0 { << false }
+        cur = nxt
+    }
+    << false
 }
 
 pub fn tv_verify_sret_unit(
@@ -534,7 +741,7 @@ pub fn tv_verify_sret_unit(
             tv_push_err(errs, "sret", f, "bb" + str(bi) + " instr " + str(jj) + " folded .sret load from escaped or unknown callee")
             << false
         }
-        if !tv_prove_callee_sret_const(&unit.fns[callee_fi], want_off, folded_val) {
+        if !tv_prove_callee_sret_const_unit(unit, &lbl_idx, &fn_escaped, callee_fi, want_off, folded_val) {
             tv_push_err(
                 errs,
                 "sret",
