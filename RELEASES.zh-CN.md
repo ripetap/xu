@@ -6,6 +6,25 @@
 
 ---
 
+## Xu 0.21.7
+
+汇总自 `v0.21.4` 以来的全部优化与修复（涵盖 `0.21.5`、`0.21.6` 与 `0.21.7`）：
+
+- **MIR 优化、代码生成与 4×32 常量打包 SLP**：
+  - 修复过程间临时切片死存储消除的来源追踪（`src/xu/opt/opt_local_ro_buf.xu` 中 `dss_caller_local_unread`），拆分为三阶段描述符/缓冲区不动点收敛，严格校验 `[desc+0]` 存储来源并拒绝栈 arena 子指针。
+  - 扩展 4×32 SLP 匹配（`src/xu/opt/opt_slp_v32.xu` 中 `SlpSide4x32` `kind = 3`），在只读常量传播折叠常量切片元素后仍可通过 `MI_VPACK128`（`d = 1`）打包 4 个不同的 32 位立即数。
+  - 在无调用外层循环嵌套内跳过内层局部拆分（`src/xu/opt/opt_fuse.xu`），将零起始递增循环下界守卫由 `-2^62` 简化为 `0`（`src/xu/opt/opt_loop.xu`），并为融合 `MI_VBIN128` FMA 寄存器分配增加双源 `avoid_src2` 与 `vpack_src` 追踪（`src/xu/codegen/regalloc*.xu`）。
+- **编译速度、前端缓存与产物体积**：
+  - 加速 Linux 及跨平台前端惰性 AST 加载、类型检查热路径与 `fn_cache`/`ast_cache` 缓存路径（`src/xu/checker/checker.xu`、`src/xu/driver/{fn_cache,ast_cache}.xu`、`src/xu/ast/lazy_body.xu`、`src/internal/toolpath/mod.xu`），并在 `fn_cache_root_dir()` 增加可写用户缓存回退。
+  - 将 `want_ifaces` 与 `--timings` 解耦（`src/xu/driver/driver.xu`），在 `opt_push_coalesce_ex` 增加 `O(N)` 预过滤（`src/xu/opt/opt_loop_push_coalesce.xu`），将 752 行软件密码学/ML-KEM 例程从 `src/runtime/core/host.xu` 拆出至按需加载的 `src/runtime/core/host_crypto_sw.xu`，并启用单线程 `rt_mt_active()` 与 `ui_host_linked` 死代码裁剪。
+- **运行时内存安全与并发加固**：
+  - 将 `G_MT_ACTIVE` 升级为原子引用计数，覆盖 M:N 调度器（`src/runtime/core/{core,sched,sched_os}.xu`）、`sync/pool`（`src/sync/pool/mod.xu`）及 C FFI 闭包（`src/runtime/core/ffi.xu`、`src/xu/checker/checker.xu`、`src/xu/mir/helpers.xu`），消除 `ThreadPool` 或 C 回调与 `stop_scheduler()` 并存时的提前关闭竞态。
+  - 保证 `src/runtime/core/heap_release.xu` 中 `G_HEAP_LOCK` 解锁对称性，避免单个复用中等缓冲区频繁触发 `madvise` 缺页抖动，并将 macOS `release_medium_pages` 切换为优先 `MADV_FREE_REUSABLE`、回退 `MADV_FREE`（`heap_release.xu`、`sched_stack.xu`）。
+- **验证**：
+  - 通过 `Gen2 == Gen3` 自举不动点、`v0.21.4` 托管种子自举兼容验证、`check_compiler_layers.py`（`modules=38, edges=98, baseline_edges=0`、`src/xu=0/0`、`src/=3/3`）、`check_release_identity.py --require-cli`（`0.21.7`、`Gen3`）、`module_versions.py --check-release`、`verify_formal_pillars.py --quick`（`9/9`：Z3 单 Pass 翻译验证 `7/7` `unsat`、机器码差分 `3/3`、`@pcc` 标准库 `4/4`）、`safety_test`（93 负例 + 8 loud + 2 chan fail-loud + 4 chan/xu + 1 string-index）、`safety_escape_test`（21 负例 + 7 合法）、`safety_embedded`（`11/11`）、`memsafe-gate`（`154/154`，含 `F01`/`F02`）、`hardening_gate.sh --quick`、`make check-anti-overfit` 与 `make audit-anti-overfit`（354 目标、98 个 Pass 位于基线内、24 对扰动悬崖 0 退化 0 不一致）以及 `verify-gen3`（`programs_cross_check` `90/90`、`doc_test` PASS）。
+
+---
+
 ## Xu 0.21.4
 
 - **通用安装包打包器与共享应用更新模块**：

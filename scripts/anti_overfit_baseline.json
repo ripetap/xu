@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "snapshot_version": "0.21.4",
+  "snapshot_version": "0.21.7",
   "max_opt_passes": 98,
   "xu_fast_zero_hit_allowlist": [
     "bit_cond_xor",

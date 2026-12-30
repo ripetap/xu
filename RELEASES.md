@@ -6,6 +6,25 @@
 
 ---
 
+## Xu 0.21.7
+
+Includes all improvements accumulated since `v0.21.4` (`0.21.5`, `0.21.6`, and `0.21.7`):
+
+- **MIR Optimization, Codegen & 4×32 Constant-Pack SLP**:
+  - Fixed interprocedural scratch-slice DSE provenance tracking (`dss_caller_local_unread` in `src/xu/opt/opt_local_ro_buf.xu`) with 3-phase descriptor/backing-buffer convergence, validating `[desc+0]` stores and rejecting shared stack-arena sub-pointers.
+  - Extended 4×32 SLP matching (`SlpSide4x32` `kind = 3` in `src/xu/opt/opt_slp_v32.xu`) to pack distinct 32-bit immediate constants via `MI_VPACK128` (`d = 1`) after read-only constant propagation folds constant slice elements.
+  - Skipped splitting inner-loop locals in `opt_split_hot_loop_locals` when all external references stay inside a call-free enclosing loop nest (`src/xu/opt/opt_fuse.xu`), simplified zero-based count-up loop lower-bound guards from `-2^62` to `0` (`src/xu/opt/opt_loop.xu`), and added 2-source `avoid_src2` plus `vpack_src` tracking for fused `MI_VBIN128` FMA register allocation (`src/xu/codegen/regalloc*.xu`).
+- **Compile Speed, Front-End Caching & Binary Size**:
+  - Accelerated Linux and cross-platform front-end lazy AST loading, checker hot paths, and `fn_cache`/`ast_cache` paths (`src/xu/checker/checker.xu`, `src/xu/driver/{fn_cache,ast_cache}.xu`, `src/xu/ast/lazy_body.xu`, `src/internal/toolpath/mod.xu`), with a writable user-cache fallback in `fn_cache_root_dir()`.
+  - Decoupled `want_ifaces` from `--timings` (`src/xu/driver/driver.xu`), added `O(N)` pre-filters in `opt_push_coalesce_ex` (`src/xu/opt/opt_loop_push_coalesce.xu`), moved 752 lines of software crypto/ML-KEM routines from `src/runtime/core/host.xu` into on-demand `src/runtime/core/host_crypto_sw.xu`, and enabled single-threaded `rt_mt_active()` / `ui_host_linked` DFE pruning.
+- **Runtime Memory & Concurrency Hardening**:
+  - Converted `G_MT_ACTIVE` to an atomic refcount across the M:N scheduler (`src/runtime/core/{core,sched,sched_os}.xu`), `sync/pool` (`src/sync/pool/mod.xu`), and C FFI closures (`src/runtime/core/ffi.xu`, `src/xu/checker/checker.xu`, `src/xu/mir/helpers.xu`), eliminating premature MT-disable races when `ThreadPool` or C callbacks coexist with `stop_scheduler()`.
+  - Enforced symmetric `G_HEAP_LOCK` unlocking in `src/runtime/core/heap_release.xu`, avoided `madvise` page-fault thrashing on single recycled medium buffers, and switched macOS `release_medium_pages` to `MADV_FREE_REUSABLE` with `MADV_FREE` fallback (`heap_release.xu`, `sched_stack.xu`).
+- **Verification**:
+  - Verified `Gen2 == Gen3` self-host fixed point, `v0.21.4` hosted seed bootstrap compatibility, `check_compiler_layers.py` (`modules=38, edges=98, baseline_edges=0`, `src/xu=0/0`, `src/=3/3`), `check_release_identity.py --require-cli` (`0.21.7`, `Gen3`), `module_versions.py --check-release`, `verify_formal_pillars.py --quick` (`9/9`: Z3 single-pass TV `7/7` `unsat`, emitted machine-code diff `3/3`, `@pcc` stdlib `4/4`), `safety_test` (`93` negatives + `8` loud + `2` chan fail-loud + `4` chan/xu + `1` string-index), `safety_escape_test` (`21` negatives + `7` legal), `safety_embedded` (`11/11`), `memsafe-gate` (`154/154`, incl. `F01`/`F02`), `hardening_gate.sh --quick`, `make check-anti-overfit` & `make audit-anti-overfit` (`354` targets, `98` passes within baseline, `24` perturbation pairs, `0` cliffs, `0` equiv mismatches), and `verify-gen3` (`programs_cross_check` `90/90`, `doc_test` PASS).
+
+---
+
 ## Xu 0.21.4
 
 - **Universal Installer Packager & Shared App Updater**:
