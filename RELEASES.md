@@ -6,6 +6,24 @@
 
 ---
 
+## Xu 0.21.4
+
+- **Universal Installer Packager & Shared App Updater**:
+  - Added universal `XUPACK02` compressed cross-platform installer packager (`src/cmd/setup/pkg_archive.xu`, `REFERENCES.md`) and bash/zsh/fish shell completions for `xu setup` subcommands.
+  - Added shared `#app/updater` stdlib module (`src/app/updater/{host,install,stub,types}.xu`) and aligned `xu-update` (`src/cmd/update/`) to Contract v1.
+- **Compiler Performance, Modularization & Platform Hardening**:
+  - Preserved SROA and `.sret` VRP summaries across placement lowering and split `.sret` constant propagation out of `src/xu/opt/opt_local_const.xu` into `src/xu/opt/opt_sret_const_prop.xu` (`src/xu/` files `>2,000` lines kept at `0/0`).
+  - Simplified `src/xu/opt/` pipelines (`pipeline.xu`, `pm_par_mid.xu`, `pm_par_post.xu`, `opt_mir_util.xu`), retired dead `opt_layout.xu` / `opt_sroa.xu`, refined ARM64 NEON codegen (`arm64_base_p6.xu`, `arm64_base_stubs.xu`, `arm64_base_tail.xu`), and trimmed runtime footprint (`base64.xu`, `err.xu`, `host_crypto_sw.xu`, `host_xuos_shared.xu`).
+  - Tightened `scripts/anti_overfit_baseline.json` (`snapshot_version: "0.21.4"`, removed `const_stack_arr` from `xu_fast_zero_hit_allowlist`).
+  - Hardened cross-platform window scaling, cursor state, and Vulkan/D3D12 GPU teardown (`src/internal/platform/{bridge,linux_*,macos_*,windows_*}.xu`).
+- **Repository Namespace Migration**:
+  - Migrated GitHub organization references to `ripetap/*` (core language, toolchain, and infrastructure) and `nouoxu/*` (standalone apps/products), while preserving the `xu-language` VS Code extension package identifier.
+  - Added dual-layout sibling path discovery in `scripts/audit_pass_stats.py` and `scripts/companion_repos.py` and removed hardcoded workspace paths in `scripts/test_opt_guards.py` and `scripts/test_verified_*.py`.
+- **Verification**:
+  - Verified `Gen2 == Gen3` self-host fixed point, `check_compiler_layers.py` (`modules=38, edges=98, baseline_edges=0`, `src/xu=0/0`, `src/=3/3`, `exceptions=0`), `check_release_identity.py --require-cli` (`0.21.4`, `Gen3`), `module_versions.py --check-release` (`Module versions OK`), `make check-anti-overfit` & `make audit-anti-overfit` (354 targets, 98 passes within baseline, 24 perturbation pairs, 0 confirmed cliffs, 0 equiv mismatches), `test_app_updater.xu` (24/24), `test_setup_packager.py` (10/10), `test_opt_guards.py` (23/23), `test_gvn_frame_ranges.py`, `test_all_subcommands.py`, and `fixtures-gen3` (1209/1209, 1 skipped `lib_add`).
+
+---
+
 ## Xu 0.21.3
 
 - **Language, Ergonomics, Testing & Zero-Clang C FFI**:
@@ -338,7 +356,7 @@
   - Added zero-copy host GPU buffer binding, shared buffer pointers, `ComputePass.write_buffer`, and `Mapping.advise_dontneed`.
   - Added Abort Gate, $O(1)$ bulk detach, and split wake-up to `core/sync` `WaitQueue`.
 - **Standard Library & Companion Ecosystem**:
-  - Added `ByteSet`/`SearchValues`, `FrozenMap`/`FrozenSet`, `BytePipe`, `RefSpan`, comptime JSON/HTTP codec and static router, `IoStep`, `IndexedHeap`, and standalone `xu-language/xullm` integration for LLM inference/benchmarking scripts.
+  - Added `ByteSet`/`SearchValues`, `FrozenMap`/`FrozenSet`, `BytePipe`, `RefSpan`, comptime JSON/HTTP codec and static router, `IoStep`, `IndexedHeap`, and standalone `nouoxu/xullm` integration for LLM inference/benchmarking scripts.
 - **Optimizer & Codegen Rounds (R43–R53)**:
   - Implemented 16B `sret` two-register (`reg2`) ABI, page-convex LICM, IPA read-only argument promotion & borrow elision, POD slice lifecycle reuse, hot-leaf inline budgets, XOR tree factoring, mixed-struct & histogram slice narrowing, co-inductive and arena bounds-licensed VRP/BCE, `BIN_V32_SHUFFLE` SLP vector fusion, native `VF=16` `BIN_V16B_EQ` byte-equality count reduction emitters (`ARM64` `uaddlv` / `x86-64` `psadbw`), and Z3-backed dead-trap probes.
 - **Code Quality & Deduplication Audit (Waves 1–6)**:
@@ -583,7 +601,7 @@
 - **UI Hardening — Secret Input Rendering and Copying**:
   - `secret_input` now enables password mode, so a secret input renders masked on screen instead of showing its value in plaintext, and copying its content is disabled. The XACP `RAW` permission still reads the plaintext back as the protocol requires (`src/ui/widgets/screen_controls.xu`, `src/ui/widgets/screen_password.xu`).
 - **Repository Layout — Flattened Companion Examples**:
-  - The `xu-language/examples` repository was flattened (the `examples/` prefix removed) and gained the `baremetal`, `esp32`, `llm_engine`, `phone` and `xacp` examples migrated out of the core repository, which no longer ships an `examples/` directory. Companion resolution accepts both the flattened and the legacy layout (`scripts/companion_repos.py`).
+  - The `ripetap/examples` repository was flattened (the `examples/` prefix removed) and gained the `baremetal`, `esp32`, `llm_engine`, `phone` and `xacp` examples migrated out of the core repository, which no longer ships an `examples/` directory. Companion resolution accepts both the flattened and the legacy layout (`scripts/companion_repos.py`).
 
 ## Xu 0.16.2
 
@@ -606,7 +624,7 @@
 ## Xu 0.16.0
 
 - **Breaking Language Change — Top-of-File `const` Declaration Placement**:
-  - Enforced in the parser that module-level `const` declarations must appear above `fn`, `struct`, `enum`, `interface`, `impl`, and module-level `let` declarations, with clear diagnostics, updated `xu-lsp` support, `scripts/check_const_placement.py` enforcement, and companion repository updates (`xu-language/packages`) (PR #319).
+  - Enforced in the parser that module-level `const` declarations must appear above `fn`, `struct`, `enum`, `interface`, `impl`, and module-level `let` declarations, with clear diagnostics, updated `xu-lsp` support, `scripts/check_const_placement.py` enforcement, and companion repository updates (`ripetap/packages`) (PR #319).
 - **Compiler, MIR & Runtime Performance (Batches Q–T)**:
   - Landed lock-free MPMC channel rings, ARM64 30-FP register allocation and FP spill support, fanout-scored loop promotion, modular standalone M:N scheduler with lock-free `runq`/`gfree` and persistent netpoller, Stage-3 M:N I/O and wake/steal tuning (PR #313), and Windows 1 MiB guarded stack cache capping.
   - Added SLP multi-use DAG vectorization and forward chain climbing, bottom-tested loop BCE and parameter-slice scope LICM/BCE, cold-push loop helper inlining, and hardened `opt_ptr_sr` alias checks (PR #315), plus MT timer parking, BCE GVN, `xuobj` relocations (PR #314), FFI GOT offset isolation (`2048 -> 2560`), Loong64/RV64A atomics, POSIX `kqueue`/`signalfd` signals, and seeded map hashing.
@@ -619,7 +637,7 @@
 - **Standard Library Hardening, `#flag` Extensions & Documentation**:
   - Hardened and optimized `#crypto` (TLS/X.509/GMTLS/JWT/RSA/Ed25519/SM9/SHA3/Poly1305/GCM/PBKDF2), `#net`/`#http`/`#http2`/`#sql`, `#encoding`/`#compress`/`#archive`/`#image`/`#regexp`/`#text` (decompression-bomb & ReDoS guards, fast float/JSON/PNG/JPEG/CRC), `#os`/`#sync`/`#timer`/`#math`/`#tensor`, `#core`/`#embedded`/`#gpu`/`#ui` (WebView XSS, font layout, `ByteBuilder` buffer reservation), and XACP XUN v0.2.0-dev smokes (PR #310, PR #316).
   - Extended `#flag` with `allow_unknown`, colon fallback, repeatable string lists, ordered events, and `parse_from` (PR #312), and added academic paper references and acknowledgments to localized `README*.md` files.
-- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. Any module-level `const` declarations placed below `fn`/`struct`/`enum`/`interface`/`impl`/module `let` declarations must be moved to the top of the file. See also [Chinese release notes](https://github.com/xu-language/xu/blob/v0.16.0/RELEASES.zh-CN.md#xu-0160).
+- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. Any module-level `const` declarations placed below `fn`/`struct`/`enum`/`interface`/`impl`/module `let` declarations must be moved to the top of the file. See also [Chinese release notes](https://github.com/ripetap/xu/blob/v0.16.0/RELEASES.zh-CN.md#xu-0160).
 
 ## Xu 0.15.0
 
@@ -636,7 +654,7 @@
 - **Freestanding & OS Kernel Primitives (`#core`)**:
   - Added `#core/mmu`, `#core/backtrace`, `#core/net` (VirtIO PCI-Net, DHCP/TCP), `#core/disk`, `#core/sync` (`Semaphore`), GICv3, PSCI/SBI, PIE/RELRO helpers in `#core/elf`, BAR size/MSI-X decoding in `#core/pci`, and expanded `mem`/`crc`/`ds`/`alloc`/`fdt`/`uart`/`uefi`.
   - Gated x86-64/ARM64 `popcnt`/crypto instructions by target CPU features, fixed ARM64 `sti`, and added ARM64/RV64 MMU+IRQ bare-metal demos.
-- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. Any remaining code using legacy `or (err) { }` / `or >>` must migrate to `>>> (err) { }` / `>>>` (and use `>> expr` to throw errors). See also [Chinese release notes](https://github.com/xu-language/xu/blob/v0.15.0/RELEASES.zh-CN.md#xu-0150).
+- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. Any remaining code using legacy `or (err) { }` / `or >>` must migrate to `>>> (err) { }` / `>>>` (and use `>> expr` to throw errors). See also [Chinese release notes](https://github.com/ripetap/xu/blob/v0.15.0/RELEASES.zh-CN.md#xu-0150).
 
 ## Xu 0.14.4
 
@@ -647,7 +665,7 @@
   - Accounted for M:N `task_yield()` calls during `task_drain()` (`PARK_DRAIN_YIELD`) so background tasks idling only on external timers or I/O exit cleanly when `main` returns without starving active I/O peers or preemptive CPU loops.
 - **UI Widgets & Focus Semantics**:
   - Added `:focus-visible` (`is_focus_visible()`) semantics across `#ui/widgets` non-text controls (`Button`, `Tabs`, `Select`, `ListBox`, `Slider`, `Stepper`, `Scroll`, and composite wrappers) to distinguish pointer vs keyboard `ROUTE_FOCUS`, fixed segmented `Tabs` double focus rings, and aligned `button`/`checkbox` `focus_inset` (PR #304).
-- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/xu-language/xu/blob/v0.14.4/RELEASES.zh-CN.md#xu-0144).
+- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/ripetap/xu/blob/v0.14.4/RELEASES.zh-CN.md#xu-0144).
 
 ## Xu 0.14.3
 
@@ -666,7 +684,7 @@
   - Strengthened `xu doctor` SDK, desktop, and mobile phone diagnostics, hardened `#ui/phone` and `xu phone` P0–P3 mobile runtime/networking/IME/controls/CLI/assets, and updated ESP32 BLE HID / ESP-IDF CYD support.
 - **Release & Bootstrap Policy**:
   - Updated CI/release workflows (`release.yml`, `restore_product_seed.py`) so every release always seeds from the immediately preceding published release rather than a static version or cache, with one-time `>>>` syntax and runtime atomic bridging (`seed_error_syntax_bridge.py`) when bootstrapping from `v0.14.2`.
-- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/xu-language/xu/blob/v0.14.3/RELEASES.zh-CN.md#xu-0143).
+- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/ripetap/xu/blob/v0.14.3/RELEASES.zh-CN.md#xu-0143).
 
 ## Xu 0.14.2
 
@@ -682,14 +700,14 @@
 - **AI Inference, Tensor & GPU**:
   - Adds low-precision tensor storage and inference support (`src/tensor`: `float`, `quant`, `view`) plus P4K4 signed Q4/Q8 kernels, `M=12` GEMM, and paged SIMD attention (`src/xu/mir/ai`).
   - Expands GPU/SDL support (`R32_UINT`, MRT `begin_render_targets`, storage texture/buffer bindings, `draw_indirect`/`draw_indexed_indirect`, `dispatch_indirect`) and adds hostless `Screen`/`Context` support plus `TreeView` multi-selection and cursor tracking fixes in `#ui/widgets`.
-- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/xu-language/xu/blob/v0.14.2/RELEASES.zh-CN.md#xu-0142).
+- **Platforms & Upgrade**: Upgrade the compiler, standard library, and SDK tools together. See also [Chinese release notes](https://github.com/ripetap/xu/blob/v0.14.2/RELEASES.zh-CN.md#xu-0142).
 
 ## Xu 0.14.1
 
 - **AI inference**. The pure-Xu LLM example packs GGUF Q4_0 and Q8_0 weights into the internal P4K4 layout for grouped matrix-vector and matrix-matrix kernels. Its paged key/value cache supports batched prefill and autoregressive decoding. The example loads F32 Safetensors and supported Llama- and Qwen2-compatible GGUF models.
 - **Compiler**. Opt-in tensor fusion recognizes paged attention scores, scaled softmax and value accumulation. The compiler selects available scalar or SIMD kernel implementations by target. The optimizing pipeline also improves loop-invariant code motion, loop unrolling, global value numbering for direct calls, register coalescing and native code generation.
 - **Runtime and standard library**. Short string operations use faster paths. X25519 and modular exponentiation use optimized arithmetic. TLS 1.3 completes more supported handshake combinations, and the JSON parser checks node limits.
-- **Platforms and upgrade**. macOS SDK binaries and standalone installers are ad-hoc signed. The CLI signs temporary executables for native Apple Silicon runs and tests. Upgrade the compiler, standard library and SDK tools together. GGUF files keep their existing format and are packed in memory as they load. See the [technical release article](https://xulang.org/blog/xu-0-14-1) and [Chinese release notes](https://github.com/xu-language/xu/blob/v0.14.1/RELEASES.zh-CN.md#xu-0141).
+- **Platforms and upgrade**. macOS SDK binaries and standalone installers are ad-hoc signed. The CLI signs temporary executables for native Apple Silicon runs and tests. Upgrade the compiler, standard library and SDK tools together. GGUF files keep their existing format and are packed in memory as they load. See the [technical release article](https://xulang.org/blog/xu-0-14-1) and [Chinese release notes](https://github.com/ripetap/xu/blob/v0.14.1/RELEASES.zh-CN.md#xu-0141).
 
 ## Xu 0.14.0
 
@@ -988,8 +1006,8 @@ Stable release integrating the changes since 0.10.12. Upgrade the compiler, stan
 
 **Source migration:** legacy `mut name :=`, `let mut name: T = ...`, `mut &value` and `&mut T` syntax is removed. The parser rejects these spellings with H38 diagnostics. Use `$name :=` or `let $name: T = ...` for mutable bindings, `$&value` for writable borrows and `$&T` for writable reference types. LSP completions and highlighting follow the current syntax.
 
-- Compiler performance work ([#84](https://github.com/xu-language/xu/pull/84)) improves scan/carry vector pattern recognition, small-unit CFG inlining and single-byte string replacement.
-- Constant array literals receive independent owned storage, fixing shared SHA-256 workspace races that corrupted RSA-PSS and TLS verification on macOS x64 ([#78](https://github.com/xu-language/xu/pull/78)). Optimized interface calls also preserve coroutine context and live ARM64 scalar values, fixing SQL pool crashes.
+- Compiler performance work ([#84](https://github.com/ripetap/xu/pull/84)) improves scan/carry vector pattern recognition, small-unit CFG inlining and single-byte string replacement.
+- Constant array literals receive independent owned storage, fixing shared SHA-256 workspace races that corrupted RSA-PSS and TLS verification on macOS x64 ([#78](https://github.com/ripetap/xu/pull/78)). Optimized interface calls also preserve coroutine context and live ARM64 scalar values, fixing SQL pool crashes.
 - UI adds typed action dispatch by control ID, separates Screen appearance from event handling and includes split project sources in desktop builds. Chart expands to 30 series types; drawing gains affine transforms, geometry and path helpers, hit testing, text/image fitting and palettes. Menu hover and active items use contrasting accent colors across dark, light and high-contrast themes.
 - HTTP/2 TCP and TLS clients require complete responses and report truncation, resets, GOAWAY, malformed frames and resource limits as errors while preserving the received prefix. Frame handling, SETTINGS/PING acknowledgments and HPACK static status indexes are corrected; full HPACK and flow control remain outside the supported subset. HTTP adds ServeMux and reverse-proxy/dump helpers; WebSocket and HTTP upgrade support are expanded, with fallible errors propagated.
 - Standard library additions include HKDF, X25519 ECDH, PBKDF2, ChaCha20-Poly1305, CFB/OFB modes, `sync.Map`, `sync.Pool`, parallel-reader RWMutex, timezone/DST fallback, JSON `parse_max`, regexp character classes and subprocess stderr pipes. Basic TOML parsing and Zstandard raw/RLE block support are added, alongside tar and signal handling improvements.
@@ -1056,7 +1074,7 @@ Native Windows desktop packing explicitly launches the Git Bash/MSYS2 `sh` requi
 
 SDK workflows pin the corrected example sources and check the installed workshop alongside existing UI and service samples. Native installed-SDK checks cover macOS, Linux and Windows on ARM64/x64; these checks do not imply desktop GUI acceptance on every platform. Workshop GUI acceptance is on macOS ARM64. Canvas accessibility bridging, editor undo history and touch long-press remain documented limitations. LoongArch64 and RISC-V SDKs are cross-built.
 
-Published binary availability, source revisions and SHA-256 checksums are recorded in [GitHub Releases](https://github.com/xu-language/xu/releases).
+Published binary availability, source revisions and SHA-256 checksums are recorded in [GitHub Releases](https://github.com/ripetap/xu/releases).
 
 ## Xu 0.10.7 release
 
@@ -1066,7 +1084,7 @@ The online Bash and PowerShell installers delegate to this same native transacti
 
 Release SDKs are built and verified in a read-only CI job. A separate publication job uploads those exact verified files using the short-lived GitHub Actions token; it does not run the packaged tools or dependencies. All published tags and assets remain immutable.
 
-[Download Xu v0.10.7](https://github.com/xu-language/xu/releases/tag/v0.10.7). For old or partially installed SDKs, rerun the installation command on the [download page](https://xulang.org/download/).
+[Download Xu v0.10.7](https://github.com/ripetap/xu/releases/tag/v0.10.7). For old or partially installed SDKs, rerun the installation command on the [download page](https://xulang.org/download/).
 
 ## Xu 0.10.6 release
 
@@ -1078,7 +1096,7 @@ The full release also builds and includes the pinned VS Code extension VSIX (ext
 
 All 54 website-curated examples pass compilation with the corrected sources; SQLite examples require the native bridge described in their README. Compiler, tools and SDK manifests use 0.10.6. Install the full SDK to keep its components together.
 
-[Download Xu v0.10.6](https://github.com/xu-language/xu/releases/tag/v0.10.6). The original v0.10.5 tag and archives remain intact.
+[Download Xu v0.10.6](https://github.com/ripetap/xu/releases/tag/v0.10.6). The original v0.10.5 tag and archives remain intact.
 
 ## Xu 0.10.5 release
 
@@ -1094,7 +1112,7 @@ This official release resolves ambient toolchain resolution issues, brings nativ
 - **UI Screen Ergonomics**: Introduced high-level `Screen` abstraction and hardened styled widgets layout and slot layout.
 - **ARM32 / Thumb-2 Codegen**: Merged Thumb-2 virtual register allocation, T16 narrow encoding, and branch relaxation.
 
-Download from [Xu v0.10.2](https://github.com/xu-language/xu/releases/tag/v0.10.2).
+Download from [Xu v0.10.2](https://github.com/ripetap/xu/releases/tag/v0.10.2).
 
 ## Xu 0.10.1 release
 
@@ -1102,7 +1120,7 @@ This official release includes all development changes through `930f189`: styled
 
 **Migration:** regexp match/find/split/replace APIs now require error handling when their work budget is exhausted. HTTP handlers can run concurrently; synchronize shared mutable state. Draw camera panning requires `draw.set_pan_enabled(1)`. See the development entries below for API details and limits.
 
-The earlier `0.11.0-dev.3` preview remains a separate historical release. This source and its SDK use the explicitly selected official version **0.10.1**. Download from [Xu v0.10.1](https://github.com/xu-language/xu/releases/tag/v0.10.1).
+The earlier `0.11.0-dev.3` preview remains a separate historical release. This source and its SDK use the explicitly selected official version **0.10.1**. Download from [Xu v0.10.1](https://github.com/ripetap/xu/releases/tag/v0.10.1).
 
 ## Xu 0.11.0-dev.2
 
@@ -1169,7 +1187,7 @@ The source tree also retains the compiler consistency and optimizer work describ
 - **SSA Loop Optimization**: Scalar SSA promotion no longer depends on a per-shape whitelist, and the ARM64 loop kernels (scan, saxpy, CRC, binary search, fill, stride, predicated scan) have SSA-based matchers. Loops bounded by an `[]int` length are rotated so they qualify. Measured speedups versus 0.9.3 include `bloom_filter` ~12%, `chase_index` 9-11%, `f64_sum` ~8% and `algorithm_search` ~9% at `-O3`, with no regressions and slightly faster self-compilation.
 - **Pattern Diagnostics**: `--timings` reports `pattern-hits:` and per-function register-allocation mode; `XU_PATTERNS_OFF` disables named backend patterns for differential testing (`scripts/pattern_diff.sh`).
 
-Published SDKs and installers are listed on the [releases page](https://github.com/xu-language/xu/releases). The [benchmark dashboard](https://xulang.org/benchmarks) retains each measurement's actual compiler version and provenance.
+Published SDKs and installers are listed on the [releases page](https://github.com/ripetap/xu/releases). The [benchmark dashboard](https://xulang.org/benchmarks) retains each measurement's actual compiler version and provenance.
 
 The product self-host chain uses a verified hosted seed, hashes the source manifest,
 and requires a fixed point between adjacent generations. The repository does not
