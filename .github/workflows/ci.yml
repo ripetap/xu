@@ -83,7 +83,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ripetap/examples
-          ref: f6297266ccbf17cbf6fa81f9c7b799cbae78e3d7
+          ref: f1aacfe2999d3ce780d485d4c76b0d35004d39a1
           path: .ci/examples
           persist-credentials: false
       - name: companion source roots

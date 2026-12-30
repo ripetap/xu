@@ -357,7 +357,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ripetap/examples
-          ref: f6297266ccbf17cbf6fa81f9c7b799cbae78e3d7
+          ref: f1aacfe2999d3ce780d485d4c76b0d35004d39a1
           path: .ci/examples
           persist-credentials: false
 
@@ -365,7 +365,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ripetap/packages
-          ref: e487741801785a12f542004581298fd21d04414a
+          ref: 0d187d190d336075e185226b57840cfa7c8905c6
           path: .ci/packages
           persist-credentials: false
 
@@ -373,7 +373,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ripetap/vscode-xu
-          ref: 2270885423a02d142af4971f69dd9f9e3c614893
+          ref: e6bb1e2f39f09f1e2f867d797be0635da4ac71a3
           path: .ci/vscode
           persist-credentials: false
 
