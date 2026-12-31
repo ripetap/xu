@@ -942,6 +942,7 @@ def link_static(
         shim_o = td / "winmain_shim.o"
         subprocess.check_call(
             [GCC, *opt_flags, "-c", "-Isrc/ui/host", str(shim), "-o", str(shim_o)],
+            cwd=str(ROOT),
         )
 
         libs = [
