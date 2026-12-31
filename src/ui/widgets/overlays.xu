@@ -607,8 +607,12 @@ pub fn (m $&Modal) set_geometry(bounds &layout.Rect,viewport &layout.Rect) int {
 }
 pub fn (m &Modal) close_bounds() layout.Rect {
     b := m.bounds()
-    size := math.min(28.0,math.min(b.width,b.height))
-    << layout.Rect{x: b.x + b.width - size,y: b.y,width: size,height: size}
+    size := math.min(22.0,math.min(b.width,b.height))
+    $pad := 10.0
+    if b.width < size + 20.0 { pad = math.max(0.0,(b.width - size) * 0.5) }
+    $py := 10.0
+    if b.height < size + 20.0 { py = math.max(0.0,(b.height - size) * 0.5) }
+    << layout.Rect{x: b.x + pad,y: b.y + py,width: size,height: size}
 }
 pub fn (m &Modal) allows_content(event &ui.InputEvent) bool {
     if !m.is_open() || !belongs(&m.identity,event) { << false }
@@ -706,22 +710,7 @@ pub fn (m $&Modal) tick(now time.Instant,reduced_motion bool) bool { panel := $&
 pub fn (m &Modal) next_tick(now time.Instant) time.Instant { << m.panel.next_tick(now) >>> }
 fn (m &Modal) paint_close_button(frame $&draw.Frame,styles &Styles) int {
     b := m.close_bounds()
-    c := m.panel.style_or(styles).with_opacity(m.opacity()) >>>
-    $btn_state := 0
-    if m.close_hovered { btn_state = btn_state | STATE_HOVERED }
-    if m.close_armed && m.close_hovered { btn_state = btn_state | STATE_PRESSED }
-    if btn_state != 0 {
-        pill := layout.Rect{x: b.x + 2.0 * styles.density,y: b.y + 2.0 * styles.density,
-            width: math.max(0.0,b.width - 4.0 * styles.density),height: math.max(0.0,b.height - 4.0 * styles.density)}
-        rounded_fill(frame,&pill,4.0 * styles.density,c.resolve(btn_state).background) >>>
-    }
-    ink := c.resolve(btn_state).foreground
-    mid_x := b.x + b.width * 0.5
-    mid_y := b.y + b.height * 0.5
-    half := math.min(4.0,b.width * 0.2)
-    frame.line(mid_x - half,mid_y - half,mid_x + half,mid_y + half,ink,1.5) >>>
-    frame.line(mid_x + half,mid_y - half,mid_x - half,mid_y + half,ink,1.5) >>>
-    << 0
+    << paint_modal_close_frame(frame,&b,styles,m.close_hovered,m.close_armed && m.close_hovered,m.opacity()) >>>
 }
 fn (m &Modal) push_panel_enter_scale(frame $&draw.Frame) bool {
     op := m.opacity()

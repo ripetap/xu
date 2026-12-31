@@ -1,0 +1,335 @@
+@ui/widgets
+
+#math
+#strings
+#ui/draw
+#ui/font
+
+// Reusable offscreen XDF1 raster bridge so #window + SwRaster and freestanding
+// framebuffer apps can embed #ui/widgets.Screen with their own CJK/UI FontStack.
+const SR_XDF1_MAGIC = 826688600
+const SR_XDF1_HEADER = 32
+
+pub struct ScreenRasterCache {
+    pub valid bool
+    pub w int
+    pub h int
+    pub last_xdf string
+    pub bg_rb draw.RasterBuffer
+    pub builtin_stack font.FontStack
+}
+
+pub struct XdfTextSpan {
+    pub x f64
+    pub y f64
+    pub size f64
+    pub rgba int
+    pub alpha f64
+    pub cx0 f64
+    pub cy0 f64
+    pub cx1 f64
+    pub cy1 f64
+    pub centered bool
+    pub builtin_width f64
+    pub text string
+}
+
+struct SrXdfState {
+    tx f64
+    ty f64
+    sx f64
+    sy f64
+    alpha f64
+    cx0 f64
+    cy0 f64
+    cx1 f64
+    cy1 f64
+    saw_path bool
+}
+
+fn sr_try_builtin_stack() font.FontStack {
+    $bs := font.new_font_stack()
+    _ := bs.ensure_builtin_fallback(1) >>> (e) {
+        _ := e.msg()
+        << bs
+    }
+    << bs
+}
+
+fn sr_empty_rb() draw.RasterBuffer {
+    << draw.new_raster_buffer(1, 1, draw.rgba(0, 0, 0, 0)) >>> (e) {
+        _ := e.msg()
+        << draw.RasterBuffer{width: 0, height: 0, pixels: []u8{}}
+    }
+}
+
+pub fn screen_raster_cache_new() ScreenRasterCache {
+    << ScreenRasterCache{
+        valid: false, w: 0, h: 0, last_xdf: "",
+        bg_rb: sr_empty_rb(),
+        builtin_stack: sr_try_builtin_stack()
+    }
+}
+
+pub fn (c $&ScreenRasterCache) invalidate() {
+    c.valid = false
+}
+
+pub fn (c $&ScreenRasterCache) release_buffers() {
+    c.valid = false
+    c.w = 0
+    c.h = 0
+    c.last_xdf = ""
+    c.bg_rb = sr_empty_rb()
+}
+
+fn sr_rd_u32(data &string, off int) int {
+    if off < 0 || off + 4 > data.len { << 0 }
+    << ((*data)[off] & 255) | (((*data)[off + 1] & 255) << 8) | (((*data)[off + 2] & 255) << 16) | (((*data)[off + 3] & 255) << 24)
+}
+
+fn sr_rd_u64(data &string, off int) int {
+    lo := sr_rd_u32(data, off) & 4294967295
+    hi := sr_rd_u32(data, off + 4) & 4294967295
+    << lo | (hi << 32)
+}
+
+fn sr_rd_f64(data &string, off int) f64 {
+    << math.float64_from_bits(sr_rd_u64(data, off))
+}
+
+fn sr_wr_u32_bb(bb $&strings.ByteBuilder, val int) {
+    bb.write_byte(val & 255)
+    bb.write_byte((val >> 8) & 255)
+    bb.write_byte((val >> 16) & 255)
+    bb.write_byte((val >> 24) & 255)
+}
+
+fn sr_clone_state(st &SrXdfState) SrXdfState {
+    << SrXdfState{
+        tx: st.tx, ty: st.ty, sx: st.sx, sy: st.sy, alpha: st.alpha,
+        cx0: st.cx0, cy0: st.cy0, cx1: st.cx1, cy1: st.cy1, saw_path: st.saw_path
+    }
+}
+
+fn sr_clamp_f64(v f64, lo f64, hi f64) f64 {
+    if v < lo { << lo }
+    if v > hi { << hi }
+    << v
+}
+
+fn sr_utf8_decode_at(s &string, off int, out_step $&int) int {
+    if off >= s.len { *out_step = 0
+        << 0 }
+    b0 := (*s)[off] & 255
+    if b0 < 128 { *out_step = 1
+        << b0 }
+    if b0 >= 194 && b0 <= 223 && off + 1 < s.len {
+        *out_step = 2
+        << ((b0 & 31) << 6) | ((*s)[off + 1] & 63)
+    }
+    if b0 >= 224 && b0 <= 239 && off + 2 < s.len {
+        *out_step = 3
+        << ((b0 & 15) << 12) | (((*s)[off + 1] & 63) << 6) | ((*s)[off + 2] & 63)
+    }
+    if b0 >= 240 && b0 <= 244 && off + 3 < s.len {
+        *out_step = 4
+        << ((b0 & 7) << 18) | (((*s)[off + 1] & 63) << 12) | (((*s)[off + 2] & 63) << 6) | ((*s)[off + 3] & 63)
+    }
+    *out_step = 1
+    << b0
+}
+
+fn sr_measure_builtin(stack &font.FontStack, txt &string, px_size f64) f64 {
+    $total := 0.0
+    $pos := 0
+    while pos < txt.len {
+        $step := 1
+        cp := sr_utf8_decode_at(txt, pos, $&step)
+        if step <= 0 { <- }
+        pos += step
+        g := stack.resolve(cp) >>> (e) {
+            _ := e.msg()
+            total += px_size * 0.5
+            ->
+        }
+        adv := stack.advance_px(g, px_size) >>> (e) {
+            _ := e.msg()
+            << px_size * 0.5
+        }
+        total += adv
+    }
+    << total
+}
+
+fn sr_filter_without_text(xdf &string) string {
+    $bg_body := strings.new_byte_builder(xdf.len)
+    $bg_count := 0
+    $cursor := SR_XDF1_HEADER
+    while cursor + 8 <= xdf.len {
+        op := sr_rd_u32(xdf, cursor) & 65535
+        rec_size := sr_rd_u32(xdf, cursor + 4)
+        if rec_size < 8 || cursor + rec_size > xdf.len { <- }
+        if op != 1 && op != 18 {
+            bg_body.write_str((*xdf)[cursor : (cursor + rec_size)])
+            bg_count += 1
+        }
+        cursor += rec_size
+    }
+    body_s := bg_body.to_string()
+    total_bg := SR_XDF1_HEADER + body_s.len
+    $bg_hdr := strings.new_byte_builder(SR_XDF1_HEADER)
+    bg_hdr.write_str((*xdf)[0:8])
+    sr_wr_u32_bb($&bg_hdr, total_bg)
+    sr_wr_u32_bb($&bg_hdr, bg_count)
+    bg_hdr.write_str((*xdf)[16:32])
+    << bg_hdr.to_string() + body_s
+}
+
+// Prepares cache.bg_rb (vector shapes without text/clear) and returns decoded
+// text spans with CTM, clip bounds, alpha, and built-in width metadata.
+pub fn screen_raster_prepare(s $&Screen, cache $&ScreenRasterCache, out_ok $&bool) []XdfTextSpan {
+    *out_ok = false
+    $out_spans := []XdfTextSpan{}
+    w := int(math.max(1.0, math.ceil(s.width())))
+    h := int(math.max(1.0, math.ceil(s.height())))
+    if s.is_dirty() || !cache.valid || cache.w != w || cache.h != h {
+        xdf := s.export_xdf() >>> (e) {
+            _ := e.msg()
+            << out_spans
+        }
+        if xdf.len < SR_XDF1_HEADER || sr_rd_u32(&xdf, 0) != SR_XDF1_MAGIC { << out_spans }
+        bg_xdf := sr_filter_without_text(&xdf)
+        rb := draw.rasterize_xdf(&bg_xdf, w, h) >>> (e) {
+            _ := e.msg()
+            << out_spans
+        }
+        cache.bg_rb = rb
+        cache.last_xdf = xdf
+        cache.w = w
+        cache.h = h
+        cache.valid = true
+    }
+    xdf := &cache.last_xdf
+    $cur := SrXdfState{
+        tx: 0.0, ty: 0.0, sx: 1.0, sy: 1.0, alpha: 1.0,
+        cx0: 0.0, cy0: 0.0, cx1: f64(w), cy1: f64(h), saw_path: false
+    }
+    $stack := []SrXdfState{}
+    $cursor := SR_XDF1_HEADER
+    while cursor + 8 <= xdf.len {
+        op := sr_rd_u32(xdf, cursor) & 65535
+        rec_size := sr_rd_u32(xdf, cursor + 4)
+        if rec_size < 8 || cursor + rec_size > xdf.len { <- }
+        p := cursor + 8
+        plen := rec_size - 8
+        if op == 6 {
+            stack.push(sr_clone_state(&cur))
+            cur.saw_path = false
+        } else if op == 7 {
+            if stack.len > 0 {
+                pop_idx := stack.len - 1
+                prev := sr_clone_state(&stack[pop_idx])
+                $trimmed := []SrXdfState{}
+                for si in 0:pop_idx { trimmed.push(sr_clone_state(&stack[si])) }
+                stack = trimmed
+                cur = prev
+            }
+        } else if op == 8 {
+            cur.tx = 0.0
+            cur.ty = 0.0
+            cur.sx = 1.0
+            cur.sy = 1.0
+        } else if op == 9 && plen == 16 {
+            cur.tx += sr_rd_f64(xdf, p) * cur.sx
+            cur.ty += sr_rd_f64(xdf, p + 8) * cur.sy
+        } else if op == 11 && plen == 16 {
+            cur.sx *= sr_rd_f64(xdf, p)
+            cur.sy *= sr_rd_f64(xdf, p + 8)
+        } else if (op == 12 && plen == 32) || (op == 26 && plen == 40) {
+            x := sr_rd_f64(xdf, p)
+            y := sr_rd_f64(xdf, p + 8)
+            cw := sr_rd_f64(xdf, p + 16)
+            ch := sr_rd_f64(xdf, p + 24)
+            qx0 := x * cur.sx + cur.tx
+            qy0 := y * cur.sy + cur.ty
+            qx1 := (x + cw) * cur.sx + cur.tx
+            qy1 := (y + ch) * cur.sy + cur.ty
+            cur.cx0 = math.max(cur.cx0, math.min(qx0, qx1))
+            cur.cy0 = math.max(cur.cy0, math.min(qy0, qy1))
+            cur.cx1 = math.min(cur.cx1, math.max(qx0, qx1))
+            cur.cy1 = math.min(cur.cy1, math.max(qy0, qy1))
+            cur.saw_path = false
+        } else if op == 24 {
+            cur.saw_path = true
+        } else if op == 28 && plen == 8 {
+            cur.alpha = sr_clamp_f64(cur.alpha * sr_rd_f64(xdf, p), 0.0, 1.0)
+        } else if op == 18 && plen >= 28 {
+            x := sr_rd_f64(xdf, p)
+            y := sr_rd_f64(xdf, p + 8)
+            sz := sr_rd_f64(xdf, p + 16)
+            rgba := sr_rd_u32(xdf, p + 24)
+            txt := (*xdf)[(p + 28) : (cursor + rec_size)]
+            if txt.len > 0 && cur.alpha > 0.001 && (rgba & 255) != 0 {
+                dev_x := x * cur.sx + cur.tx
+                dev_y := y * cur.sy + cur.ty
+                sc := math.max(0.25, math.abs(cur.sx))
+                px_size := math.max(4.0, sz * sc)
+                w_bi := sr_measure_builtin(&cache.builtin_stack, &txt, px_size)
+                left_gap := dev_x - cur.cx0
+                right_gap := cur.cx1 - (dev_x + w_bi)
+                is_centered := !cur.saw_path && dev_x > cur.cx0 + 3.0 && left_gap > 8.0 && right_gap > 3.0 && math.abs(left_gap - right_gap) <= 24.0
+                out_spans.push(XdfTextSpan{
+                    x: dev_x, y: dev_y, size: px_size, rgba: rgba, alpha: cur.alpha,
+                    cx0: cur.cx0, cy0: cur.cy0, cx1: cur.cx1, cy1: cur.cy1,
+                    centered: is_centered, builtin_width: w_bi, text: txt
+                })
+            }
+        }
+        cursor += rec_size
+    }
+    *out_ok = true
+    << out_spans
+}
+
+pub fn screen_raster_composite_argb_ptr(rb &draw.RasterBuffer, base *raw u32, dst_w int, dst_h int, stride int, ox int, oy int, card_alpha int) {
+    if rb.width <= 0 || rb.height <= 0 || dst_w <= 0 || dst_h <= 0 { << }
+    $x0 := 0
+    if -ox > 0 { x0 = -ox }
+    $y0 := 0
+    if -oy > 0 { y0 = -oy }
+    $x1 := rb.width
+    if dst_w - ox < x1 { x1 = dst_w - ox }
+    $y1 := rb.height
+    if dst_h - oy < y1 { y1 = dst_h - oy }
+    if x0 >= x1 || y0 >= y1 { << }
+    ca := wc_clamp_i(card_alpha, 0, 255)
+    $py := y0
+    while py < y1 {
+        row_off := py * rb.width
+        dy := oy + py
+        $px := x0
+        while px < x1 {
+            off := (row_off + px) * 4
+            sa := int(rb.pixels[off + 3])
+            if sa > 0 {
+                $eff_a := sa
+                if ca < 255 { eff_a = (sa * ca + 127) / 255 }
+                if eff_a > 0 {
+                    rgb := (int(rb.pixels[off]) << 16) | (int(rb.pixels[off + 1]) << 8) | int(rb.pixels[off + 2])
+                    wc_blend_px_ptr(base, dst_w, dst_h, stride, ox + px, dy, rgb, eff_a)
+                }
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+pub fn screen_raster_composite_argb(rb &draw.RasterBuffer, dst_pixels $&[]u32, dst_w int, dst_h int, ox int, oy int, card_alpha int) {
+    if dst_w <= 0 || dst_h <= 0 || dst_pixels.len < dst_w * dst_h { << }
+    unsafe {
+        base := (&dst_pixels[0]) as *raw u32
+        screen_raster_composite_argb_ptr(rb, base, dst_w, dst_h, dst_w, ox, oy, card_alpha)
+    }
+}

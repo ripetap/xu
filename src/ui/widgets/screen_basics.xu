@@ -199,12 +199,15 @@ pub fn (s $&Screen) card() int {
     << id
 }
 pub fn (s $&Screen) segmented(options &[]string,selected int) int {
-    id := s.tabs(options,selected) >>>
+    id := s.add_node(SCREEN_TABS,true,ui.CURSOR_HAND) >>>
+    empty := screen_empty()
+    item := segmented(&s.identity,id,&empty,options.len,selected) >>> (err) { s.abandon_node(id)
+        >> err }
+    s.basic_labels(id,options) >>> (err) { s.abandon_node(id)
+        >> err }
     basic := $&s.basics
-    items := $&basic.tabs
-    $item := items.take(id)
-    item.segmented_val = true
-    items[id] = item
+    basic.tabs[id] = item
+    s.apply_default_motion_to(id)
     << id
 }
 fn basic_place_checks(item $&Checkbox,bounds &layout.Rect,styles &Styles) string {

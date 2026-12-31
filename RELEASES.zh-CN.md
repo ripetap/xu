@@ -6,6 +6,19 @@
 
 ---
 
+## Xu 0.21.8
+
+- **统一 `#ui/widgets` 窗口控制组与弹窗关闭按钮**：
+  - 在 `src/ui/widgets/{window_controls,screen_window_controls}.xu` 新增一等控件 `WindowControls`（`32×32 px`、四色阴影 `15×15` 色块、`2 px` 十字间距、`6×6 px` 真透明中心圆孔、悬停向中心扩展 `+1 px`、悬停显符号、禁用置灰、关闭必选）与 `ModalCloseButton`（`22×22 px`、`r = 5 px`、红底阴影悬停显 `×`）。
+  - 将 `Modal` 默认关闭按钮从旧版右上角 `28×28` 统一迁至左上角 `22×22`，标题区自动左让位（`overlays.xu`、`screen_slots.xu`、`screen_selection.xu`）。
+- **零 `#os` 直写 ARGB 渲染器与可复用 XDF1 `Screen` 桥接器**：
+  - 新增零 `#os` 的 `*raw u32` 直写渲染器（`src/ui/widgets/window_controls_raster.xu`，支持失焦 LOGO 降透明度与圆角底衬），兼容 `#window`/`SwRaster`、HiDPI Canvas2D 与 XUOS Ring-3 VMO。
+  - 新增可复用离屏 XDF1 `ScreenRasterCache` 桥接器（`src/ui/widgets/screen_raster.xu`），方便 `#window`/`SwRaster` 应用复用自有 CJK/UI 字体栈嵌入 `#ui/widgets.Screen`。
+- **`SegmentedControl` 原生未选中态（`selected == -1`）**：
+  - 在 `src/ui/widgets/{controls_nav,screen_basics}.xu` 支持 `segmented(..., -1)` 与 `set_selected(id, -1)`（`Tabs` 仍保持 `>= 0` 严格校验），并完善动效与键盘导航负数索引守卫。
+
+---
+
 ## Xu 0.21.7
 
 汇总自 `v0.21.4` 以来的全部优化与修复（涵盖 `0.21.5`、`0.21.6` 与 `0.21.7`）：

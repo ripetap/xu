@@ -1,0 +1,738 @@
+@ui/widgets
+
+#errors
+#math
+#strings
+#ui
+#ui/draw
+#ui/layout
+
+// Unified XUUI top-left desktop window controls (32×32 px, 4 fixed corners,
+// 15×15 px rest tiles with 2 px center cross gap, 6×6 px truly transparent
+// circular center cutout, +1 px inward expansion to 16×16 px on hover/focus,
+// hover-only glyphs, disabled muted-gray slots, mandatory Close) and compact
+// 22×22 px (r = 5 px) top-left modal close button.
+pub const WIN_BTN_NONE = -1
+pub const WIN_BTN_CLOSE = 0
+pub const WIN_BTN_MIN = 1
+pub const WIN_BTN_MAX = 2
+pub const WIN_BTN_PIN = 3
+
+pub const WIN_CTRL_ZONE_SIZE = 32
+pub const WIN_CTRL_BTN_SIZE = 15
+pub const WIN_CTRL_BTN_HOVER_SIZE = 16
+pub const WIN_CTRL_BTN_GAP = 2
+pub const WIN_CTRL_CENTER_DOT = 6
+pub const WIN_CTRL_SHELL_RADIUS = 8
+pub const WIN_CTRL_MODAL_SIZE = 22
+pub const WIN_CTRL_MODAL_RADIUS = 5
+
+pub struct WindowControlPolicy {
+    pub show_min bool
+    pub show_max bool
+    pub show_pin bool
+}
+
+pub fn window_control_policy_default() WindowControlPolicy {
+    << WindowControlPolicy{show_min: true, show_max: true, show_pin: true}
+}
+
+fn wc_ascii_lower_str(s &string) string {
+    $out := strings.new_byte_builder(s.len)
+    for i in 0:s.len {
+        $b := s[i] & 255
+        if b >= 65 && b <= 90 { b += 32 }
+        out.write_byte(b)
+    }
+    << out.to_string()
+}
+
+fn wc_parse_bool_flag(raw &string, cur bool) bool {
+    t := wc_ascii_lower_str(&strings.trim_space(raw))
+    if t == "0" || t == "false" || t == "off" || t == "no" { << false }
+    if t == "1" || t == "true" || t == "on" || t == "yes" { << true }
+    << cur
+}
+
+// Pure config parser (no #os dependency so freestanding targets compile cleanly).
+pub fn parse_window_control_policy_text(text &string, base &WindowControlPolicy) WindowControlPolicy {
+    $p := WindowControlPolicy{show_min: base.show_min, show_max: base.show_max, show_pin: base.show_pin}
+    $pos := 0
+    n := text.len
+    while pos < n {
+        $eol := pos
+        while eol < n && (text[eol] & 255) != 10 { eol += 1 }
+        raw_ln := (*text)[pos:eol]
+        pos = eol + 1
+        ln := strings.trim_space(&raw_ln)
+        if ln.len == 0 || (ln[0] & 255) == 35 { -> }
+        $eq := -1
+        for i in 0:ln.len {
+            if (ln[i] & 255) == 61 { eq = i
+                <- }
+        }
+        if eq <= 0 { -> }
+        k_raw := ln[0:eq]
+        v_raw := ln[eq + 1 : ln.len]
+        k := wc_ascii_lower_str(&strings.trim_space(&k_raw))
+        v := strings.trim_space(&v_raw)
+        if k == "winctrl_min" || k == "min" || k == "show_min" {
+            p.show_min = wc_parse_bool_flag(&v, p.show_min)
+        } else if k == "winctrl_max" || k == "max" || k == "show_max" {
+            p.show_max = wc_parse_bool_flag(&v, p.show_max)
+        } else if k == "winctrl_pin" || k == "pin" || k == "show_pin" {
+            p.show_pin = wc_parse_bool_flag(&v, p.show_pin)
+        }
+    }
+    << p
+}
+
+pub fn window_control_policy_apply_env(base &WindowControlPolicy, env_min &string, env_max &string, env_pin &string) WindowControlPolicy {
+    $p := WindowControlPolicy{show_min: base.show_min, show_max: base.show_max, show_pin: base.show_pin}
+    if env_min.len > 0 { p.show_min = wc_parse_bool_flag(env_min, p.show_min) }
+    if env_max.len > 0 { p.show_max = wc_parse_bool_flag(env_max, p.show_max) }
+    if env_pin.len > 0 { p.show_pin = wc_parse_bool_flag(env_pin, p.show_pin) }
+    << p
+}
+
+pub fn (p &WindowControlPolicy) slot_enabled(kind int) bool {
+    if kind == WIN_BTN_CLOSE { << true }
+    if kind == WIN_BTN_MAX { << p.show_max }
+    if kind == WIN_BTN_MIN { << p.show_min }
+    if kind == WIN_BTN_PIN { << p.show_pin }
+    << false
+}
+
+pub fn (p &WindowControlPolicy) slots() [4]int {
+    _ := p
+    << [4]int{WIN_BTN_CLOSE, WIN_BTN_MAX, WIN_BTN_MIN, WIN_BTN_PIN}
+}
+
+pub fn window_control_margin(bar_h int) int {
+    m := (bar_h - WIN_CTRL_ZONE_SIZE) / 2
+    if m < 0 { << 0 }
+    << m
+}
+
+pub fn window_control_left_inset(bar_h int) int {
+    << 44 + window_control_margin(bar_h)
+}
+
+pub fn modal_close_margin(hdr_h int) int {
+    m := (hdr_h - WIN_CTRL_MODAL_SIZE) / 2
+    if m < 0 { << 0 }
+    << m
+}
+
+pub fn window_control_hit_zone(ox int, oy int, mx int, my int) bool {
+    << mx >= ox && mx < ox + WIN_CTRL_ZONE_SIZE && my >= oy && my < oy + WIN_CTRL_ZONE_SIZE
+}
+
+pub fn window_control_hit_button(p &WindowControlPolicy, ox int, oy int, mx int, my int) int {
+    if !window_control_hit_zone(ox, oy, mx, my) { << WIN_BTN_NONE }
+    $col := 1
+    if mx < ox + 16 { col = 0 }
+    $row := 1
+    if my < oy + 16 { row = 0 }
+    si := row * 2 + col
+    slots := p.slots()
+    kind := slots[si]
+    if !p.slot_enabled(kind) { << WIN_BTN_NONE }
+    << kind
+}
+
+pub fn modal_close_hit(bx int, by int, mx int, my int) bool {
+    << mx >= bx && mx < bx + WIN_CTRL_MODAL_SIZE && my >= by && my < by + WIN_CTRL_MODAL_SIZE
+}
+
+pub fn window_control_tile_rgb(kind int, dark bool, hovered bool, enabled bool, pinned bool) int {
+    if !enabled {
+        if dark { << 0x52525B }
+        << 0xC4C4CC
+    }
+    if kind == WIN_BTN_CLOSE {
+        if dark {
+            if hovered { << 0xFF5F57 }
+            << 0xC94A44
+        }
+        if hovered { << 0xE5433B }
+        << 0xED6A63
+    }
+    if kind == WIN_BTN_MAX {
+        if dark {
+            if hovered { << 0x28C840 }
+            << 0x1F9E34
+        }
+        if hovered { << 0x1DAB32 }
+        << 0x3CC452
+    }
+    if kind == WIN_BTN_MIN {
+        if dark {
+            if hovered { << 0xFEBC2E }
+            << 0xCC9320
+        }
+        if hovered { << 0xE09B14 }
+        << 0xF4BE46
+    }
+    if kind == WIN_BTN_PIN {
+        if pinned {
+            if dark {
+                if hovered { << 0x3B82F6 }
+                << 0x2563EB
+            }
+            if hovered { << 0x1D4ED8 }
+            << 0x3B82F6
+        }
+        if dark {
+            if hovered { << 0x38BDF8 }
+            << 0x258FC2
+        }
+        if hovered { << 0x0D92D4 }
+        << 0x52BFF2
+    }
+    if dark { << 0x52525B }
+    << 0xC4C4CC
+}
+
+pub fn window_control_glyph_rgb(kind int, pinned bool) int {
+    if kind == WIN_BTN_CLOSE { << 0x4D0000 }
+    if kind == WIN_BTN_MAX { << 0x064E18 }
+    if kind == WIN_BTN_MIN { << 0x6B4400 }
+    if kind == WIN_BTN_PIN {
+        if pinned { << 0xFFFFFF }
+        << 0x082F49
+    }
+    << 0x4D0000
+}
+
+pub fn modal_close_rgb(dark bool, hovered bool) int {
+    << window_control_tile_rgb(WIN_BTN_CLOSE, dark, hovered, true, false)
+}
+
+fn wc_rgb_to_color(rgb int, alpha int) draw.Color {
+    << draw.rgba((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, alpha)
+}
+
+fn wc_shade_rgb(rgb int, delta_pct int) int {
+    r0 := (rgb >> 16) & 255
+    g0 := (rgb >> 8) & 255
+    b0 := rgb & 255
+    if delta_pct >= 0 {
+        r := r0 + ((255 - r0) * delta_pct) / 100
+        g := g0 + ((255 - g0) * delta_pct) / 100
+        b := b0 + ((255 - b0) * delta_pct) / 100
+        << (r << 16) | (g << 8) | b
+    }
+    k := 100 + delta_pct
+    r := (r0 * k) / 100
+    g := (g0 * k) / 100
+    b := (b0 * k) / 100
+    << (r << 16) | (g << 8) | b
+}
+
+fn wc_append_arc(path $&draw.Path, cx f64, cy f64, rad f64, a0 f64, a1 f64) int {
+    sweep := a1 - a0
+    alpha := (4.0 / 3.0) * math.tan(sweep * 0.25)
+    c0 := math.cos(a0)
+    s0 := math.sin(a0)
+    c1 := math.cos(a1)
+    s1 := math.sin(a1)
+    p0x := cx + rad * c0
+    p0y := cy + rad * s0
+    p3x := cx + rad * c1
+    p3y := cy + rad * s1
+    p1x := p0x - alpha * rad * s0
+    p1y := p0y + alpha * rad * c0
+    p2x := p3x + alpha * rad * s1
+    p2y := p3y - alpha * rad * c1
+    path.cubic_to(p1x, p1y, p2x, p2y, p3x, p3y) >>>
+    << 0
+}
+
+// Builds one closed vector quadrant path with an outer rounded corner (r=7*s)
+// and an exact concave circular arc cutting out the 6×6*s center circle (r=3*s).
+fn build_wc_quadrant_path(si int, ox f64, oy f64, s f64, hovered bool) draw.Path {
+    $tw := 15.0 * s
+    if hovered { tw = 16.0 * s }
+    $gap := 1.0 * s
+    if hovered { gap = 0.0 }
+    cx := ox + 16.0 * s
+    cy := oy + 16.0 * s
+    cr := 3.0 * s
+    orad := 7.0 * s
+    off := math.sqrt(math.max(0.0, cr * cr - gap * gap))
+    pi := 3.141592653589793
+    $p := draw.new_path(256)
+    if si == 0 {
+        // Top-Left (Close): outer TL corner, concave arc at BR
+        tx0 := ox
+        ty0 := oy
+        tx1 := ox + tw
+        ty1 := oy + tw
+        a_start := math.atan2(ty1 - off - cy, tx1 - cx)
+        a_end := math.atan2(ty1 - cy, tx1 - off - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0 + orad, ty0)
+        _ := p.line_to(tx1, ty0)
+        _ := p.line_to(tx1, ty1 - off)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx0, ty1)
+        _ := p.line_to(tx0, ty0 + orad)
+        _ := wc_append_arc($&p, tx0 + orad, ty0 + orad, orad, pi, 1.5 * pi)
+        _ := p.close()
+    } else if si == 1 {
+        // Top-Right (Max/Restore): outer TR corner, concave arc at BL
+        tx0 := ox + 32.0 * s - tw
+        ty0 := oy
+        tx1 := ox + 32.0 * s
+        ty1 := oy + tw
+        a_start := math.atan2(ty1 - cy, tx0 + off - cx)
+        a_end := math.atan2(ty1 - off - cy, tx0 - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0, ty0)
+        _ := p.line_to(tx1 - orad, ty0)
+        _ := wc_append_arc($&p, tx1 - orad, ty0 + orad, orad, 1.5 * pi, 2.0 * pi)
+        _ := p.line_to(tx1, ty1)
+        _ := p.line_to(tx0 + off, ty1)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx0, ty0)
+        _ := p.close()
+    } else if si == 2 {
+        // Bottom-Left (Minimize): outer BL corner, concave arc at TR
+        tx0 := ox
+        ty0 := oy + 32.0 * s - tw
+        tx1 := ox + tw
+        ty1 := oy + 32.0 * s
+        a_start := math.atan2(ty0 - cy, tx1 - off - cx)
+        a_end := math.atan2(ty0 + off - cy, tx1 - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0, ty0)
+        _ := p.line_to(tx1 - off, ty0)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx1, ty1)
+        _ := p.line_to(tx0 + orad, ty1)
+        _ := wc_append_arc($&p, tx0 + orad, ty1 - orad, orad, 0.5 * pi, pi)
+        _ := p.close()
+    } else {
+        // Bottom-Right (Pin/Unpin): outer BR corner, concave arc at TL
+        tx0 := ox + 32.0 * s - tw
+        ty0 := oy + 32.0 * s - tw
+        tx1 := ox + 32.0 * s
+        ty1 := oy + 32.0 * s
+        a_start := math.atan2(ty0 + off - cy, tx0 - cx)
+        a_end := math.atan2(ty0 - cy, tx0 + off - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0 + off, ty0)
+        _ := p.line_to(tx1, ty0)
+        _ := p.line_to(tx1, ty1 - orad)
+        _ := wc_append_arc($&p, tx1 - orad, ty1 - orad, orad, 0.0, 0.5 * pi)
+        _ := p.line_to(tx0, ty1)
+        _ := p.line_to(tx0, ty0 + off)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.close()
+    }
+    << p
+}
+
+fn wc_paint_glyph_frame(frame $&draw.Frame, kind int, cx f64, cy f64, s f64, fg draw.Color, pinned bool, maximized bool) int {
+    _ := pinned
+    lw := math.max(1.0, 1.35 * s)
+    if kind == WIN_BTN_CLOSE {
+        r := 3.0 * s
+        frame.line(cx - r, cy - r, cx + r, cy + r, fg, lw) >>>
+        frame.line(cx + r, cy - r, cx - r, cy + r, fg, lw) >>>
+    } else if kind == WIN_BTN_MIN {
+        r := 3.0 * s
+        frame.line(cx - r, cy, cx + r, cy, fg, lw) >>>
+    } else if kind == WIN_BTN_MAX {
+        if maximized {
+            frame.stroke_round_rect(cx - 3.2 * s, cy - 1.4 * s, 4.8 * s, 4.8 * s, 0.6 * s, fg, math.max(1.0, 1.15 * s)) >>>
+            frame.line(cx - 1.4 * s, cy - 3.0 * s, cx + 3.2 * s, cy - 3.0 * s, fg, math.max(1.0, 1.15 * s)) >>>
+            frame.line(cx + 3.2 * s, cy - 3.0 * s, cx + 3.2 * s, cy + 1.5 * s, fg, math.max(1.0, 1.15 * s)) >>>
+        } else {
+            r := 3.0 * s
+            frame.line(cx - r, cy, cx + r, cy, fg, lw) >>>
+            frame.line(cx, cy - r, cx, cy + r, fg, lw) >>>
+        }
+    } else if kind == WIN_BTN_PIN {
+        frame.fill_round_rect(cx - 1.8 * s, cy - 3.0 * s, 3.6 * s, 2.4 * s, 0.6 * s, fg) >>>
+        frame.line(cx - 3.2 * s, cy, cx + 3.2 * s, cy, fg, lw) >>>
+        frame.line(cx, cy + 0.2 * s, cx, cy + 3.2 * s, fg, math.max(1.0, 1.25 * s)) >>>
+    }
+    << 0
+}
+
+// Vector draw.Frame renderer for the unified 32×32 window controls.
+// Uses exact concave circular arcs so the 6×6 center circle stays truly transparent.
+pub fn paint_window_controls_frame(
+    frame $&draw.Frame,
+    bounds &layout.Rect,
+    styles &Styles,
+    policy &WindowControlPolicy,
+    revealed bool,
+    hovered_btn int,
+    pinned bool,
+    maximized bool
+) int {
+    dark := token_color_luma(styles.background) <= 128.0
+    s := math.max(0.5, math.min(bounds.width, bounds.height) / 32.0)
+    ox := bounds.x + (bounds.width - 32.0 * s) * 0.5
+    oy := bounds.y + (bounds.height - 32.0 * s) * 0.5
+    if !revealed {
+        $bg_rgb := 0x1E222B
+        $mark_rgb := 0xF1F5F9
+        if !dark {
+            bg_rgb = 0xE2E8F0
+            mark_rgb = 0x0F172A
+        }
+        frame.fill_round_rect(ox, oy, 32.0 * s, 32.0 * s, 8.0 * s, wc_rgb_to_color(bg_rgb, 255)) >>>
+        frame.stroke_round_rect(ox + 9.0 * s, oy + 9.0 * s, 14.0 * s, 14.0 * s, 3.0 * s, wc_rgb_to_color(mark_rgb, 230), math.max(1.0, 1.5 * s)) >>>
+        if pinned {
+            frame.fill_circle(ox + 26.0 * s, oy + 26.0 * s, 3.5 * s, wc_rgb_to_color(bg_rgb, 255)) >>>
+            frame.fill_circle(ox + 26.0 * s, oy + 26.0 * s, 2.5 * s, wc_rgb_to_color(0x2563EB, 255)) >>>
+        }
+        << 0
+    }
+    slots := policy.slots()
+    for si in 0:4 {
+        kind := slots[si]
+        enabled := policy.slot_enabled(kind)
+        bh := enabled && hovered_btn == kind
+        base_rgb := window_control_tile_rgb(kind, dark, bh, enabled, pinned)
+        qp := build_wc_quadrant_path(si, ox, oy, s, bh)
+        frame.fill_path(&qp, wc_rgb_to_color(base_rgb, 255), draw.FILL_NONZERO) >>>
+        col := si % 2
+        row := si / 2
+        $tw := 15.0 * s
+        if bh { tw = 16.0 * s }
+        $tx := ox
+        if col == 1 { tx = ox + 32.0 * s - tw }
+        $ty := oy
+        if row == 1 { ty = oy + 32.0 * s - tw }
+        // Subtle vertical tonal sheen along the non-cutout horizontal edge
+        $hl_x0 := tx + 1.0 * s
+        $hl_x1 := tx + tw - 1.0 * s
+        if row == 0 {
+            if col == 0 { hl_x0 = tx + 7.0 * s } else { hl_x1 = tx + tw - 7.0 * s }
+            frame.line(hl_x0, ty + 0.7 * s, hl_x1, ty + 0.7 * s, draw.rgba(255, 255, 255, 42), math.max(0.8, 1.0 * s)) >>>
+        } else {
+            if col == 0 { hl_x0 = tx + 7.0 * s } else { hl_x1 = tx + tw - 7.0 * s }
+            frame.line(hl_x0, ty + tw - 0.7 * s, hl_x1, ty + tw - 0.7 * s, draw.rgba(0, 0, 0, 40), math.max(0.8, 1.0 * s)) >>>
+        }
+        if bh {
+            fg_rgb := window_control_glyph_rgb(kind, pinned)
+            wc_paint_glyph_frame(frame, kind, tx + tw * 0.5, ty + tw * 0.5, s, wc_rgb_to_color(fg_rgb, 242), pinned, maximized) >>>
+        }
+    }
+    << 0
+}
+
+// Vector draw.Frame renderer for the unified compact 22×22 (r = 5 px) modal close button.
+pub fn paint_modal_close_frame(
+    frame $&draw.Frame,
+    bounds &layout.Rect,
+    styles &Styles,
+    hovered bool,
+    pressed bool,
+    opacity f64
+) int {
+    dark := token_color_luma(styles.background) <= 128.0
+    a := int(math.round(math.max(0.0, math.min(255.0, opacity * 255.0))))
+    if a <= 0 { << 0 }
+    hot := hovered || pressed
+    $rgb := modal_close_rgb(dark, hot)
+    if pressed { rgb = wc_shade_rgb(rgb, -10) }
+    s := math.max(0.5, math.min(bounds.width, bounds.height) / 22.0)
+    bx := bounds.x + (bounds.width - 22.0 * s) * 0.5
+    by := bounds.y + (bounds.height - 22.0 * s) * 0.5
+    bw := 22.0 * s
+    bh := 22.0 * s
+    rad := 5.0 * s
+    top_rgb := wc_shade_rgb(rgb, 12)
+    bot_rgb := wc_shade_rgb(rgb, -10)
+    paint := draw.linear_gradient(0.0, 0.0, 0.0, 1.0, [draw.gradient_stop(0.0, wc_rgb_to_color(top_rgb, a)), draw.gradient_stop(0.5, wc_rgb_to_color(rgb, a)), draw.gradient_stop(1.0, wc_rgb_to_color(bot_rgb, a))])
+    frame.fill_linear_gradient_rect(bx, by, bw, bh, rad, &paint) >>>
+    if hot {
+        cx := bx + bw * 0.5
+        cy := by + bh * 0.5
+        xr := 4.0 * s
+        fg := wc_rgb_to_color(0x4D0000, a)
+        lw := math.max(1.0, 1.45 * s)
+        frame.line(cx - xr, cy - xr, cx + xr, cy + xr, fg, lw) >>>
+        frame.line(cx + xr, cy - xr, cx - xr, cy + xr, fg, lw) >>>
+    }
+    << 0
+}
+
+pub struct WindowControls {
+    identity ui.CanvasEvent
+    id_val int
+    rect layout.Rect
+    policy_val WindowControlPolicy
+    pinned_val bool
+    maximized_val bool
+    enabled_val bool
+    revealed_val bool
+    hovered_btn_val int
+    armed_btn int
+    focused_val bool
+    dirty bool
+}
+
+pub fn window_controls(identity &ui.CanvasEvent, id int, bounds &layout.Rect, policy &WindowControlPolicy) WindowControls {
+    << WindowControls{
+        identity: copy_identity(identity), id_val: id, rect: copy_rect(bounds),
+        policy_val: WindowControlPolicy{show_min: policy.show_min, show_max: policy.show_max, show_pin: policy.show_pin},
+        pinned_val: false, maximized_val: false, enabled_val: true,
+        revealed_val: false, hovered_btn_val: WIN_BTN_NONE, armed_btn: WIN_BTN_NONE,
+        focused_val: false, dirty: true
+    }
+}
+
+pub fn (wc &WindowControls) id() int { << wc.id_val }
+pub fn (wc &WindowControls) bounds() layout.Rect { << copy_rect(&wc.rect) }
+pub fn (wc &WindowControls) policy() WindowControlPolicy { << WindowControlPolicy{show_min: wc.policy_val.show_min, show_max: wc.policy_val.show_max, show_pin: wc.policy_val.show_pin} }
+pub fn (wc &WindowControls) is_pinned() bool { << wc.pinned_val }
+pub fn (wc &WindowControls) is_maximized() bool { << wc.maximized_val }
+pub fn (wc &WindowControls) is_enabled() bool { << wc.enabled_val }
+pub fn (wc &WindowControls) is_revealed() bool { << wc.revealed_val || wc.focused_val }
+pub fn (wc &WindowControls) hovered_button() int { << wc.hovered_btn_val }
+pub fn (wc &WindowControls) needs_paint() bool { << wc.dirty }
+pub fn (wc $&WindowControls) painted() { wc.dirty = false }
+pub fn (wc $&WindowControls) dispose() { wc.revealed_val = false
+    wc.hovered_btn_val = WIN_BTN_NONE
+    wc.armed_btn = WIN_BTN_NONE }
+
+pub fn (wc $&WindowControls) set_bounds(bounds &layout.Rect) int {
+    validate_bounds(bounds) >>>
+    if !overlay_same_rect(&wc.rect, bounds) {
+        wc.rect = copy_rect(bounds)
+        wc.dirty = true
+    }
+    << 0
+}
+
+pub fn (wc &WindowControls) measure(styles &Styles) layout.Size {
+    d := math.max(1.0, styles.density)
+    << layout.Size{width: 32.0 * d, height: 32.0 * d}
+}
+
+pub fn (wc $&WindowControls) set_policy(policy &WindowControlPolicy) {
+    if wc.policy_val.show_min != policy.show_min || wc.policy_val.show_max != policy.show_max || wc.policy_val.show_pin != policy.show_pin {
+        wc.policy_val = WindowControlPolicy{show_min: policy.show_min, show_max: policy.show_max, show_pin: policy.show_pin}
+        if wc.hovered_btn_val >= 0 && !wc.policy_val.slot_enabled(wc.hovered_btn_val) { wc.hovered_btn_val = WIN_BTN_NONE }
+        wc.dirty = true
+    }
+}
+
+pub fn (wc $&WindowControls) set_pinned(pinned bool) {
+    if wc.pinned_val != pinned {
+        wc.pinned_val = pinned
+        wc.dirty = true
+    }
+}
+
+pub fn (wc $&WindowControls) set_maximized(maximized bool) {
+    if wc.maximized_val != maximized {
+        wc.maximized_val = maximized
+        wc.dirty = true
+    }
+}
+
+pub fn (wc $&WindowControls) set_enabled(enabled bool) {
+    if wc.enabled_val != enabled {
+        wc.enabled_val = enabled
+        if !enabled {
+            wc.revealed_val = false
+            wc.hovered_btn_val = WIN_BTN_NONE
+            wc.armed_btn = WIN_BTN_NONE
+        }
+        wc.dirty = true
+    }
+}
+
+fn (wc &WindowControls) hit_button_local(x f64, y f64) int {
+    if !wc.rect.contains(x, y) || wc.rect.width <= 0.0 || wc.rect.height <= 0.0 { << WIN_BTN_NONE }
+    $col := 1
+    if x < wc.rect.x + wc.rect.width * 0.5 { col = 0 }
+    $row := 1
+    if y < wc.rect.y + wc.rect.height * 0.5 { row = 0 }
+    slots := wc.policy_val.slots()
+    kind := slots[row * 2 + col]
+    if !wc.policy_val.slot_enabled(kind) { << WIN_BTN_NONE }
+    << kind
+}
+
+pub fn (wc &WindowControls) cursor_at(x f64, y f64) int {
+    if !wc.enabled_val { << ui.CURSOR_DEFAULT }
+    if wc.hit_button_local(x, y) >= 0 { << ui.CURSOR_HAND }
+    << ui.CURSOR_DEFAULT
+}
+
+pub fn (wc $&WindowControls) input(event &ui.InputEvent) Action {
+    if !wc.enabled_val || !belongs(&wc.identity, event) { << no_action(wc.id_val, wc.dirty) }
+    inside := wc.rect.contains(event.x, event.y)
+    if event.kind == ui.EV_POINTER_MOVE || event.kind == ui.EV_POINTER_ENTER || event.kind == ui.EV_POINTER_LEAVE {
+        rev := event.kind != ui.EV_POINTER_LEAVE && inside
+        $hb := WIN_BTN_NONE
+        if rev { hb = wc.hit_button_local(event.x, event.y) }
+        if wc.revealed_val != rev || wc.hovered_btn_val != hb {
+            wc.revealed_val = rev
+            wc.hovered_btn_val = hb
+            wc.dirty = true
+        }
+        << no_action(wc.id_val, wc.dirty)
+    }
+    if event.kind == ui.EV_POINTER_CANCEL {
+        if wc.armed_btn >= 0 || wc.revealed_val || wc.hovered_btn_val >= 0 {
+            wc.armed_btn = WIN_BTN_NONE
+            wc.revealed_val = false
+            wc.hovered_btn_val = WIN_BTN_NONE
+            wc.dirty = true
+        }
+        << no_action(wc.id_val, wc.dirty)
+    }
+    if event.kind == ui.EV_POINTER_DOWN && event.button == ui.BUTTON_LEFT && inside {
+        hb := wc.hit_button_local(event.x, event.y)
+        wc.revealed_val = true
+        wc.hovered_btn_val = hb
+        wc.armed_btn = hb
+        wc.dirty = true
+        << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: hb >= 0, consumed: true, value: f64(hb)}
+    }
+    if event.kind == ui.EV_POINTER_UP && event.button == ui.BUTTON_LEFT && wc.armed_btn >= 0 {
+        hit := wc.hit_button_local(event.x, event.y)
+        armed := wc.armed_btn
+        wc.armed_btn = WIN_BTN_NONE
+        wc.dirty = true
+        if hit == armed && hit >= 0 {
+            << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(hit)}
+        }
+        << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+    }
+    if event.kind == ui.EV_KEY_DOWN && wc.focused_val {
+        if event.key == ui.KEY_ENTER || event.key == 32 {
+            $act_btn := wc.hovered_btn_val
+            if act_btn < 0 { act_btn = WIN_BTN_CLOSE }
+            wc.dirty = true
+            << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(act_btn)}
+        }
+        if event.key == ui.KEY_ESCAPE {
+            wc.revealed_val = false
+            wc.hovered_btn_val = WIN_BTN_NONE
+            wc.dirty = true
+            << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+        }
+    }
+    << no_action(wc.id_val, wc.dirty)
+}
+
+pub fn (wc &WindowControls) paint_styled(frame $&draw.Frame, styles &Styles) int {
+    << paint_window_controls_frame(frame, &wc.rect, styles, &wc.policy_val, wc.is_revealed(), wc.hovered_btn_val, wc.pinned_val, wc.maximized_val) >>>
+}
+
+pub struct ModalCloseButton {
+    identity ui.CanvasEvent
+    id_val int
+    rect layout.Rect
+    enabled_val bool
+    hovered_val bool
+    pressed_val bool
+    focused_val bool
+    dirty bool
+}
+
+pub fn modal_close_button(identity &ui.CanvasEvent, id int, bounds &layout.Rect) ModalCloseButton {
+    << ModalCloseButton{
+        identity: copy_identity(identity), id_val: id, rect: copy_rect(bounds),
+        enabled_val: true, hovered_val: false, pressed_val: false, focused_val: false, dirty: true
+    }
+}
+
+pub fn (b &ModalCloseButton) id() int { << b.id_val }
+pub fn (b &ModalCloseButton) bounds() layout.Rect { << copy_rect(&b.rect) }
+pub fn (b &ModalCloseButton) is_enabled() bool { << b.enabled_val }
+pub fn (b &ModalCloseButton) is_hovered() bool { << b.hovered_val }
+pub fn (b &ModalCloseButton) is_pressed() bool { << b.pressed_val }
+pub fn (b &ModalCloseButton) needs_paint() bool { << b.dirty }
+pub fn (b $&ModalCloseButton) painted() { b.dirty = false }
+pub fn (b $&ModalCloseButton) dispose() { b.hovered_val = false
+    b.pressed_val = false }
+
+pub fn (b $&ModalCloseButton) set_bounds(bounds &layout.Rect) int {
+    validate_bounds(bounds) >>>
+    if !overlay_same_rect(&b.rect, bounds) {
+        b.rect = copy_rect(bounds)
+        b.dirty = true
+    }
+    << 0
+}
+
+pub fn (b &ModalCloseButton) measure(styles &Styles) layout.Size {
+    d := math.max(1.0, styles.density)
+    << layout.Size{width: 22.0 * d, height: 22.0 * d}
+}
+
+pub fn (b $&ModalCloseButton) set_enabled(enabled bool) {
+    if b.enabled_val != enabled {
+        b.enabled_val = enabled
+        if !enabled {
+            b.hovered_val = false
+            b.pressed_val = false
+        }
+        b.dirty = true
+    }
+}
+
+pub fn (b &ModalCloseButton) cursor_at(x f64, y f64) int {
+    if b.enabled_val && b.rect.contains(x, y) { << ui.CURSOR_HAND }
+    << ui.CURSOR_DEFAULT
+}
+
+pub fn (b $&ModalCloseButton) input(event &ui.InputEvent) Action {
+    if !b.enabled_val || !belongs(&b.identity, event) { << no_action(b.id_val, b.dirty) }
+    inside := b.rect.contains(event.x, event.y)
+    if event.kind == ui.EV_POINTER_MOVE || event.kind == ui.EV_POINTER_ENTER || event.kind == ui.EV_POINTER_LEAVE {
+        hot := event.kind != ui.EV_POINTER_LEAVE && inside
+        if b.hovered_val != hot {
+            b.hovered_val = hot
+            b.dirty = true
+        }
+        << no_action(b.id_val, b.dirty)
+    }
+    if event.kind == ui.EV_POINTER_CANCEL {
+        if b.hovered_val || b.pressed_val {
+            b.hovered_val = false
+            b.pressed_val = false
+            b.dirty = true
+        }
+        << no_action(b.id_val, b.dirty)
+    }
+    if event.kind == ui.EV_POINTER_DOWN && event.button == ui.BUTTON_LEFT && inside {
+        b.hovered_val = true
+        b.pressed_val = true
+        b.dirty = true
+        << Action{kind: ACTION_NONE, id: b.id_val, needs_paint: true, request_focus: true, consumed: true, value: 0.0}
+    }
+    if event.kind == ui.EV_POINTER_UP && event.button == ui.BUTTON_LEFT && b.pressed_val {
+        b.pressed_val = false
+        b.dirty = true
+        if inside {
+            << Action{kind: ACTION_ACTIVATE, id: b.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+        }
+        << Action{kind: ACTION_NONE, id: b.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+    }
+    if event.kind == ui.EV_KEY_DOWN && b.focused_val && (event.key == ui.KEY_ENTER || event.key == 32) {
+        b.dirty = true
+        << Action{kind: ACTION_ACTIVATE, id: b.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+    }
+    << no_action(b.id_val, b.dirty)
+}
+
+pub fn (b &ModalCloseButton) paint_styled(frame $&draw.Frame, styles &Styles) int {
+    << paint_modal_close_frame(frame, &b.rect, styles, b.hovered_val || b.focused_val, b.pressed_val, 1.0) >>>
+}

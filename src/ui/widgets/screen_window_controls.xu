@@ -1,0 +1,184 @@
+@ui/widgets
+
+#errors
+#ui
+#ui/draw
+#ui/layout
+
+// First-class Screen wrappers for WindowControls and ModalCloseButton.
+pub fn (s $&Screen) window_controls() int {
+    id := s.add_node(SCREEN_WINDOW_CONTROLS, true, ui.CURSOR_DEFAULT) >>>
+    empty := screen_empty()
+    pol := window_control_policy_default()
+    item := window_controls(&s.identity, id, &empty, &pol)
+    controls := $&s.controls
+    store := $&controls.window_controls
+    store[id] = item
+    << id
+}
+
+pub fn (s $&Screen) set_window_controls_policy(id int, policy &WindowControlPolicy) int {
+    node := s.node(id) >>>
+    if node.kind != SCREEN_WINDOW_CONTROLS || !s.controls.window_controls.has(id) {
+        >> errors.new("widgets: expected a window controls widget")
+    }
+    controls := $&s.controls
+    store := $&controls.window_controls
+    $item := store.take(id)
+    item.set_policy(policy)
+    store[id] = item
+    s.mark_node_dirty_quiet(id)
+    s.mark_paint_dirty()
+    << 0
+}
+
+pub fn (s $&Screen) set_window_controls_pinned(id int, pinned bool) int {
+    node := s.node(id) >>>
+    if node.kind != SCREEN_WINDOW_CONTROLS || !s.controls.window_controls.has(id) {
+        >> errors.new("widgets: expected a window controls widget")
+    }
+    controls := $&s.controls
+    store := $&controls.window_controls
+    $item := store.take(id)
+    item.set_pinned(pinned)
+    store[id] = item
+    s.mark_node_dirty_quiet(id)
+    s.mark_paint_dirty()
+    << 0
+}
+
+pub fn (s $&Screen) set_window_controls_maximized(id int, maximized bool) int {
+    node := s.node(id) >>>
+    if node.kind != SCREEN_WINDOW_CONTROLS || !s.controls.window_controls.has(id) {
+        >> errors.new("widgets: expected a window controls widget")
+    }
+    controls := $&s.controls
+    store := $&controls.window_controls
+    $item := store.take(id)
+    item.set_maximized(maximized)
+    store[id] = item
+    s.mark_node_dirty_quiet(id)
+    s.mark_paint_dirty()
+    << 0
+}
+
+pub fn (s $&Screen) modal_close_button() int {
+    id := s.add_node(SCREEN_MODAL_CLOSE, true, ui.CURSOR_HAND) >>>
+    empty := screen_empty()
+    item := modal_close_button(&s.identity, id, &empty)
+    controls := $&s.controls
+    store := $&controls.modal_closes
+    store[id] = item
+    << id
+}
+
+fn (s $&Screen) wc_place(id int, bounds &layout.Rect) int {
+    controls := $&s.controls
+    if controls.window_controls.has(id) {
+        store := $&controls.window_controls
+        $item := store.take(id)
+        item.set_bounds(bounds) >>> (err) {
+            store[id] = item
+            >> err
+        }
+        store[id] = item
+    }
+    << 0
+}
+
+fn (s $&Screen) wc_paint(id int, frame $&draw.Frame, styles &Styles, popup bool) int {
+    if popup { << 0 }
+    if s.controls.window_controls.has(id) {
+        << s.controls.window_controls[id].paint_styled(frame, styles) >>>
+    }
+    << 0
+}
+
+fn (s $&Screen) wc_input(id int, route int, event &ui.InputEvent) Action {
+    controls := $&s.controls
+    if controls.window_controls.has(id) {
+        store := $&controls.window_controls
+        $item := store.take(id)
+        $act := no_action(id, false)
+        if route == ROUTE_FOCUS { item.focused_val = true
+            item.dirty = true }
+        else if route == ROUTE_BLUR || route == ROUTE_CANCEL { item.focused_val = false
+            item.revealed_val = false
+            item.hovered_btn_val = WIN_BTN_NONE
+            item.armed_btn = WIN_BTN_NONE
+            item.dirty = true }
+        else { act = item.input(event) }
+        store[id] = item
+        if act.needs_paint { s.dirty = true }
+        << act
+    }
+    << no_action(id, false)
+}
+
+fn (s $&Screen) wc_state_op(id int, op int, flag bool) RefinedResult {
+    controls := $&s.controls
+    if controls.window_controls.has(id) {
+        store := $&controls.window_controls
+        $item := store.take(id)
+        if op == VOP_PAINTED { item.painted() }
+        else if op == VOP_ENABLE { item.set_enabled(flag) }
+        else if op == VOP_DISPOSE { item.dispose() }
+        store[id] = item
+    }
+    << refined_result()
+}
+
+fn (s $&Screen) mc_place(id int, bounds &layout.Rect) int {
+    controls := $&s.controls
+    if controls.modal_closes.has(id) {
+        store := $&controls.modal_closes
+        $item := store.take(id)
+        item.set_bounds(bounds) >>> (err) {
+            store[id] = item
+            >> err
+        }
+        store[id] = item
+    }
+    << 0
+}
+
+fn (s $&Screen) mc_paint(id int, frame $&draw.Frame, styles &Styles, popup bool) int {
+    if popup { << 0 }
+    if s.controls.modal_closes.has(id) {
+        << s.controls.modal_closes[id].paint_styled(frame, styles) >>>
+    }
+    << 0
+}
+
+fn (s $&Screen) mc_input(id int, route int, event &ui.InputEvent) Action {
+    controls := $&s.controls
+    if controls.modal_closes.has(id) {
+        store := $&controls.modal_closes
+        $item := store.take(id)
+        $act := no_action(id, false)
+        if route == ROUTE_FOCUS { item.focused_val = true
+            item.dirty = true }
+        else if route == ROUTE_BLUR || route == ROUTE_CANCEL { item.focused_val = false
+            item.hovered_val = false
+            item.pressed_val = false
+            item.dirty = true }
+        else { act = item.input(event) }
+        store[id] = item
+        if act.needs_paint { s.dirty = true }
+        << act
+    }
+    << no_action(id, false)
+}
+
+fn (s $&Screen) mc_state_op(id int, op int, flag bool) RefinedResult {
+    controls := $&s.controls
+    if controls.modal_closes.has(id) {
+        store := $&controls.modal_closes
+        $item := store.take(id)
+        if op == VOP_PAINTED { item.painted() }
+        else if op == VOP_ENABLE { item.set_enabled(flag) }
+        else if op == VOP_DISPOSE { item.dispose() }
+        store[id] = item
+    }
+    << refined_result()
+}

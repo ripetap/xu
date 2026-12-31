@@ -683,9 +683,9 @@ fn (s $&Screen) layout_modal_slots_styled(id int,styles &Styles) int {
     $bottom := math.max(pad,bounds.height - pad)
     if has_h {
         hh := s.slot_of(id,SLOT_HEADER)
-        hdr_w := math.max(0.0,inner_w - 36.0 * d)
+        hdr_w := math.max(0.0,inner_w - 24.0 * d)
         hdr_h := math.min(math.max(0.0,bottom - top),s.slot_host_natural_height_styled(id,hh,SLOT_HEADER,hdr_w,32.0 * d,styles))
-        s.place_slot_local(hh,&layout.Rect{x: pad,y: top,width: hdr_w,height: hdr_h})
+        s.place_slot_local(hh,&layout.Rect{x: pad + 24.0 * d,y: top,width: hdr_w,height: hdr_h})
         top += hdr_h + gap
     } else if s.texts[id - 1].len > 0 || s.descriptions[id - 1].len > 0 {
         tb := s.modal_title_bounds(id,styles) >>>

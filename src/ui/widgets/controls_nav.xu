@@ -54,9 +54,14 @@ pub fn tabs(identity &ui.CanvasEvent,id int,bounds &layout.Rect,count int,select
 pub fn (t &Tabs) is_selectable() bool { << t.selectable }
 pub fn (t $&Tabs) set_selectable(selectable bool) { t.selectable = selectable }
 pub fn segmented(identity &ui.CanvasEvent,id int,bounds &layout.Rect,count int,selected int) Tabs {
-    $result := tabs(identity,id,bounds,count,selected) >>>
-    result.segmented_val = true
-    << result
+    if !valid_identity(identity) || id <= 0 { >> errors.new("widgets: invalid control identity") }
+    validate_bounds(bounds) >>>
+    if count <= 0 || count > 64 || selected < -1 || selected >= count {
+        >> errors.new("widgets: invalid tabs count or selection")
+    }
+    << Tabs{id: id,identity: copy_identity(identity),bounds: copy_rect(bounds),count_val: count,selected_val: selected,segmented_val: true,active_idx: selected,automatic: true,item_widths: []f64{},layout_density: 1.0,layout_padding: layout.Insets{left: 0.0,top: 0.0,right: 0.0,bottom: 0.0},layout_gap: 0.0,
+        hovered_idx: -1,armed_idx: -1,enabled: true,focused: false,focus_visible: false,hovered: false,dirty: true,closed: false,
+        invalid: false,read_only: false,selectable: false,custom: empty_scalar_style(),indicator_motion: []TabsMotion{}}
 }
 pub fn (t &Tabs) id() int { << t.id }
 pub fn (t &Tabs) bounds() layout.Rect { << copy_rect(&t.bounds) }
@@ -121,7 +126,16 @@ pub fn (t $&Tabs) set_read_only(read_only bool) {
     }
 }
 fn (t $&Tabs) sync_selection_motion(prev_idx int,next_idx int) {
-    if prev_idx == next_idx { << }
+    if prev_idx == next_idx || prev_idx < 0 || next_idx < 0 {
+        if t.indicator_motion.len > 0 && next_idx >= 0 {
+            m := $&t.indicator_motion[0]
+            pos := $&m.pos
+            pos.snap(f64(next_idx)) >>> (err) { _ := err
+                << }
+            m.target_val = f64(next_idx)
+        }
+        <<
+    }
     if t.indicator_motion.len == 0 {
         sp := spring(f64(prev_idx)) >>> (err) { << }
         t.indicator_motion.push(TabsMotion{change: motion_spec().change,pos: sp,target_val: f64(next_idx),ticked: false})
@@ -137,9 +151,10 @@ fn (t $&Tabs) sync_selection_motion(prev_idx int,next_idx int) {
 pub fn (t $&Tabs) set_motion(spec &MotionSpec) int {
     spec.validate() >>>
     ss := motion_spring_spec(spec.change)
+    init_pos := f64(max_int(0,t.selected_val))
     if t.indicator_motion.len == 0 {
-        sp := spring(f64(t.selected_val)) >>>
-        t.indicator_motion.push(TabsMotion{change: spec.change,pos: sp,target_val: f64(t.selected_val),ticked: false})
+        sp := spring(init_pos) >>>
+        t.indicator_motion.push(TabsMotion{change: spec.change,pos: sp,target_val: init_pos,ticked: false})
     }
     m := $&t.indicator_motion[0]
     m.change = spec.change
@@ -148,7 +163,7 @@ pub fn (t $&Tabs) set_motion(spec &MotionSpec) int {
     << 0
 }
 pub fn (t $&Tabs) tick(now time.Instant,reduced_motion bool) bool {
-    if t.indicator_motion.len == 0 { << false }
+    if t.indicator_motion.len == 0 || t.selected_val < 0 { << false }
     target := f64(t.selected_val)
     m := $&t.indicator_motion[0]
     was_ticked := m.ticked
@@ -195,7 +210,7 @@ pub fn (t &Tabs) indicator_position() f64 {
     << math.max(0.0,math.min(f64(max_int(0,t.count_val - 1)),m.pos.value()))
 }
 fn (t &Tabs) has_animated_indicator() bool {
-    if t.indicator_motion.len == 0 { << false }
+    if t.indicator_motion.len == 0 || t.selected_val < 0 { << false }
     m := &t.indicator_motion[0]
     << m.ticked && m.pos.is_animating()
 }
@@ -231,7 +246,9 @@ pub fn (t $&Tabs) set_count(count int) int {
     << 0
 }
 pub fn (t $&Tabs) set_selected(index int) int {
-    if index < 0 || index >= t.count_val { >> errors.new("widgets: tab index out of range") }
+    $min_idx := 0
+    if t.segmented_val { min_idx = -1 }
+    if index < min_idx || index >= t.count_val { >> errors.new("widgets: tab index out of range") }
     if t.selected_val != index {
         prev := t.selected_val
         t.selected_val = index
@@ -402,10 +419,10 @@ pub fn (t $&Tabs) input(input &ui.InputEvent) Action {
         $candidate := t.active_idx
         $handled := false
         if input.key == ui.KEY_LEFT || input.key == ui.KEY_UP {
-            candidate = max_int(0,t.active_idx - 1)
+            if t.active_idx < 0 { candidate = 0 } else { candidate = max_int(0,t.active_idx - 1) }
             handled = true
         } else if input.key == ui.KEY_RIGHT || input.key == ui.KEY_DOWN {
-            candidate = min_int(t.count_val - 1,t.active_idx + 1)
+            if t.active_idx < 0 { candidate = 0 } else { candidate = min_int(t.count_val - 1,t.active_idx + 1) }
             handled = true
         } else if input.key == ui.KEY_HOME {
             candidate = 0
@@ -415,7 +432,10 @@ pub fn (t $&Tabs) input(input &ui.InputEvent) Action {
             handled = true
         }
         activate := t.automatic || input.key == ui.KEY_ENTER || input.key == 32
-        if input.key == ui.KEY_ENTER || input.key == 32 { handled = true }
+        if input.key == ui.KEY_ENTER || input.key == 32 {
+            candidate = max_int(0,candidate)
+            handled = true
+        }
         if handled {
             consumed = true
             t.active_idx=candidate

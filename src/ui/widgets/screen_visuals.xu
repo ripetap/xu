@@ -24,7 +24,7 @@ fn (s $&Screen) visual_finish_mut(result &RefinedResult) int {
     s.dirty = s.dirty || result.changed
     << 0
 }
-fn screen_visual_kind(kind int) bool { << kind == SCREEN_CHART || kind == SCREEN_BUTTON_GROUP || kind == SCREEN_RANGE_SLIDER || kind == SCREEN_SPLIT_VIEW || kind == SCREEN_MENU || kind == SCREEN_AUDIO_PLAYER || kind == SCREEN_VIDEO_PLAYER || kind == SCREEN_RICH_TEXT || kind == SCREEN_COMMAND_PALETTE || kind == SCREEN_ACCORDION || kind == SCREEN_TAG_INPUT || kind == SCREEN_ICON || kind == SCREEN_IMAGE || kind == SCREEN_STEP_INDICATOR }
+fn screen_visual_kind(kind int) bool { << kind == SCREEN_CHART || kind == SCREEN_BUTTON_GROUP || kind == SCREEN_RANGE_SLIDER || kind == SCREEN_SPLIT_VIEW || kind == SCREEN_MENU || kind == SCREEN_AUDIO_PLAYER || kind == SCREEN_VIDEO_PLAYER || kind == SCREEN_RICH_TEXT || kind == SCREEN_COMMAND_PALETTE || kind == SCREEN_ACCORDION || kind == SCREEN_TAG_INPUT || kind == SCREEN_ICON || kind == SCREEN_IMAGE || kind == SCREEN_STEP_INDICATOR || kind == SCREEN_WINDOW_CONTROLS || kind == SCREEN_MODAL_CLOSE }
 pub fn (s $&Screen) chart() int {
     id := s.add_node(SCREEN_CHART,true,ui.CURSOR_HAND) >>>
     item := chart.chart(&s.context,&s.identity,id,&screen_empty()) >>> (err) { s.abandon_node(id)
@@ -148,6 +148,12 @@ fn (s $&Screen) visual_place_styled(id int,bounds &layout.Rect,styles &Styles) i
     if node.kind == SCREEN_STEP_INDICATOR {
         s.step_place(id,bounds) >>>
         << 0 }
+    if node.kind == SCREEN_WINDOW_CONTROLS {
+        s.wc_place(id,bounds) >>>
+        << 0 }
+    if node.kind == SCREEN_MODAL_CLOSE {
+        s.mc_place(id,bounds) >>>
+        << 0 }
     if node.kind == SCREEN_VIDEO_PLAYER { owner := $&s.controls
         entries := $&owner.video_players
         if !entries.has(id) { >> errors.new("widgets: visual control is unavailable") }
@@ -253,6 +259,10 @@ fn (s $&Screen) visual_input(id int,route int,event &ui.InputEvent) Action {
         << no_action(id,false) }
     if node.kind == SCREEN_STEP_INDICATOR {
         << s.step_input(id,route,event) }
+    if node.kind == SCREEN_WINDOW_CONTROLS {
+        << s.wc_input(id,route,event) }
+    if node.kind == SCREEN_MODAL_CLOSE {
+        << s.mc_input(id,route,event) }
     if node.kind == SCREEN_VIDEO_PLAYER { owner := $&s.controls
         entries := $&owner.video_players
         if !entries.has(id) { >> errors.new("widgets: visual control is unavailable") }
@@ -353,6 +363,12 @@ fn (s $&Screen) visual_paint(id int,frame $&draw.Frame,styles &Styles,popup bool
     if node.kind == SCREEN_STEP_INDICATOR {
         s.step_paint(id,frame,styles,popup) >>>
         << 0 }
+    if node.kind == SCREEN_WINDOW_CONTROLS {
+        s.wc_paint(id,frame,styles,popup) >>>
+        << 0 }
+    if node.kind == SCREEN_MODAL_CLOSE {
+        s.mc_paint(id,frame,styles,popup) >>>
+        << 0 }
     if node.kind == SCREEN_VIDEO_PLAYER { owner := $&s.controls
         entries := $&owner.video_players
         if !entries.has(id) { >> errors.new("widgets: visual control is unavailable") }
@@ -451,6 +467,10 @@ fn (s $&Screen) visual_dispatch_flag(id int, op int, flag bool) int {
         result = s.image_state_op(id,op,flag) >>>
     } else if node.kind == SCREEN_STEP_INDICATOR {
         result = s.step_state_op(id,op,flag) >>>
+    } else if node.kind == SCREEN_WINDOW_CONTROLS {
+        result = s.wc_state_op(id,op,flag) >>>
+    } else if node.kind == SCREEN_MODAL_CLOSE {
+        result = s.mc_state_op(id,op,flag) >>>
     } else if node.kind == SCREEN_VIDEO_PLAYER {
         owner := $&s.controls
         entries := $&owner.video_players
@@ -543,7 +563,7 @@ fn (s $&Screen) visual_tick(id int,now time.Instant,reduced bool) ScreenAnimatio
         << ScreenAnimation{changed: false,deadline: time.zero_instant()} }
     if node.kind == SCREEN_COMMAND_PALETTE || node.kind == SCREEN_ACCORDION || node.kind == SCREEN_TAG_INPUT {
         << ScreenAnimation{changed: false,deadline: time.zero_instant()} }
-    if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR {
+    if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR || node.kind == SCREEN_WINDOW_CONTROLS || node.kind == SCREEN_MODAL_CLOSE {
         << ScreenAnimation{changed: false,deadline: time.zero_instant()} }
     if node.kind == SCREEN_VIDEO_PLAYER { owner := $&s.controls
         entries := $&owner.video_players
@@ -625,7 +645,7 @@ fn (s $&Screen) visual_style(id int,style &ControlStyle) int {
     else if node.kind == SCREEN_AUDIO_PLAYER { result = visual_map_apply1($&owner.audio_players,id,style,visual_audio_players_style) >>> }
     else if node.kind == SCREEN_RICH_TEXT { result = refined_result() }
     else if node.kind == SCREEN_COMMAND_PALETTE || node.kind == SCREEN_ACCORDION || node.kind == SCREEN_TAG_INPUT { result = refined_result() }
-    else if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR { result = refined_result() }
+    else if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR || node.kind == SCREEN_WINDOW_CONTROLS || node.kind == SCREEN_MODAL_CLOSE { result = refined_result() }
     else if node.kind == SCREEN_VIDEO_PLAYER { result = visual_map_apply1($&owner.video_players,id,style,visual_video_players_style) >>> }
     else if node.kind == SCREEN_SPLIT_VIEW { result = visual_map_apply1($&owner.splits,id,style,visual_splits_style) >>> }
     else if node.kind == SCREEN_MENU { result = visual_map_apply1($&owner.menus,id,style,visual_menus_style) >>> }
@@ -669,7 +689,7 @@ fn (s $&Screen) visual_motion(id int,spec &MotionSpec) int {
     else if node.kind == SCREEN_AUDIO_PLAYER { result = visual_map_apply1($&owner.audio_players,id,spec,visual_audio_players_motion) >>> }
     else if node.kind == SCREEN_RICH_TEXT { result = refined_result() }
     else if node.kind == SCREEN_COMMAND_PALETTE || node.kind == SCREEN_ACCORDION || node.kind == SCREEN_TAG_INPUT { result = refined_result() }
-    else if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR { result = refined_result() }
+    else if node.kind == SCREEN_ICON || node.kind == SCREEN_IMAGE || node.kind == SCREEN_STEP_INDICATOR || node.kind == SCREEN_WINDOW_CONTROLS || node.kind == SCREEN_MODAL_CLOSE { result = refined_result() }
     else if node.kind == SCREEN_VIDEO_PLAYER { result = visual_map_apply1($&owner.video_players,id,spec,visual_video_players_motion) >>> }
     else if node.kind == SCREEN_SPLIT_VIEW { result = visual_map_apply1($&owner.splits,id,spec,visual_splits_motion) >>> }
     else if node.kind == SCREEN_MENU { result = visual_map_apply1($&owner.menus,id,spec,visual_menus_motion) >>> }

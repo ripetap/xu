@@ -1,0 +1,580 @@
+@ui/widgets
+
+#math
+
+// Direct ARGB (0xAARRGGBB) framebuffer renderers for unified XUUI window controls
+// and compact 22×22 modal close buttons. Zero #os dependency; works identically on
+// hosted SwRaster (#window), HiDPI Canvas2D, and freestanding XUOS Ring-3 VMOs.
+
+fn wc_clamp_i(v int, lo int, hi int) int {
+    if v < lo { << lo }
+    if v > hi { << hi }
+    << v
+}
+
+fn wc_blend_px_ptr(base *raw u32, fb_w int, fb_h int, stride int, x int, y int, rgb int, alpha int) {
+    if x < 0 || y < 0 || x >= fb_w || y >= fb_h || alpha <= 0 { << }
+    $a := alpha
+    if a > 255 { a = 255 }
+    sr := (rgb >> 16) & 255
+    sg := (rgb >> 8) & 255
+    sb := rgb & 255
+    unsafe {
+        p := base + (y * stride + x)
+        if a >= 255 {
+            *p = (u32(255) << u32(24)) | (u32(sr) << u32(16)) | (u32(sg) << u32(8)) | u32(sb)
+            <<
+        }
+        dst := *p
+        da := int((dst >> u32(24)) & u32(255))
+        dr := int((dst >> u32(16)) & u32(255))
+        dg := int((dst >> u32(8)) & u32(255))
+        db := int(dst & u32(255))
+        inv := 255 - a
+        out_r := (sr * a + dr * inv + 127) / 255
+        out_g := (sg * a + dg * inv + 127) / 255
+        out_b := (sb * a + db * inv + 127) / 255
+        out_a := a + (da * inv + 127) / 255
+        *p = (u32(wc_clamp_i(out_a, 0, 255)) << u32(24)) | (u32(wc_clamp_i(out_r, 0, 255)) << u32(16)) | (u32(wc_clamp_i(out_g, 0, 255)) << u32(8)) | u32(wc_clamp_i(out_b, 0, 255))
+    }
+}
+
+fn wc_save_bg_rect_ptr(base *raw u32, fb_w int, fb_h int, stride int, bx int, by int, bw int, bh int) []u32 {
+    $out := []u32{}
+    if bw <= 0 || bh <= 0 { << out }
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            for lx in 0:bw {
+                px := bx + lx
+                if px >= 0 && px < fb_w && py >= 0 && py < fb_h {
+                    p := base + (py * stride + px)
+                    out.push(*p)
+                } else {
+                    out.push(u32(0))
+                }
+            }
+        }
+    }
+    << out
+}
+
+fn wc_restore_circle_cutout_ptr(base *raw u32, fb_w int, fb_h int, stride int, bg &[]u32, bx int, by int, bw int, bh int, cx int, cy int, rad int) {
+    if bw <= 0 || bh <= 0 || rad <= 0 || bg.len < bw * bh { << }
+    cx8 := cx * 8
+    cy8 := cy * 8
+    r2 := (rad * 8) * (rad * 8)
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            if py < 0 || py >= fb_h { -> }
+            for lx in 0:bw {
+                px := bx + lx
+                if px < 0 || px >= fb_w { -> }
+                $cov := 0
+                for sy in 0:4 {
+                    dy := (py * 8 + sy * 2 + 1) - cy8
+                    dy2 := dy * dy
+                    for sx in 0:4 {
+                        dx := (px * 8 + sx * 2 + 1) - cx8
+                        if dx * dx + dy2 <= r2 { cov += 1 }
+                    }
+                }
+                if cov > 0 {
+                    p := base + (py * stride + px)
+                    bgc := bg[ly * bw + lx]
+                    if cov >= 16 {
+                        *p = bgc
+                    } else {
+                        cur := *p
+                        ic := 16 - cov
+                        ca := (int((cur >> u32(24)) & u32(255)) * ic + int((bgc >> u32(24)) & u32(255)) * cov + 8) / 16
+                        cr := (int((cur >> u32(16)) & u32(255)) * ic + int((bgc >> u32(16)) & u32(255)) * cov + 8) / 16
+                        cg := (int((cur >> u32(8)) & u32(255)) * ic + int((bgc >> u32(8)) & u32(255)) * cov + 8) / 16
+                        cb := (int(cur & u32(255)) * ic + int(bgc & u32(255)) * cov + 8) / 16
+                        *p = (u32(ca) << u32(24)) | (u32(cr) << u32(16)) | (u32(cg) << u32(8)) | u32(cb)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn wc_ssaa_corner_cov(px int, py int, x int, y int, w int, h int, rad int, corner_mask int) int {
+    $rtl := 0
+    $rtr := 0
+    $rbr := 0
+    $rbl := 0
+    if (corner_mask & 1) != 0 { rtl = rad }
+    if (corner_mask & 2) != 0 { rtr = rad }
+    if (corner_mask & 4) != 0 { rbr = rad }
+    if (corner_mask & 8) != 0 { rbl = rad }
+    x0 := x
+    y0 := y
+    x1 := x + w
+    y1 := y + h
+    $in_tl := rtl > 0 && px < x0 + rtl && py < y0 + rtl
+    $in_tr := rtr > 0 && px >= x1 - rtr && py < y0 + rtr
+    $in_br := rbr > 0 && px >= x1 - rbr && py >= y1 - rbr
+    $in_bl := rbl > 0 && px < x0 + rbl && py >= y1 - rbl
+    if !in_tl && !in_tr && !in_br && !in_bl { << 16 }
+    $cx := 0
+    $cy := 0
+    $r := 0
+    if in_tl { cx = (x0 + rtl) * 8
+        cy = (y0 + rtl) * 8
+        r = rtl * 8 }
+    else if in_tr { cx = (x1 - rtr) * 8
+        cy = (y0 + rtr) * 8
+        r = rtr * 8 }
+    else if in_br { cx = (x1 - rbr) * 8
+        cy = (y1 - rbr) * 8
+        r = rbr * 8 }
+    else { cx = (x0 + rbl) * 8
+        cy = (y1 - rbl) * 8
+        r = rbl * 8 }
+    r2 := r * r
+    $cov := 0
+    for sy in 0:4 {
+        dy := (py * 8 + sy * 2 + 1) - cy
+        dy2 := dy * dy
+        for sx in 0:4 {
+            dx := (px * 8 + sx * 2 + 1) - cx
+            if dx * dx + dy2 <= r2 { cov += 1 }
+        }
+    }
+    << cov
+}
+
+fn wc_fill_shaded_quad_tile_ptr(base *raw u32, fb_w int, fb_h int, stride int, x int, y int, w int, h int, rad int, corner_mask int, rgb int) {
+    if w <= 0 || h <= 0 { << }
+    top_rgb := wc_shade_rgb(rgb, 14)
+    bot_rgb := wc_shade_rgb(rgb, -12)
+    mid := h / 2
+    bot_d := h - 1 - mid
+    $py := y
+    while py < y + h {
+        if py >= 0 && py < fb_h {
+            row_off := py - y
+            $row_rgb := rgb
+            if row_off <= mid {
+                $t := 0
+                if mid > 0 { t = ((mid - row_off) * 255) / mid }
+                rr := (((rgb >> 16) & 255) * (255 - t) + ((top_rgb >> 16) & 255) * t + 127) / 255
+                rg := (((rgb >> 8) & 255) * (255 - t) + ((top_rgb >> 8) & 255) * t + 127) / 255
+                rb := ((rgb & 255) * (255 - t) + (top_rgb & 255) * t + 127) / 255
+                row_rgb = (rr << 16) | (rg << 8) | rb
+            } else {
+                $t := 0
+                if bot_d > 0 { t = ((row_off - mid) * 255) / bot_d }
+                rr := (((rgb >> 16) & 255) * (255 - t) + ((bot_rgb >> 16) & 255) * t + 127) / 255
+                rg := (((rgb >> 8) & 255) * (255 - t) + ((bot_rgb >> 8) & 255) * t + 127) / 255
+                rb := ((rgb & 255) * (255 - t) + (bot_rgb & 255) * t + 127) / 255
+                row_rgb = (rr << 16) | (rg << 8) | rb
+            }
+            $px := x
+            while px < x + w {
+                if px >= 0 && px < fb_w {
+                    cov := wc_ssaa_corner_cov(px, py, x, y, w, h, rad, corner_mask)
+                    if cov >= 16 {
+                        wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, row_rgb, 255)
+                    } else if cov > 0 {
+                        wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, row_rgb, (cov * 255 + 8) / 16)
+                    }
+                }
+                px += 1
+            }
+        }
+        py += 1
+    }
+}
+
+fn wc_fill_rect_ptr(base *raw u32, fb_w int, fb_h int, stride int, x int, y int, w int, h int, rgb int, alpha int) {
+    $py := y
+    while py < y + h {
+        $px := x
+        while px < x + w {
+            wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, alpha)
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn wc_fill_rrect_ptr(base *raw u32, fb_w int, fb_h int, stride int, x int, y int, w int, h int, rad int, rgb int) {
+    if w <= 0 || h <= 0 { << }
+    $py := y
+    while py < y + h {
+        if py >= 0 && py < fb_h {
+            $px := x
+            while px < x + w {
+                if px >= 0 && px < fb_w {
+                    cov := wc_ssaa_corner_cov(px, py, x, y, w, h, rad, 15)
+                    if cov >= 16 {
+                        wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, 255)
+                    } else if cov > 0 {
+                        wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, (cov * 255 + 8) / 16)
+                    }
+                }
+                px += 1
+            }
+        }
+        py += 1
+    }
+}
+
+fn wc_fill_circle_ptr(base *raw u32, fb_w int, fb_h int, stride int, cx int, cy int, rad int, rgb int, alpha int) {
+    if rad <= 0 { << }
+    cx8 := cx * 8
+    cy8 := cy * 8
+    r2 := (rad * 8) * (rad * 8)
+    $py := cy - rad - 1
+    while py <= cy + rad + 1 {
+        $px := cx - rad - 1
+        while px <= cx + rad + 1 {
+            $cov := 0
+            for sy in 0:4 {
+                dy := (py * 8 + sy * 2 + 1) - cy8
+                dy2 := dy * dy
+                for sx in 0:4 {
+                    dx := (px * 8 + sx * 2 + 1) - cx8
+                    if dx * dx + dy2 <= r2 { cov += 1 }
+                }
+            }
+            if cov > 0 {
+                eff_a := (alpha * cov + 8) / 16
+                wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, eff_a)
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn wc_draw_seg_ptr(base *raw u32, fb_w int, fb_h int, stride int, x0 f64, y0 f64, x1 f64, y1 f64, width f64, rgb int, alpha int) {
+    dx := x1 - x0
+    dy := y1 - y0
+    len2 := dx * dx + dy * dy
+    hw := math.max(0.5, width * 0.5)
+    pad := hw + 1.2
+    ix0 := wc_clamp_i(int(math.floor(math.min(x0, x1) - pad)), 0, fb_w - 1)
+    iy0 := wc_clamp_i(int(math.floor(math.min(y0, y1) - pad)), 0, fb_h - 1)
+    ix1 := wc_clamp_i(int(math.ceil(math.max(x0, x1) + pad)), 0, fb_w - 1)
+    iy1 := wc_clamp_i(int(math.ceil(math.max(y0, y1) + pad)), 0, fb_h - 1)
+    $py := iy0
+    while py <= iy1 {
+        fy := f64(py) + 0.5
+        $px := ix0
+        while px <= ix1 {
+            fx := f64(px) + 0.5
+            $t := 0.0
+            if len2 > 0.0001 {
+                t = ((fx - x0) * dx + (fy - y0) * dy) / len2
+                if t < 0.0 { t = 0.0 }
+                if t > 1.0 { t = 1.0 }
+            }
+            ex := fx - (x0 + t * dx)
+            ey := fy - (y0 + t * dy)
+            dist := math.sqrt(ex * ex + ey * ey)
+            $cov := hw + 0.5 - dist
+            if cov > 0.0 {
+                if cov > 1.0 { cov = 1.0 }
+                ea := int(math.round(f64(alpha) * cov))
+                if ea > 0 {
+                    wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, ea)
+                }
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn wc_draw_glyph_ptr(base *raw u32, fb_w int, fb_h int, stride int, dpr int, kind int, cx f64, cy f64, fg int, pinned bool, maximized bool) {
+    _ := pinned
+    s := f64(dpr)
+    lw := 1.4 * s
+    if kind == WIN_BTN_CLOSE {
+        r := 3.0 * s
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy - r, cx + r, cy + r, lw, fg, 240)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + r, cy - r, cx - r, cy + r, lw, fg, 240)
+    } else if kind == WIN_BTN_MIN {
+        r := 3.0 * s
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy, cx + r, cy, lw, fg, 240)
+    } else if kind == WIN_BTN_MAX {
+        if maximized {
+            tl := 1.15 * s
+            // Back square (top-right offset)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 1.4 * s, cy - 3.0 * s, cx + 3.2 * s, cy - 3.0 * s, tl, fg, 240)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + 3.2 * s, cy - 3.0 * s, cx + 3.2 * s, cy + 1.5 * s, tl, fg, 240)
+            // Front square
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * s, cy - 1.2 * s, cx + 1.4 * s, cy - 1.2 * s, tl, fg, 240)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * s, cy + 3.2 * s, cx + 1.4 * s, cy + 3.2 * s, tl, fg, 240)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * s, cy - 1.2 * s, cx - 3.2 * s, cy + 3.2 * s, tl, fg, 240)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + 1.4 * s, cy - 1.2 * s, cx + 1.4 * s, cy + 3.2 * s, tl, fg, 240)
+        } else {
+            r := 3.0 * s
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy, cx + r, cy, 1.35 * s, fg, 240)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx, cy - r, cx, cy + r, 1.35 * s, fg, 240)
+        }
+    } else if kind == WIN_BTN_PIN {
+        wc_fill_rect_ptr(base, fb_w, fb_h, stride, int(math.round(cx - 1.8 * s)), int(math.round(cy - 3.0 * s)), wc_clamp_i(int(math.round(3.6 * s)), 1, 16), wc_clamp_i(int(math.round(2.4 * s)), 1, 16), fg, 245)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * s, cy, cx + 3.2 * s, cy, 1.3 * s, fg, 245)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx, cy + 0.2 * s, cx, cy + 3.2 * s, 1.25 * s, fg, 245)
+    }
+}
+
+pub fn blit_rounded_logo_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    dx int,
+    dy int,
+    dw int,
+    dh int,
+    rad int,
+    logo_rgba &[]u8,
+    sw int,
+    sh int,
+    dim_alpha int
+) {
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || logo_rgba.len < sw * sh * 4 || dim_alpha <= 0 { << }
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    pdx := dx * sc
+    pdy := dy * sc
+    pdw := dw * sc
+    pdh := dh * sc
+    if pdw <= 0 || pdh <= 0 { << }
+    prad := rad * sc
+    da_lim := wc_clamp_i(dim_alpha, 0, 255)
+    $py := pdy
+    while py < pdy + pdh {
+        if py >= 0 && py < fb_h {
+            ly := py - pdy
+            sy0 := (ly * sh) / pdh
+            $sy1 := ((ly + 1) * sh) / pdh
+            if sy1 <= sy0 { sy1 = sy0 + 1 }
+            if sy1 > sh { sy1 = sh }
+            $px := pdx
+            while px < pdx + pdw {
+                if px >= 0 && px < fb_w {
+                    cov16 := wc_ssaa_corner_cov(px, py, pdx, pdy, pdw, pdh, prad, 15)
+                    if cov16 > 0 {
+                        lx := px - pdx
+                        sx0 := (lx * sw) / pdw
+                        $sx1 := ((lx + 1) * sw) / pdw
+                        if sx1 <= sx0 { sx1 = sx0 + 1 }
+                        if sx1 > sw { sx1 = sw }
+                        $sr_sum := 0
+                        $sg_sum := 0
+                        $sb_sum := 0
+                        $sa_sum := 0
+                        $cnt := 0
+                        $sy := sy0
+                        while sy < sy1 {
+                            $sx := sx0
+                            while sx < sx1 {
+                                off := (sy * sw + sx) * 4
+                                sa := int(logo_rgba[off + 3])
+                                sr_sum += int(logo_rgba[off]) * sa
+                                sg_sum += int(logo_rgba[off + 1]) * sa
+                                sb_sum += int(logo_rgba[off + 2]) * sa
+                                sa_sum += sa
+                                cnt += 1
+                                sx += 1
+                            }
+                            sy += 1
+                        }
+                        if sa_sum > 0 && cnt > 0 {
+                            ar := sr_sum / sa_sum
+                            ag := sg_sum / sa_sum
+                            ab := sb_sum / sa_sum
+                            aa := sa_sum / cnt
+                            eff_a := (((aa * da_lim) / 255) * cov16 + 8) / 16
+                            if eff_a > 0 {
+                                rgb := (wc_clamp_i(ar, 0, 255) << 16) | (wc_clamp_i(ag, 0, 255) << 8) | wc_clamp_i(ab, 0, 255)
+                                wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, eff_a)
+                            }
+                        }
+                    }
+                }
+                px += 1
+            }
+        }
+        py += 1
+    }
+}
+
+// Paints the revealed 4-tile shaded 32×32 window control group with permanent
+// 6×6 px truly transparent circular center cutout and hover-only glyphs.
+pub fn paint_window_controls_grid_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    ox int,
+    oy int,
+    dark bool,
+    mx int,
+    my int,
+    policy &WindowControlPolicy,
+    pinned bool,
+    maximized bool
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    slots := policy.slots()
+    in_zone := window_control_hit_zone(ox, oy, mx, my)
+    $hcol := -1
+    $hrow := -1
+    if in_zone {
+        if mx < ox + 16 { hcol = 0 } else { hcol = 1 }
+        if my < oy + 16 { hrow = 0 } else { hrow = 1 }
+    }
+    pcx := (ox + 16) * sc
+    pcy := (oy + 16) * sc
+    prad := 3 * sc
+    pbox := prad + 1
+    pbw := pbox * 2
+    cbg := wc_save_bg_rect_ptr(base, fb_w, fb_h, stride, pcx - pbox, pcy - pbox, pbw, pbw)
+    for si in 0:4 {
+        kind := slots[si]
+        enabled := policy.slot_enabled(kind)
+        col := si % 2
+        row := si / 2
+        $mask := 4
+        if si == 0 { mask = 1 }
+        else if si == 1 { mask = 2 }
+        else if si == 2 { mask = 8 }
+        bh := in_zone && enabled && col == hcol && row == hrow
+        $tw := 15
+        if bh { tw = 16 }
+        $tx := ox
+        if col == 1 { tx = ox + 32 - tw }
+        $ty := oy
+        if row == 1 { ty = oy + 32 - tw }
+        fill := window_control_tile_rgb(kind, dark, bh, enabled, pinned)
+        wc_fill_shaded_quad_tile_ptr(base, fb_w, fb_h, stride, tx * sc, ty * sc, tw * sc, tw * sc, 7 * sc, mask, fill)
+        if bh {
+            fg := window_control_glyph_rgb(kind, pinned)
+            gcx := (f64(tx) + f64(tw) * 0.5) * f64(sc)
+            gcy := (f64(ty) + f64(tw) * 0.5) * f64(sc)
+            wc_draw_glyph_ptr(base, fb_w, fb_h, stride, sc, kind, gcx, gcy, fg, pinned, maximized)
+        }
+    }
+    wc_restore_circle_cutout_ptr(base, fb_w, fb_h, stride, &cbg, pcx - pbox, pcy - pbox, pbw, pbw, pcx, pcy, prad)
+}
+
+pub fn paint_window_controls_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    ox int,
+    oy int,
+    dark bool,
+    active bool,
+    hovered_zone bool,
+    mx int,
+    my int,
+    policy &WindowControlPolicy,
+    pinned bool,
+    maximized bool,
+    logo_rgba &[]u8,
+    logo_w int,
+    logo_h int
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    if !hovered_zone {
+        if logo_w > 0 && logo_h > 0 && logo_rgba.len >= logo_w * logo_h * 4 {
+            wc_fill_rrect_ptr(base, fb_w, fb_h, stride, ox * sc, oy * sc, 32 * sc, 32 * sc, 8 * sc, 0x0F1117)
+            $dim_a := 185
+            if active { dim_a = 255 }
+            blit_rounded_logo_argb_ptr(base, fb_w, fb_h, stride, sc, ox, oy, 32, 32, 8, logo_rgba, logo_w, logo_h, dim_a)
+        } else {
+            $bg := 0x1E222B
+            if !dark { bg = 0xE2E8F0 }
+            wc_fill_shaded_quad_tile_ptr(base, fb_w, fb_h, stride, ox * sc, oy * sc, 32 * sc, 32 * sc, 8 * sc, 15, bg)
+        }
+        if pinned {
+            $ring := 0x0F1117
+            if !dark { ring = 0xFFFFFF }
+            wc_fill_circle_ptr(base, fb_w, fb_h, stride, (ox + 26) * sc, (oy + 26) * sc, 3 * sc, ring, 255)
+            wc_fill_circle_ptr(base, fb_w, fb_h, stride, (ox + 26) * sc, (oy + 26) * sc, 2 * sc, 0x2563EB, 255)
+        }
+        <<
+    }
+    paint_window_controls_grid_argb_ptr(base, fb_w, fb_h, stride, sc, ox, oy, dark, mx, my, policy, pinned, maximized)
+}
+
+pub fn paint_window_controls_argb(
+    pixels $&[]u32,
+    fb_w int,
+    fb_h int,
+    ox int,
+    oy int,
+    dark bool,
+    active bool,
+    hovered_zone bool,
+    mx int,
+    my int,
+    policy &WindowControlPolicy,
+    pinned bool,
+    maximized bool,
+    logo_rgba &[]u8,
+    logo_w int,
+    logo_h int
+) {
+    if fb_w <= 0 || fb_h <= 0 || pixels.len < fb_w * fb_h { << }
+    unsafe {
+        base := (&pixels[0]) as *raw u32
+        paint_window_controls_argb_ptr(base, fb_w, fb_h, fb_w, 1, ox, oy, dark, active, hovered_zone, mx, my, policy, pinned, maximized, logo_rgba, logo_w, logo_h)
+    }
+}
+
+pub fn paint_modal_close_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    bx int,
+    by int,
+    dark bool,
+    hovered bool
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    fill := modal_close_rgb(dark, hovered)
+    wc_fill_shaded_quad_tile_ptr(base, fb_w, fb_h, stride, bx * sc, by * sc, 22 * sc, 22 * sc, 5 * sc, 15, fill)
+    if hovered {
+        cx := f64(bx + 11) * f64(sc)
+        cy := f64(by + 11) * f64(sc)
+        r := 4.0 * f64(sc)
+        lw := 1.45 * f64(sc)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy - r, cx + r, cy + r, lw, 0x4D0000, 242)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + r, cy - r, cx - r, cy + r, lw, 0x4D0000, 242)
+    }
+}
+
+pub fn paint_modal_close_argb(
+    pixels $&[]u32,
+    fb_w int,
+    fb_h int,
+    bx int,
+    by int,
+    dark bool,
+    hovered bool
+) {
+    if fb_w <= 0 || fb_h <= 0 || pixels.len < fb_w * fb_h { << }
+    unsafe {
+        base := (&pixels[0]) as *raw u32
+        paint_modal_close_argb_ptr(base, fb_w, fb_h, fb_w, 1, bx, by, dark, hovered)
+    }
+}

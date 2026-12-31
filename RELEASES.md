@@ -6,6 +6,19 @@
 
 ---
 
+## Xu 0.21.8
+
+- **Unified `#ui/widgets` Window Controls & Modal Close Button**:
+  - Added first-class `WindowControls` (`32×32 px`, 4-color shaded `15×15` tiles, `2 px` center cross gap, `6×6 px` truly transparent circular center cutout, `+1 px` inward hover expansion, hover-only glyphs, disabled muted-gray slots, mandatory Close) and `ModalCloseButton` (`22×22 px`, `r = 5 px`, shaded red with hover `×`) in `src/ui/widgets/{window_controls,screen_window_controls}.xu`.
+  - Upgraded `Modal`'s default close button from top-right `28×28` to unified top-left `22×22` with automatic left title clearance (`overlays.xu`, `screen_slots.xu`, `screen_selection.xu`).
+- **Freestanding ARGB Raster Renderers & Reusable XDF1 `Screen` Bridge**:
+  - Added zero-`#os` direct `*raw u32` ARGB renderers (`src/ui/widgets/window_controls_raster.xu`, supporting unfocused logo dimming and rounded dark backdrop) compatible with `#window`/`SwRaster`, HiDPI Canvas2D, and freestanding XUOS Ring-3 VMOs.
+  - Added reusable offscreen XDF1 `ScreenRasterCache` bridge (`src/ui/widgets/screen_raster.xu`) so `#window`/`SwRaster` apps can embed `#ui/widgets.Screen` with custom CJK/UI font stacks.
+- **`SegmentedControl` Unselected State (`selected == -1`)**:
+  - Allowed `selected == -1` in `segmented(...)` and `set_selected(id, -1)` (while keeping `Tabs` strict at `>= 0`) with guarded motion/keyboard navigation in `src/ui/widgets/{controls_nav,screen_basics}.xu`.
+
+---
+
 ## Xu 0.21.7
 
 Includes all improvements accumulated since `v0.21.4` (`0.21.5`, `0.21.6`, and `0.21.7`):

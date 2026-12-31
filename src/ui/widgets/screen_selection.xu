@@ -264,7 +264,7 @@ fn (s $&Screen) selectable_text_cursor_at(slot int,x f64,y f64) int {
 fn (s &Screen) modal_title_bounds(id int,styles &Styles) layout.Rect {
     bounds := s.bounds(id) >>>
     factor := math.max(1.0,math.max(styles.density,styles.text_scale))
-    << layout.Rect{x: bounds.x + 24.0 * factor,y: bounds.y + 30.0 * factor,width: math.max(0.0,bounds.width - 48.0 * factor),height: 50.0 * factor}
+    << layout.Rect{x: bounds.x + 44.0 * factor,y: bounds.y + 10.0 * factor,width: math.max(0.0,bounds.width - 68.0 * factor),height: 50.0 * factor}
 }
 
 fn (s &Screen) modal_message_bounds(id int,styles &Styles) layout.Rect {

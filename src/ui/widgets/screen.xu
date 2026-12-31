@@ -61,6 +61,8 @@ pub const SCREEN_TAG_INPUT = 47
 pub const SCREEN_ICON = 48
 pub const SCREEN_IMAGE = 49
 pub const SCREEN_STEP_INDICATOR = 50
+pub const SCREEN_WINDOW_CONTROLS = 51
+pub const SCREEN_MODAL_CLOSE = 52
 pub const ACTION_KEY = 5
 
 pub const XACP_MAX_NODES = 4096

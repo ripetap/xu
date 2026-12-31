@@ -949,6 +949,18 @@ fn (s $&Screen) measure_leaf_widget(id int,max_w f64,max_h f64,in_styles &Styles
         }
         << layout.Size{width: 240.0 * d, height: 56.0 * d}
     }
+    if kind == SCREEN_WINDOW_CONTROLS {
+        if s.controls.window_controls.has(id) {
+            << s.controls.window_controls[id].measure(styles)
+        }
+        << layout.Size{width: 32.0 * d, height: 32.0 * d}
+    }
+    if kind == SCREEN_MODAL_CLOSE {
+        if s.controls.modal_closes.has(id) {
+            << s.controls.modal_closes[id].measure(styles)
+        }
+        << layout.Size{width: 22.0 * d, height: 22.0 * d}
+    }
     if kind == SCREEN_BUTTON_GROUP {
         ctrls := $&s.controls
         bgs := $&ctrls.button_groups
