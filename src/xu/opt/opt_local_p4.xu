@@ -112,6 +112,29 @@ fn imm_valid_at(
     << true
 }
 
+fn imm_mark_wr_range(lo $&[]int, hi $&[]int, idx int, toff int, wb int) bool {
+    if toff < 0 || wb <= 0 || toff + wb > 512 { << false }
+    w0 := toff >> 3
+    w1 := (toff + wb - 1) >> 3
+    $w := w0
+    while w <= w1 {
+        if w < 32 {
+            lo[idx] = lo[idx] | (1 << w)
+        } else {
+            hi[idx] = hi[idx] | (1 << (w - 32))
+        }
+        w += 1
+    }
+    << true
+}
+
+fn imm_off_is_written(lo &[]int, hi &[]int, idx int, off int) bool {
+    if off < 0 || off >= 512 { << lo[idx] != 0 || hi[idx] != 0 }
+    w := off >> 3
+    if w < 32 { << (lo[idx] & (1 << w)) != 0 }
+    << (hi[idx] & (1 << (w - 32))) != 0
+}
+
 pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]bool) []bool {
     nfn := u.fns.len
     $changed := []bool{}
@@ -127,6 +150,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
     $param_off := []int{}
     $param_ro := []bool{}
     $param_data_ro := []bool{}
+    $param_wr_lo := []int{}
+    $param_wr_hi := []int{}
     $param_loc := []int{}
     $call_cnt := []int{}
     $sum_start := []int{}
@@ -169,6 +194,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
             }
             param_ro.push(pok)
             param_data_ro.push(pok)
+            param_wr_lo.push(0)
+            param_wr_hi.push(0)
             param_loc.push(pl)
             call_cnt.push(0)
             sum_start.push(0)
@@ -347,7 +374,21 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                 } else {
                     if (k == mir.MI_STORE_LOCAL || k == mir.MI_CALL_IND || k == mir.MI_VLOAD128 || k == mir.MI_VOLATILE_LOAD || k == mir.MI_VEXTRACT) && ins.b >= 0 && ins.b < g_nt && t_param[ins.b] >= 0 {
                         param_ro[param_off[fi] + t_param[ins.b]] = false
-                    } else if k == mir.MI_STORE_PTR || k == mir.MI_VOLATILE_STORE || k == mir.MI_VSTORE128 {
+                    } else if k == mir.MI_STORE_PTR {
+                        if ins.b >= 0 && ins.b < g_nt && t_param[ins.b] >= 0 { param_ro[param_off[fi] + t_param[ins.b]] = false }
+                        if ins.a >= 0 && ins.a < g_nt && t_param[ins.a] >= 0 {
+                            tp := t_param[ins.a]
+                            pidx := param_off[fi] + tp
+                            toff := t_off[ins.a] + ins.c
+                            $wb := narrow_norm_w(ins.d)
+                            if wb < 0 { wb = 0 - wb }
+                            if !imm_mark_wr_range($&param_wr_lo, $&param_wr_hi, pidx, toff, wb) {
+                                param_ro[pidx] = false
+                            } else if toff < 8 {
+                                param_data_ro[pidx] = false
+                            }
+                        }
+                    } else if k == mir.MI_VOLATILE_STORE || k == mir.MI_VSTORE128 {
                         if ins.a >= 0 && ins.a < g_nt && t_param[ins.a] >= 0 { param_ro[param_off[fi] + t_param[ins.a]] = false }
                         if ins.b >= 0 && ins.b < g_nt && t_param[ins.b] >= 0 { param_ro[param_off[fi] + t_param[ins.b]] = false }
                     } else if k == mir.MI_VBIN128 {
@@ -370,12 +411,12 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                             av := cargs_p[ai_p]
                             if av >= 0 && av < g_nt && t_param[av] >= 0 {
                                 tp := t_param[av]
-                                if gi_p >= 0 && gi_p != fi && cargs_p.len == u.fns[gi_p].nparams && t_off[av] == 0 {
+                                if gi_p >= 0 && cargs_p.len == u.fns[gi_p].nparams && t_off[av] == 0 {
                                     pt_src_fi.push(fi)
                                     pt_src_pi.push(tp)
                                     pt_dst_gi.push(gi_p)
                                     pt_dst_ai.push(ai_p)
-                                    has_fld_load[tp] = true
+                                    if gi_p != fi { has_fld_load[tp] = true }
                                 } else {
                                     param_ro[param_off[fi] + tp] = false
                                 }
@@ -569,6 +610,16 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                 param_data_ro[s_idx] = false
                 pt_prog = true
             }
+            n_lo := param_wr_lo[s_idx] | param_wr_lo[d_idx]
+            n_hi := param_wr_hi[s_idx] | param_wr_hi[d_idx]
+            if n_lo != param_wr_lo[s_idx] || n_hi != param_wr_hi[s_idx] {
+                param_wr_lo[s_idx] = n_lo
+                param_wr_hi[s_idx] = n_hi
+                if (n_lo & 1) != 0 && param_data_ro[s_idx] {
+                    param_data_ro[s_idx] = false
+                }
+                pt_prog = true
+            }
         }
         if !pt_prog { <- }
     }
@@ -693,7 +744,7 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                                     pav := opt_peel_copy(f, &ndef, &def_ii, cargs[pi])
                                     if !(pav >= 0 && pav < nt && ndef[pav] == 1 && def_ii[pav] >= 0 &&
                                          f.instrs[def_ii[pav]].kind == mir.MI_LOAD_LOCAL && f.instrs[def_ii[pav]].c == 0 &&
-                                         gi != fi && f.instrs[def_ii[pav]].b >= 0 && f.instrs[def_ii[pav]].b < f.nparams &&
+                                         f.instrs[def_ii[pav]].b >= 0 && f.instrs[def_ii[pav]].b < f.nparams &&
                                          param_ro[param_off[fi] + f.instrs[def_ii[pav]].b]) {
                                         param_ro[idx] = false
                                     }
@@ -725,6 +776,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
         $dt := dom_tree_new()
         $dt_ready := false
         $slot_ro := []bool{}
+        $slot_mut_lo := []int{}
+        $slot_mut_hi := []int{}
         $seen_ro_call := []bool{}
         $seen_free := []bool{}
         $init_blk := []int{}
@@ -732,6 +785,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
         $bb0_head := []int{}
         for l in 0:nl {
             slot_ro.push(l >= f.nparams)
+            slot_mut_lo.push(0)
+            slot_mut_hi.push(0)
             seen_ro_call.push(false)
             seen_free.push(false)
             init_blk.push(-1)
@@ -866,8 +921,22 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                     if ins.b >= 0 && ins.b < nt && maybe_loc[ins.b] >= 0 { slot_ro[maybe_loc[ins.b]] = false }
                     if ins.a >= 0 && ins.a < nt && maybe_loc[ins.a] >= 0 {
                         ml := maybe_loc[ins.a]
-                        if blk_cyclic[bi] || seen_ro_call[ml] || seen_free[ml] {
+                        $partial_mut := false
+                        if seen_free[ml] {
                             slot_ro[ml] = false
+                        } else if blk_cyclic[bi] || seen_ro_call[ml] {
+                            partial_mut = true
+                            base_off := maybe_off[ins.a]
+                            if base_off < 0 {
+                                slot_ro[ml] = false
+                            } else {
+                                toff := base_off + ins.c
+                                $wb := narrow_norm_w(ins.d)
+                                if wb < 0 { wb = 0 - wb }
+                                if !imm_mark_wr_range($&slot_mut_lo, $&slot_mut_hi, ml, toff, wb) {
+                                    slot_ro[ml] = false
+                                }
+                            }
                         } else if init_blk[ml] == -1 {
                             init_blk[ml] = bi
                             last_init_ii[ml] = ii
@@ -886,7 +955,7 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                             init_blk[ml] = -2
                             slot_ro[ml] = false
                         }
-                        if slot_ro[ml] {
+                        if slot_ro[ml] && !partial_mut {
                             base_off := maybe_off[ins.a]
                             if base_off < 0 {
                                 slot_ro[ml] = false
@@ -1064,7 +1133,10 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                                              f.instrs[def_ii[pav]].b == ml && f.instrs[def_ii[pav]].c <= 0
                                 if gi >= 0 && ai < u.fns[gi].nparams && cargs.len == u.fns[gi].nparams &&
                                    param_ro[param_off[gi] + ai] && is_addr0 {
+                                    d_idx := param_off[gi] + ai
                                     seen_ro_call[ml] = true
+                                    slot_mut_lo[ml] = slot_mut_lo[ml] | param_wr_lo[d_idx]
+                                    slot_mut_hi[ml] = slot_mut_hi[ml] | param_wr_hi[d_idx]
                                 } else {
                                     slot_ro[ml] = false
                                 }
@@ -1116,7 +1188,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                            imm_valid_at(f, &dt, sl_r, bi, ii, nl, &slot_ro, &init_blk, &last_init_ii, &blk_cyclic, &free_ml, &free_bi, &free_ii) {
                             $ki := bb0_head[sl_r]
                             while ki >= 0 {
-                                if bb0_offs[ki] == toff_r && !bb0_is_str[ki] {
+                                if bb0_offs[ki] == toff_r && !bb0_is_str[ki] &&
+                                   !imm_off_is_written(&slot_mut_lo, &slot_mut_hi, sl_r, toff_r) {
                                     fold_fis.push(fi)
                                     fold_iis.push(ii)
                                     fold_vals.push(bb0_vals[ki])
@@ -1148,7 +1221,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                                             $cnt := 0
                                             $ki := bb0_head[sl]
                                             while ki >= 0 {
-                                                if bb0_offs[ki] >= 0 && (!bb0_is_str[ki] || param_data_ro[idx]) {
+                                                if bb0_offs[ki] >= 0 && (!bb0_is_str[ki] || param_data_ro[idx]) &&
+                                                   !imm_off_is_written(&slot_mut_lo, &slot_mut_hi, sl, bb0_offs[ki]) {
                                                     sum_offs.push(bb0_offs[ki])
                                                     sum_vals.push(bb0_vals[ki])
                                                     sum_is_str.push(bb0_is_str[ki])
@@ -1167,6 +1241,7 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                                                 $ki := bb0_head[sl]
                                                 while ki >= 0 {
                                                     if bb0_offs[ki] == sum_offs[st_i + si] &&
+                                                       !imm_off_is_written(&slot_mut_lo, &slot_mut_hi, sl, bb0_offs[ki]) &&
                                                        bb0_is_str[ki] == sum_is_str[st_i + si] &&
                                                        bb0_vals[ki] == sum_vals[st_i + si] &&
                                                        (!bb0_is_str[ki] || (param_data_ro[idx] && bb0_strs[ki] == sum_strs[st_i + si])) {
@@ -1192,7 +1267,7 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                                     }
                                 } else if pav >= 0 && pav < nt && ndef[pav] == 1 && def_ii[pav] >= 0 &&
                                           f.instrs[def_ii[pav]].kind == mir.MI_LOAD_LOCAL && f.instrs[def_ii[pav]].c == 0 &&
-                                          gi != fi && f.instrs[def_ii[pav]].b >= 0 && f.instrs[def_ii[pav]].b < f.nparams &&
+                                          f.instrs[def_ii[pav]].b >= 0 && f.instrs[def_ii[pav]].b < f.nparams &&
                                           param_ro[param_off[fi] + f.instrs[def_ii[pav]].b] {
                                     // Handled by downward pass-through summary propagation below.
                                 } else {
@@ -1227,21 +1302,17 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
         for ei in 0:pt_src_fi.len {
             s := param_off[pt_src_fi[ei]] + pt_src_pi[ei]
             d := param_off[pt_dst_gi[ei]] + pt_dst_ai[ei]
-            if !param_ro[d] { -> }
-            if !param_ro[s] {
-                param_ro[d] = false
-                pt_ch = true
-                ->
-            }
-            if call_cnt[s] <= 0 || sum_cnt[s] < 0 { -> }
+            if s == d || !param_ro[d] || !param_ro[s] || call_cnt[s] <= 0 || sum_cnt[s] < 0 { -> }
             s_st := sum_start[s]
             s_n := sum_cnt[s]
             if sum_cnt[d] < 0 {
                 sum_start[d] = sum_offs.len
                 $cnt := 0
                 for si in 0:s_n {
-                    if !sum_is_str[s_st + si] || param_data_ro[d] {
-                        sum_offs.push(sum_offs[s_st + si])
+                    s_off := sum_offs[s_st + si]
+                    if (!sum_is_str[s_st + si] || param_data_ro[d]) &&
+                       !imm_off_is_written(&param_wr_lo, &param_wr_hi, d, s_off) {
+                        sum_offs.push(s_off)
                         sum_vals.push(sum_vals[s_st + si])
                         sum_is_str.push(sum_is_str[s_st + si])
                         sum_strs.push(sum_strs[s_st + si])
@@ -1257,13 +1328,15 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                 $di := cnt - 1
                 while di >= 0 {
                     $keep := false
-                    for si in 0:s_n {
-                        if sum_offs[s_st + si] == sum_offs[d_st + di] &&
-                           sum_is_str[s_st + si] == sum_is_str[d_st + di] &&
-                           sum_vals[s_st + si] == sum_vals[d_st + di] &&
-                           (!sum_is_str[s_st + si] || (param_data_ro[d] && sum_strs[s_st + si] == sum_strs[d_st + di])) {
-                            keep = true
-                            <-
+                    if !imm_off_is_written(&param_wr_lo, &param_wr_hi, d, sum_offs[d_st + di]) {
+                        for si in 0:s_n {
+                            if sum_offs[s_st + si] == sum_offs[d_st + di] &&
+                               sum_is_str[s_st + si] == sum_is_str[d_st + di] &&
+                               sum_vals[s_st + si] == sum_vals[d_st + di] &&
+                               (!sum_is_str[s_st + si] || (param_data_ro[d] && sum_strs[s_st + si] == sum_strs[d_st + di])) {
+                                keep = true
+                                <-
+                            }
                         }
                     }
                     if !keep {
@@ -1383,7 +1456,8 @@ pub fn opt_imm_ref_const_prop_ex(u $&mir.Mir, skip_fns &[]bool, skip_entries &[]
                     pi := t_param[g.instrs[ii].b]
                     idx := param_off[gi] + pi
                     off := t_off[g.instrs[ii].b] + g.instrs[ii].c
-                    if off >= 0 && (off & 7) == 0 && off <= 512 {
+                    if off >= 0 && (off & 7) == 0 && off <= 512 &&
+                       !imm_off_is_written(&param_wr_lo, &param_wr_hi, idx, off) {
                         st_i := sum_start[idx]
                         cnt := sum_cnt[idx]
                         for si in 0:cnt {

@@ -619,6 +619,7 @@ fn ifc_pred_killed_store_val(f &mir.MFn, w &IfcWork, di int, l int, bi int, out_
     }
     $has_sv := false
     $sv := -1
+    $saw_call := false
     $ii := f.blocks[lb].head
     while ii >= 0 && ii != di {
         ins := &f.instrs[ii]
@@ -626,8 +627,10 @@ fn ifc_pred_killed_store_val(f &mir.MFn, w &IfcWork, di int, l int, bi int, out_
         if k == mir.MI_STORE_LOCAL && ins.a == l && ins.c <= 0 {
             has_sv = true
             sv = ins.b
+            saw_call = false
         } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
             has_sv = false
+            saw_call = true
         }
         ii = ins.next
     }
@@ -635,28 +638,45 @@ fn ifc_pred_killed_store_val(f &mir.MFn, w &IfcWork, di int, l int, bi int, out_
         *out_sv = sv
         << true
     }
-    if lb <= 0 || lb >= w.pred1.len || (lb < w.touched.len && w.touched[lb]) {
+    if saw_call {
         << false
     }
-    pb := w.pred1[lb]
-    if pb < 0 || pb == bi || pb == lb {
-        << false
-    }
-    $pi := f.blocks[pb].head
-    while pi >= 0 {
-        ins := &f.instrs[pi]
-        k := ins.kind
-        if k == mir.MI_STORE_LOCAL && ins.a == l && ins.c <= 0 {
-            has_sv = true
-            sv = ins.b
-        } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
-            has_sv = false
+    $seen := []int{}
+    $cur := lb
+    for _ in 0:16 {
+        if cur <= 0 || cur >= w.pred1.len || (cur < w.touched.len && w.touched[cur]) {
+            << false
         }
-        pi = ins.next
-    }
-    if has_sv {
-        *out_sv = sv
-        << true
+        pb := w.pred1[cur]
+        if pb < 0 || pb == bi || pb == cur || (pb < w.touched.len && w.touched[pb]) || ifc_has(&seen, pb) {
+            << false
+        }
+        seen.push(pb)
+        $p_has_sv := false
+        $p_sv := -1
+        $p_call := false
+        $pi := f.blocks[pb].head
+        while pi >= 0 {
+            ins := &f.instrs[pi]
+            k := ins.kind
+            if k == mir.MI_STORE_LOCAL && ins.a == l && ins.c <= 0 {
+                p_has_sv = true
+                p_sv = ins.b
+                p_call = false
+            } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
+                p_has_sv = false
+                p_call = true
+            }
+            pi = ins.next
+        }
+        if p_has_sv {
+            *out_sv = p_sv
+            << true
+        }
+        if p_call {
+            << false
+        }
+        cur = pb
     }
     << false
 }

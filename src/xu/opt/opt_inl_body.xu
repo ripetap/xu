@@ -854,6 +854,75 @@ pub fn opt_inline_typed_cached_peel_arch(unit $&mir.Mir, native_entries &[]bool,
             $ii := f.blocks[bi].head
             while ii >= 0 {
                 ins := &f.instrs[ii]
+                if ins.kind == mir.MI_LOAD_FN_ADDR {
+                    cgi := li.get(mir.mfn_sval_ref(f, ins.sym))
+                    if cgi >= 0 { fn_escaped[cgi] = true }
+                }
+                ii = ins.next
+            }
+        }
+    }
+    for i in 0:unit.ffi_thunks.len {
+        ti := li.get(&unit.ffi_thunks[i])
+        if ti >= 0 { fn_escaped[ti] = true }
+    }
+    for i in 0:unit.ffi_adapters.len {
+        ai := li.get(&unit.ffi_adapters[i])
+        if ai >= 0 { fn_escaped[ai] = true }
+    }
+    for i in 0:unit.rom_callbacks.len {
+        ci := li.get(&unit.rom_callbacks[i].cb_label)
+        if ci >= 0 { fn_escaped[ci] = true }
+        ti := li.get(&unit.rom_callbacks[i].target_label)
+        if ti >= 0 { fn_escaped[ti] = true }
+    }
+    $fn_live := []bool{}
+    $live_q := []int{}
+    for fi in 0:unit.fns.len {
+        f := &unit.fns[fi]
+        is_root := f.is_pub || f.is_weak || f.is_exported || f.is_used || f.is_extern ||
+                   f.is_naked || f.is_interrupt || f.section_name.len > 0 ||
+                   f.label == "_xu_main" || f.label == "main" || f.label == "_xu_app_start" ||
+                   f.label == "_xu_str_concat" || f.label == "_xu_str_eq" ||
+                   local_str_starts_with(&f.label, "__xu_") ||
+                   local_str_starts_with(&f.label, "_xu_runtime_") ||
+                   fn_escaped[fi] ||
+                   (fi < native_entries.len && native_entries[fi]) ||
+                   (fi < no_inline_callees.len && no_inline_callees[fi]) ||
+                   (fi < in_cache_closure.len && in_cache_closure[fi]) ||
+                   (fi < skip_callers.len && skip_callers[fi])
+        fn_live.push(is_root)
+        if is_root { live_q.push(fi) }
+    }
+    $lqh := 0
+    while lqh < live_q.len {
+        fi := live_q[lqh]
+        lqh += 1
+        f := &unit.fns[fi]
+        if f.is_extern || f.blocks.len == 0 { -> }
+        for bi in 0:f.blocks.len {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                if ins.kind == mir.MI_CALL || ins.kind == mir.MI_LOAD_FN_ADDR {
+                    cgi := li.get(mir.mfn_sval_ref(f, ins.sym))
+                    if cgi >= 0 && !fn_live[cgi] {
+                        fn_live[cgi] = true
+                        live_q.push(cgi)
+                    }
+                }
+                ii = ins.next
+            }
+        }
+    }
+    for fi in 0:unit.fns.len {
+        if !fn_live[fi] { -> }
+        f := &unit.fns[fi]
+        if f.is_extern || f.blocks.len == 0 { -> }
+        for bi in 0:f.blocks.len {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
                 if ins.kind == mir.MI_CALL {
                     cgi := li.get(mir.mfn_sval_ref(f, ins.sym))
                     if cgi >= 0 {
@@ -865,9 +934,6 @@ pub fn opt_inline_typed_cached_peel_arch(unit $&mir.Mir, native_entries &[]bool,
                             ext_call_line[cgi] = ins.line
                         }
                     }
-                } else if ins.kind == mir.MI_LOAD_FN_ADDR {
-                    cgi := li.get(mir.mfn_sval_ref(f, ins.sym))
-                    if cgi >= 0 { fn_escaped[cgi] = true }
                 }
                 ii = ins.next
             }
@@ -1059,6 +1125,7 @@ pub fn opt_inline_typed_cached_peel_arch(unit $&mir.Mir, native_entries &[]bool,
     $n := 0
     for oi in 0:caller_order.len {
         fi := caller_order[oi]
+        if !fn_live[fi] { -> }
         if fi < skip_callers.len && skip_callers[fi] { -> }
         if unit.fns[fi].is_extern || unit.fns[fi].is_naked || unit.fns[fi].is_interrupt || (fi < native_entries.len && native_entries[fi]) {
             ->
