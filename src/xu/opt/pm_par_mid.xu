@@ -67,7 +67,7 @@ fn pm_par_stage_dispatch(
     if st == PM_STAGE_POST_PART2 {
         pm_post_dfe_part2_fn(&batch.cfg, $&item.mf, fold_w, gvn_w, licm_w, batch.flag_a, ps)
     } else if st == PM_STAGE_MID_UNROLL {
-        item.out_b = pm_mid_full_unroll_fn(&batch.cfg, $&item.mf, fold_w, gvn_w, licm_w, ps)
+        item.out_b = pm_mid_full_unroll_fn(&batch.cfg, $&item.mf, fold_w, gvn_w, licm_w, batch.flag_a, ps)
     } else if st == PM_STAGE_MID_IFC_JT {
         if batch.flag_d {
             pm_mid_promote_carry_fn(&batch.cfg, $&item.mf, fold_w, gvn_w, licm_w, tv_failed, ps)

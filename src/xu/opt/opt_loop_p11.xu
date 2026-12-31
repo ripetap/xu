@@ -627,23 +627,23 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
                 max_ins_prod = 480
             } else if !fu_has_inner_loop(&loops, li) && !fu_has_div_mod(f, lp) {
                 nested_x64 := is_x64 && fu_is_nested_in_loop(&loops, li)
+                tbl_n := fu_count_iv_table_loads(f, lp, iv)
                 if !nested_x64 || lp_ins <= 56 {
                     if !has_panic_exit && exit_blks.len == 1 && body_blks.len == 1 && trip <= 4 {
                         if max_ins_prod < 544 { max_ins_prod = 544 }
                     }
-                    tbl_n := fu_count_iv_table_loads(f, lp, iv)
                     if tbl_n >= 2 && body_blks.len <= 8 && lp_ins <= 66 {
                         if max_trip < 10 { max_trip = 10 }
                         if max_blk_prod < 80 { max_blk_prod = 80 }
                         if max_ins_prod < 660 { max_ins_prod = 660 }
                     }
-                    if tbl_n >= 3 && body_blks.len <= 12 && lp_ins <= 96 {
-                        if max_trip < 10 { max_trip = 10 }
-                        if max_blk_prod < 110 { max_blk_prod = 110 }
-                        if max_ins_prod < 900 { max_ins_prod = 900 }
-                    }
                 }
-                if nested_x64 && lp_ins > 34 && max_ins_prod > 240 {
+                if tbl_n >= 3 && body_blks.len <= 12 && lp_ins <= 96 {
+                    if max_trip < 10 { max_trip = 10 }
+                    if max_blk_prod < 110 { max_blk_prod = 110 }
+                    if max_ins_prod < 900 { max_ins_prod = 900 }
+                }
+                if nested_x64 && tbl_n < 3 && lp_ins > 34 && max_ins_prod > 240 {
                     max_ins_prod = 240
                 }
             }
@@ -926,23 +926,23 @@ pub fn opt_full_unroll_small_dbg_arch(f $&mir.MFn, dbg bool, is_x64 bool) bool {
                 max_ins_prod = 480
             } else if !fu_has_inner_loop(&loops, li) && !fu_has_div_mod(f, lp) {
                 nested_x64 := is_x64 && fu_is_nested_in_loop(&loops, li)
+                tbl_n := fu_count_iv_table_loads(f, lp, iv)
                 if !nested_x64 || lp_ins <= 56 {
                     if !has_panic_exit && exit_blks.len == 1 && lp.blocks.len == 1 && trip <= 4 {
                         if max_ins_prod < 544 { max_ins_prod = 544 }
                     }
-                    tbl_n := fu_count_iv_table_loads(f, lp, iv)
                     if tbl_n >= 2 && lp.blocks.len <= 8 && lp_ins <= 66 {
                         if max_trip < 10 { max_trip = 10 }
                         if max_blk_prod < 80 { max_blk_prod = 80 }
                         if max_ins_prod < 660 { max_ins_prod = 660 }
                     }
-                    if tbl_n >= 3 && lp.blocks.len <= 12 && lp_ins <= 96 {
-                        if max_trip < 10 { max_trip = 10 }
-                        if max_blk_prod < 110 { max_blk_prod = 110 }
-                        if max_ins_prod < 900 { max_ins_prod = 900 }
-                    }
                 }
-                if nested_x64 && lp_ins > 34 && max_ins_prod > 240 {
+                if tbl_n >= 3 && lp.blocks.len <= 12 && lp_ins <= 96 {
+                    if max_trip < 10 { max_trip = 10 }
+                    if max_blk_prod < 110 { max_blk_prod = 110 }
+                    if max_ins_prod < 900 { max_ins_prod = 900 }
+                }
+                if nested_x64 && tbl_n < 3 && lp_ins > 34 && max_ins_prod > 240 {
                     max_ins_prod = 240
                 }
             }

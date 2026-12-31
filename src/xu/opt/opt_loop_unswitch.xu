@@ -1079,7 +1079,7 @@ fn pc_is_pure_panic_blk(f &mir.MFn, b int) bool {
 }
 
 fn pc_match_const_k_diamond(f &mir.MFn, cur_b int, start_ii int, d_loc int, k_idx int, want_esize int,
-                            rpred &[]int, is_d_addr &[]bool, def_cnt &[]int, use_cnt &[]int) PushDiamond {
+                            rpred &[]int, is_d_addr &[]bool, is_scr_addr &[]bool, def_cnt &[]int, use_cnt &[]int) PushDiamond {
     nb := f.blocks.len
     if cur_b < 0 || cur_b >= nb || f.blocks[cur_b].tkind != mir.TKIND_BRANCH { << pc_empty_diamond() }
     fast_b := f.blocks[cur_b].tb
@@ -1136,7 +1136,9 @@ fn pc_match_const_k_diamond(f &mir.MFn, cur_b int, start_ii int, d_loc int, k_id
         } else if sk == mir.MI_ADDR && sins.b != d_loc && sins.c <= 0 && ea_t < 0 {
             ea_t = sins.a
         } else if sk == mir.MI_ADDR && sins.b == d_loc && sins.c <= 0 {
-        } else if sk == mir.MI_STORE_PTR && !has_ea_st && ea_t >= 0 && sins.a == ea_t && sins.c == 0 {
+        } else if sk == mir.MI_STORE_PTR && !has_ea_st && sins.c == 0 &&
+                  ((ea_t >= 0 && sins.a == ea_t) || (ea_t < 0 && sins.a >= 0 && sins.a < is_scr_addr.len && is_scr_addr[sins.a])) {
+            if ea_t < 0 { ea_t = sins.a }
             v_slow = push_unwrap_copy_in_blk(f, slow_b, sins.b)
             has_ea_st = true
         } else if sk == mir.MI_CALL && !has_call && mir.mfn_sval_eq(f, sins.sym, rtabi.RT_SLICE_PUSH) {
@@ -1360,9 +1362,13 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
         $bad_loc := false
         $is_d_addr := []bool{}
         $is_scr_addr := []bool{}
+        $is_other_d_addr := []bool{}
+        $is_other_alloc := []bool{}
         for _ in 0:cur_nt {
             is_d_addr.push(false)
             is_scr_addr.push(false)
+            is_other_d_addr.push(false)
+            is_other_alloc.push(false)
         }
         for bi in 0:cur_nb {
             $ii := f.blocks[bi].head
@@ -1380,9 +1386,16 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                             <-
                         }
                         is_d_addr[ins.a] = true
-                    } else if ins.b >= f.nparams && ins.c <= 0 && ins.a >= 0 && ins.a < cur_nt && ts.def_cnt[ins.a] == 1 {
-                        is_scr_addr[ins.a] = true
+                    } else if ins.b >= f.nparams && ins.b < nl && ins.c <= 0 && ins.a >= 0 && ins.a < cur_nt && ts.def_cnt[ins.a] == 1 {
+                        if cand3[ins.b] && has_addr3[ins.b] {
+                            is_other_d_addr[ins.a] = true
+                        } else {
+                            is_scr_addr[ins.a] = true
+                        }
                     }
+                } else if ins.kind == mir.MI_CALL && mir.mfn_sval_eq(f, ins.sym, rtabi.RT_ALLOC_UNZEROED) &&
+                          ins.a >= 0 && ins.a < cur_nt && ts.def_cnt[ins.a] == 1 {
+                    is_other_alloc[ins.a] = true
                 }
                 ii = ins.next
             }
@@ -1395,10 +1408,19 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                 $ii := f.blocks[bi].head
                 while ii >= 0 {
                     ins := &f.instrs[ii]
-                    if ins.kind == mir.MI_COPY && ins.a >= 0 && ins.a < cur_nt && ts.def_cnt[ins.a] == 1 &&
-                       ins.b >= 0 && ins.b < cur_nt && is_d_addr[ins.b] && !is_d_addr[ins.a] {
-                        is_d_addr[ins.a] = true
-                        cp = true
+                    if ins.kind == mir.MI_COPY && ins.a >= 0 && ins.a < cur_nt && ts.def_cnt[ins.a] == 1 && ins.b >= 0 && ins.b < cur_nt {
+                        if is_d_addr[ins.b] && !is_d_addr[ins.a] {
+                            is_d_addr[ins.a] = true
+                            cp = true
+                        }
+                        if is_other_d_addr[ins.b] && !is_other_d_addr[ins.a] {
+                            is_other_d_addr[ins.a] = true
+                            cp = true
+                        }
+                        if is_other_alloc[ins.b] && !is_other_alloc[ins.a] {
+                            is_other_alloc[ins.a] = true
+                            cp = true
+                        }
                     }
                     ii = ins.next
                 }
@@ -1515,6 +1537,12 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                             da := push_unwrap_copy_in_blk(f, cur_b, f.margs[a0].v)
                             ea := push_unwrap_copy_in_blk(f, cur_b, f.margs[a1].v)
                             esza := push_unwrap_copy_in_blk(f, cur_b, f.margs[a2].v)
+                            if da >= 0 && da < cur_nt && is_other_d_addr[da] && !is_d_addr[da] &&
+                               !pc_instr_touches_mask(f, ins, &is_d_addr) {
+                                bc_all_same_param = false
+                                cur_ii = ins.next
+                                ->
+                            }
                             if da >= 0 && da < cur_nt && is_d_addr[da] && ea == last_scr_t && last_scr_st >= 0 &&
                                lp_is_const(f, esza) && (ins.a < 0 || ts.use_cnt[ins.a] == 0) {
                                 esz := lp_cval(f, esza)
@@ -1539,6 +1567,8 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                           !pc_instr_touches_mask(f, ins, &is_d_addr) {
                     last_scr_t = ins.a
                     last_scr_st = cur_ii
+                } else if pc_is_other_slice_op(f, cur_b, ins, &is_d_addr, &is_other_d_addr, &is_other_alloc, &is_scr_addr) {
+                    bc_all_same_param = false
                 } else {
                     safe_pre := (ik == mir.MI_NOP || ik == mir.MI_COPY || ik == mir.MI_SELECT || ik == mir.MI_UN ||
                                  (ik == mir.MI_ADDR && ins.b != d_loc) ||
@@ -1630,14 +1660,14 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
             k_idx := diamonds.len + 1
             // Try matching Push Diamond `k_idx` at tail of `cur_b` (from `cur_ii`).
             $pd := pc_empty_diamond()
-            if cur_ii == f.blocks[cur_b].head {
-                cand_pd := pc_match_diamond(f, cur_b, &rpred, &ts.def_cnt, &ts.def_ii, &ts.use_cnt)
-                if cand_pd.ok && !cand_pd.d_is_ptr && cand_pd.d_local == d_loc && cand_pd.esize == esize {
-                    pd = cand_pd
-                }
+            cand_pd := pc_match_diamond(f, cur_b, &rpred, &ts.def_cnt, &ts.def_ii, &ts.use_cnt)
+            if cand_pd.ok && !cand_pd.d_is_ptr && cand_pd.d_local == d_loc && cand_pd.esize == esize &&
+               (cur_ii == f.blocks[cur_b].head ||
+                (pc_ii_at_or_after(f, cur_ii, cand_pd.len_ii) && pc_ii_at_or_after(f, cur_ii, cand_pd.cap_ii))) {
+                pd = cand_pd
             }
             if !pd.ok {
-                cand_ck := pc_match_const_k_diamond(f, cur_b, cur_ii, d_loc, k_idx, esize, &rpred, &is_d_addr, &ts.def_cnt, &ts.use_cnt)
+                cand_ck := pc_match_const_k_diamond(f, cur_b, cur_ii, d_loc, k_idx, esize, &rpred, &is_d_addr, &is_scr_addr, &ts.def_cnt, &ts.use_cnt)
                 if cand_ck.ok {
                     pd = cand_ck
                 }
@@ -1657,6 +1687,8 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                                 blk_ok = false
                                 <-
                             }
+                        } else if pc_is_other_slice_op(f, cur_b, ins, &is_d_addr, &is_other_d_addr, &is_other_alloc, &is_scr_addr) {
+                            bc_all_same_param = false
                         } else {
                             safe_mid := (ik == mir.MI_NOP || ik == mir.MI_COPY || ik == mir.MI_SELECT || ik == mir.MI_UN ||
                                          (ik == mir.MI_ADDR && ins.b != d_loc) ||
@@ -1687,22 +1719,39 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
                 ->
             }
 
+            $ofb := -1
+            $osb := -1
+            $onxt := -1
+            if pc_match_other_slice_diamond(f, cur_b, cur_ii, d_loc, &is_d_addr, &is_other_d_addr, &is_other_alloc, &is_scr_addr, &rpred, &is_pblk, &vis, $&ofb, $&osb, $&onxt) {
+                vis[ofb] = true
+                vis[osb] = true
+                vis[onxt] = true
+                bc_all_same_param = false
+                cur_b = onxt
+                cur_ii = f.blocks[onxt].head
+                ->
+            }
+
             // Not a push diamond in `cur_b`; check if `cur_b` from `cur_ii` is pure/read-only and steps across a panic guard.
             $pure_b := true
             $sii2 := cur_ii
             while sii2 >= 0 {
                 ins := &f.instrs[sii2]
                 ik := ins.kind
-                safe_step := (ik == mir.MI_NOP || ik == mir.MI_COPY || ik == mir.MI_SELECT || ik == mir.MI_UN ||
-                              (ik == mir.MI_ADDR && ins.b == d_loc && ins.c <= 0) ||
-                              (ik == mir.MI_ADDR && ins.b != d_loc) ||
-                              (ik == mir.MI_LOAD_LOCAL && ins.b != d_loc) ||
-                              (ik == mir.MI_BIN && ins.b != mir.BIN_DIV && ins.b != mir.BIN_MOD) ||
-                              ik == mir.MI_LOAD_PTR) &&
-                             !pc_instr_touches_mask(f, ins, &is_d_addr)
-                if !safe_step {
-                    pure_b = false
-                    <-
+                if pc_is_other_slice_op(f, cur_b, ins, &is_d_addr, &is_other_d_addr, &is_other_alloc, &is_scr_addr) {
+                    bc_all_same_param = false
+                } else {
+                    safe_step := (ik == mir.MI_NOP || ik == mir.MI_COPY || ik == mir.MI_SELECT || ik == mir.MI_UN ||
+                                  (ik == mir.MI_ADDR && ins.b == d_loc && ins.c <= 0) ||
+                                  (ik == mir.MI_ADDR && ins.b != d_loc) ||
+                                  (ik == mir.MI_LOAD_LOCAL && ins.b != d_loc) ||
+                                  (ik == mir.MI_BIN && ins.b != mir.BIN_DIV && ins.b != mir.BIN_MOD) ||
+                                  ik == mir.MI_LOAD_PTR) &&
+                                 !pc_instr_touches_mask(f, ins, &is_d_addr)
+                    if !safe_step {
+                        pure_b = false
+                        <-
+                    }
                 }
                 sii2 = ins.next
             }
@@ -1850,12 +1899,16 @@ fn pc_coalesce_empty_init(f $&mir.MFn, can_alloc_unz bool) bool {
             f.blocks[pd.cur_b].tc = -1
             f.blocks[pd.fast_b].head = -1
             f.blocks[pd.fast_b].tail = -1
-            f.blocks[pd.fast_b].tkind = mir.TKIND_JUMP
-            f.blocks[pd.fast_b].ta = pd.next_b
+            f.blocks[pd.fast_b].tkind = mir.TKIND_OPEN
+            f.blocks[pd.fast_b].ta = -1
+            f.blocks[pd.fast_b].tb = -1
+            f.blocks[pd.fast_b].tc = -1
             f.blocks[pd.slow_b].head = -1
             f.blocks[pd.slow_b].tail = -1
-            f.blocks[pd.slow_b].tkind = mir.TKIND_JUMP
-            f.blocks[pd.slow_b].ta = pd.next_b
+            f.blocks[pd.slow_b].tkind = mir.TKIND_OPEN
+            f.blocks[pd.slow_b].ta = -1
+            f.blocks[pd.slow_b].tb = -1
+            f.blocks[pd.slow_b].tc = -1
         }
         any_changed = true
         stale = true

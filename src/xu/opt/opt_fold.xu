@@ -1,5 +1,6 @@
 @xu/opt
 
+#math
 #xu/mir
 
 #xu/rtabi
@@ -672,6 +673,10 @@ fn fold_bin_ex(op int, x int, y int, is_u bool, ok $&[]bool) int {
     << fold_bin(op, x, y, ok)
 }
 
+fn fold_f64_is_finite(bits int) bool {
+    << ((bits >> 52) & 2047) != 2047
+}
+
 fn fold_bin(op int, x int, y int, ok $&[]bool) int {
     ok[0] = true
     if op == mir.BIN_ADD { << x + y }
@@ -737,6 +742,33 @@ fn fold_bin(op int, x int, y int, ok $&[]bool) int {
     }
     if op == mir.BIN_GE {
         if x >= y { << 1 }
+        << 0
+    }
+    if (op == mir.BIN_FADD || op == mir.BIN_FSUB || op == mir.BIN_FMUL || op == mir.BIN_FDIV) &&
+       fold_f64_is_finite(x) && fold_f64_is_finite(y) &&
+       (op != mir.BIN_FDIV || (y & 9223372036854775807) != 0) {
+        fx := math.float64_from_bits(x)
+        fy := math.float64_from_bits(y)
+        $fr := 0.0
+        if op == mir.BIN_FADD { fr = fx + fy }
+        else if op == mir.BIN_FSUB { fr = fx - fy }
+        else if op == mir.BIN_FMUL { fr = fx * fy }
+        else { fr = fx / fy }
+        rb := math.float64_bits(fr)
+        if fold_f64_is_finite(rb) {
+            << rb
+        }
+    }
+    if (op == mir.BIN_FEQ || op == mir.BIN_FNE || op == mir.BIN_FLT || op == mir.BIN_FLE || op == mir.BIN_FGT || op == mir.BIN_FGE) &&
+       fold_f64_is_finite(x) && fold_f64_is_finite(y) {
+        fx := math.float64_from_bits(x)
+        fy := math.float64_from_bits(y)
+        if op == mir.BIN_FEQ { if fx == fy { << 1 } << 0 }
+        if op == mir.BIN_FNE { if fx != fy { << 1 } << 0 }
+        if op == mir.BIN_FLT { if fx < fy { << 1 } << 0 }
+        if op == mir.BIN_FLE { if fx <= fy { << 1 } << 0 }
+        if op == mir.BIN_FGT { if fx > fy { << 1 } << 0 }
+        if fx >= fy { << 1 }
         << 0
     }
     ok[0] = false

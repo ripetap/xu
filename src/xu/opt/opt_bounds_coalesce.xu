@@ -17,6 +17,7 @@ struct BgBoundMatch {
     panic_bb int
     cont_bb int
     has_lo bool
+    is_bounds_tag bool
     idx_raw int
     base_kind int // 0=temp, 1=local
     base_id int
@@ -41,6 +42,7 @@ fn bg_bad_match() BgBoundMatch {
         panic_bb: -1,
         cont_bb: -1,
         has_lo: false,
+        is_bounds_tag: false,
         idx_raw: -1,
         base_kind: -1,
         base_id: -1,
@@ -159,6 +161,7 @@ fn bg_match_bounds_blk(
     if cins.kind != mir.MI_BIN { << bg_bad_match() }
 
     $has_lo := false
+    $is_btag := false
     $idx_raw := -1
     $len_raw := -1
     if cins.b == mir.BIN_OR {
@@ -192,10 +195,12 @@ fn bg_match_bounds_blk(
             << bg_bad_match()
         }
         has_lo = true
+        is_btag = true
         idx_raw = opt_peel_copy(f, def_cnt, def_ii, ge_idx)
         len_raw = ge_len
     } else if cins.b == mir.BIN_GE {
         has_lo = mir.mfn_sval_eq(f, cins.sym, "u")
+        is_btag = mir.mfn_sval_eq(f, cins.sym, "bounds")
         idx_raw = opt_peel_copy(f, def_cnt, def_ii, cins.c)
         len_raw = cins.d
     } else {
@@ -263,6 +268,7 @@ fn bg_match_bounds_blk(
         panic_bb: tb,
         cont_bb: tc,
         has_lo: has_lo,
+        is_bounds_tag: is_btag,
         idx_raw: idx_raw,
         base_kind: bk,
         base_id: bid,
@@ -748,7 +754,13 @@ pub fn opt_coalesce_adj_bounds(f $&mir.MFn, can_select bool) bool {
                 f.blocks[b0].ta = t_ge
             }
         } else {
-            if !c0.has_lo || !can_select { -> }
+            if !can_select { -> }
+            if !c0.has_lo {
+                if !c0.is_bounds_tag || c0.off < 0 ||
+                   (c0.off > 0 && !bg_base_bounded_nonneg(f, &def_cnt, &def_ii, c0.base_kind, c0.base_id)) {
+                    ->
+                }
+            }
             $idx_chk := c0.idx_raw
             if min_off < c0.off {
                 c_delta := mir.alloc_const(f, c0.off - min_off)
@@ -793,35 +805,48 @@ pub fn opt_coalesce_adj_bounds(f $&mir.MFn, can_select bool) bool {
             isel.line = line
             mir.emit_to_bb(f, b0, ~isel)
 
-            t_lo := mir.alloc_temp(f)
-            $ilo := mir.minstr_new(mir.MI_BIN)
-            ilo.a = t_lo
-            ilo.b = mir.BIN_LT
-            ilo.c = idx_chk
-            ilo.d = c_zero
-            ilo.line = line
-            mir.emit_to_bb(f, b0, ~ilo)
+            if c0.has_lo {
+                t_lo := mir.alloc_temp(f)
+                $ilo := mir.minstr_new(mir.MI_BIN)
+                ilo.a = t_lo
+                ilo.b = mir.BIN_LT
+                ilo.c = idx_chk
+                ilo.d = c_zero
+                ilo.line = line
+                mir.emit_to_bb(f, b0, ~ilo)
 
-            t_hi := mir.alloc_temp(f)
-            $ihi := mir.minstr_new(mir.MI_BIN)
-            ihi.a = t_hi
-            ihi.b = mir.BIN_GE
-            ihi.c = idx_chk
-            ihi.d = t_lim
-            ihi.sym = bounds_sym
-            ihi.line = line
-            mir.emit_to_bb(f, b0, ~ihi)
+                t_hi := mir.alloc_temp(f)
+                $ihi := mir.minstr_new(mir.MI_BIN)
+                ihi.a = t_hi
+                ihi.b = mir.BIN_GE
+                ihi.c = idx_chk
+                ihi.d = t_lim
+                ihi.sym = bounds_sym
+                ihi.line = line
+                mir.emit_to_bb(f, b0, ~ihi)
 
-            t_oob := mir.alloc_temp(f)
-            $ioob := mir.minstr_new(mir.MI_BIN)
-            ioob.a = t_oob
-            ioob.b = mir.BIN_OR
-            ioob.c = t_lo
-            ioob.d = t_hi
-            ioob.sym = bounds_sym
-            ioob.line = line
-            mir.emit_to_bb(f, b0, ~ioob)
-            f.blocks[b0].ta = t_oob
+                t_oob := mir.alloc_temp(f)
+                $ioob := mir.minstr_new(mir.MI_BIN)
+                ioob.a = t_oob
+                ioob.b = mir.BIN_OR
+                ioob.c = t_lo
+                ioob.d = t_hi
+                ioob.sym = bounds_sym
+                ioob.line = line
+                mir.emit_to_bb(f, b0, ~ioob)
+                f.blocks[b0].ta = t_oob
+            } else {
+                t_hi := mir.alloc_temp(f)
+                $ihi := mir.minstr_new(mir.MI_BIN)
+                ihi.a = t_hi
+                ihi.b = mir.BIN_GE
+                ihi.c = idx_chk
+                ihi.d = t_lim
+                ihi.sym = bounds_sym
+                ihi.line = line
+                mir.emit_to_bb(f, b0, ~ihi)
+                f.blocks[b0].ta = t_hi
+            }
         }
 
         consumed[b0] = true

@@ -1234,3 +1234,151 @@ pub fn opt_pingpong_loop_fixed_slice_ex(f $&mir.MFn, allow_non_entry_init bool) 
     }
     << false
 }
+
+fn pc_is_other_slice_op(
+    f &mir.MFn,
+    bi int,
+    ins &mir.MInstr,
+    is_d_addr &[]bool,
+    is_other_d_addr &[]bool,
+    is_other_alloc &[]bool,
+    is_scr_addr &[]bool
+) bool {
+    if pc_instr_touches_mask(f, ins, is_d_addr) { << false }
+    ik := ins.kind
+    nt := is_other_d_addr.len
+    if ik == mir.MI_STORE_PTR {
+        << ins.a >= 0 && ins.a < nt && (is_other_d_addr[ins.a] || is_other_alloc[ins.a] || is_scr_addr[ins.a])
+    }
+    if ik == mir.MI_CALL && mir.mfn_sval_eq(f, ins.sym, rtabi.RT_ALLOC_UNZEROED) {
+        << true
+    }
+    if ik == mir.MI_CALL && mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_PUSH) && ins.c >= 0 {
+        da := push_unwrap_copy_in_blk(f, bi, f.margs[ins.c].v)
+        << da >= 0 && da < nt && is_other_d_addr[da]
+    }
+    << false
+}
+
+fn pc_match_other_slice_diamond(
+    f &mir.MFn,
+    cur_b int,
+    start_ii int,
+    d_loc int,
+    is_d_addr &[]bool,
+    is_other_d_addr &[]bool,
+    is_other_alloc &[]bool,
+    is_scr_addr &[]bool,
+    rpred &[]int,
+    is_pblk &[]bool,
+    vis &[]bool,
+    out_fast $&int,
+    out_slow $&int,
+    out_next $&int
+) bool {
+    nb := f.blocks.len
+    if cur_b < 0 || cur_b >= nb || f.blocks[cur_b].tkind != mir.TKIND_BRANCH { << false }
+    fb := f.blocks[cur_b].tb
+    sb := f.blocks[cur_b].tc
+    if fb < 0 || fb >= nb || sb < 0 || sb >= nb || fb == sb || fb == cur_b || sb == cur_b { << false }
+    if rpred[fb] != 1 || rpred[sb] != 1 || vis[fb] || vis[sb] || is_pblk[fb] || is_pblk[sb] { << false }
+    if f.blocks[fb].tkind != mir.TKIND_JUMP || f.blocks[sb].tkind != mir.TKIND_JUMP { << false }
+    nb_m := f.blocks[fb].ta
+    if nb_m != f.blocks[sb].ta || nb_m < 0 || nb_m >= nb ||
+       nb_m == cur_b || nb_m == fb || nb_m == sb || rpred[nb_m] != 2 || is_pblk[nb_m] || vis[nb_m] {
+        << false
+    }
+    // Check `cur_b` from `start_ii`.
+    $cii := start_ii
+    while cii >= 0 {
+        ins := &f.instrs[cii]
+        ik := ins.kind
+        safe_hdr := ((ik == mir.MI_NOP || ik == mir.MI_COPY || ik == mir.MI_SELECT || ik == mir.MI_UN ||
+                      (ik == mir.MI_ADDR && ins.b != d_loc) ||
+                      (ik == mir.MI_LOAD_LOCAL && ins.b != d_loc) ||
+                      (ik == mir.MI_BIN && ins.b != mir.BIN_DIV && ins.b != mir.BIN_MOD) ||
+                      ik == mir.MI_LOAD_PTR) &&
+                     !pc_instr_touches_mask(f, ins, is_d_addr)) ||
+                    pc_is_other_slice_op(f, cur_b, ins, is_d_addr, is_other_d_addr, is_other_alloc, is_scr_addr)
+        if !safe_hdr { << false }
+        cii = ins.next
+    }
+    nt := is_other_d_addr.len
+    // Check `fb` (fast path of other slice): no calls, stores only to `is_other_d_addr` or derived ptr.
+    $fb_ptrs := []int{}
+    $fii := f.blocks[fb].head
+    while fii >= 0 {
+        fins := &f.instrs[fii]
+        fk := fins.kind
+        if pc_instr_touches_mask(f, fins, is_d_addr) { << false }
+        if fk == mir.MI_CALL || fk == mir.MI_CALL_IND || fk == mir.MI_ASM ||
+           fk == mir.MI_VOLATILE_LOAD || fk == mir.MI_VOLATILE_STORE || fk == mir.MI_VSTORE128 {
+            << false
+        }
+        if fk == mir.MI_LOAD_PTR && fins.c == 0 && fins.d == 8 && fins.a >= 0 &&
+           fins.b >= 0 && fins.b < nt && is_other_d_addr[fins.b] {
+            fb_ptrs.push(fins.a)
+        } else if fk == mir.MI_COPY && fins.a >= 0 && ses_in_int_list(&fb_ptrs, fins.b) {
+            fb_ptrs.push(fins.a)
+        } else if fk == mir.MI_BIN && fins.b == mir.BIN_ADD && fins.a >= 0 &&
+                  (ses_in_int_list(&fb_ptrs, fins.c) || ses_in_int_list(&fb_ptrs, fins.d)) {
+            fb_ptrs.push(fins.a)
+        } else if fk == mir.MI_STORE_PTR {
+            $ok_st := fins.a >= 0 && fins.a < nt && (is_other_d_addr[fins.a] || is_other_alloc[fins.a])
+            if !ok_st && ses_in_int_list(&fb_ptrs, fins.a) { ok_st = true }
+            if !ok_st { << false }
+        } else if !(fk == mir.MI_NOP || fk == mir.MI_COPY || fk == mir.MI_SELECT || fk == mir.MI_UN ||
+                    (fk == mir.MI_ADDR && fins.b != d_loc) ||
+                    (fk == mir.MI_LOAD_LOCAL && fins.b != d_loc) ||
+                    (fk == mir.MI_BIN && fins.b != mir.BIN_DIV && fins.b != mir.BIN_MOD) ||
+                    fk == mir.MI_LOAD_PTR) {
+            << false
+        }
+        fii = fins.next
+    }
+    // Check `sb` (slow path of other slice): only scratch stores and `RT_SLICE_PUSH` to other slice.
+    $sb_scr := []int{}
+    $sb_other_d := []int{}
+    $sb_pushes := 0
+    $sii := f.blocks[sb].head
+    while sii >= 0 {
+        sins := &f.instrs[sii]
+        sk := sins.kind
+        if pc_instr_touches_mask(f, sins, is_d_addr) { << false }
+        if sk == mir.MI_NOP || sk == mir.MI_COPY {
+        } else if sk == mir.MI_ADDR && sins.b != d_loc && sins.c <= 0 && sins.a >= 0 {
+            if sins.b >= f.nparams && sins.b < f.locals_nslots.len && f.locals_nslots[sins.b] == 3 {
+                sb_other_d.push(sins.a)
+            } else {
+                sb_scr.push(sins.a)
+            }
+        } else if sk == mir.MI_STORE_PTR {
+            $ok_sst := sins.a >= 0 && sins.a < nt && is_scr_addr[sins.a]
+            if !ok_sst && ses_in_int_list(&sb_scr, sins.a) { ok_sst = true }
+            if !ok_sst { << false }
+        } else if sk == mir.MI_CALL && mir.mfn_sval_eq(f, sins.sym, rtabi.RT_SLICE_PUSH) && sins.c >= 0 {
+            da := push_unwrap_copy_in_blk(f, sb, f.margs[sins.c].v)
+            $ok_da := da >= 0 && da < nt && is_other_d_addr[da]
+            if !ok_da && ses_in_int_list(&sb_other_d, da) { ok_da = true }
+            if !ok_da { << false }
+            sb_pushes += 1
+        } else {
+            << false
+        }
+        sii = sins.next
+    }
+    if sb_pushes == 0 { << false }
+    *out_fast = fb
+    *out_slow = sb
+    *out_next = nb_m
+    << true
+}
+
+fn pc_ii_at_or_after(f &mir.MFn, start_ii int, target_ii int) bool {
+    $ii := start_ii
+    while ii >= 0 {
+        if ii == target_ii { << true }
+        ii = f.instrs[ii].next
+    }
+    << false
+}

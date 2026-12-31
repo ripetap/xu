@@ -241,7 +241,8 @@ fn pm_mid_full_unroll_fn(
     f $&mir.MFn,
     fold_w $&FoldWork,
     gvn_w $&GvnWork,
-    licm_w $&LicmWork, ps $&PmPassStats
+    licm_w $&LicmWork,
+    can_alloc_unz bool, ps $&PmPassStats
 ) bool {
     $fu_any := false
     $has_be := pm_fn_has_backedge(f)
@@ -306,6 +307,18 @@ fn pm_mid_full_unroll_fn(
             if !r_chg { <- }
         }
     }
+    if fu_any && cfg.do_push_coalesce && pm_ps_b(ps, PS_PUSH_COALESCE, opt_push_coalesce_ex(f, can_alloc_unz)) {
+        simplify_cfg(f)
+        if cfg.do_sroa {
+            _ := pm_ps_b(ps, PS_ADDR, opt_addr(f))
+        }
+        if cfg.do_locals {
+            _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f))
+        }
+        _ := pm_ps_b(ps, PS_DSE_BLOCK_STORES, opt_dse_block_stores(f))
+        pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
+        fu_gvn_fresh = true
+    }
     if fu_any || has_be {
         $did_post := fu_any
         if !fu_any && cfg.do_locals && pm_ps_b(ps, PS_LOCALS, opt_locals(f)) {
@@ -357,11 +370,11 @@ fn pm_mid_full_unroll_fn(
     << fu_any
 }
 
-fn pm_run_mid_unroll_par(pm $&PassManager, mir_unit $&mir.Mir, fn_hit &[]bool) bool {
+fn pm_run_mid_unroll_par(pm $&PassManager, mir_unit $&mir.Mir, fn_hit &[]bool, can_alloc_unz bool) bool {
     eligible := pm_par_collect_all(mir_unit, fn_hit)
     $no_i := []int{}
     $no_b := []bool{}
-    << pm_par_run_stage(pm, mir_unit, &eligible, &no_i, &no_b, PM_STAGE_MID_UNROLL, false, false, false, false, true, false, true)
+    << pm_par_run_stage(pm, mir_unit, &eligible, &no_i, &no_b, PM_STAGE_MID_UNROLL, can_alloc_unz, false, false, false, true, false, true)
 }
 
 fn pm_mid_ifc_jt_fn(

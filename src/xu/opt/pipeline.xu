@@ -884,7 +884,8 @@ pub fn pm_run_mid_pipeline(
     }
     t_sret_inl := pm_tick(pm, $&tm0)
     if pm.cfg.opt64 && pm.cfg.do_unroll {
-        _ := pm_run_mid_unroll_par(pm, mir_unit, fn_hit)
+        has_unz_unroll := pm.cfg.do_zero_alloc && opt_unit_has_alloc_unzeroed(mir_unit)
+        _ := pm_run_mid_unroll_par(pm, mir_unit, fn_hit, has_unz_unroll)
         pm_pt_step($&pt, PT_MID_FULL_UNROLL, $&pt0)
     }
     pm_pt_step($&pt, PT_MID_POST_UNROLL_RO, $&pt0)
