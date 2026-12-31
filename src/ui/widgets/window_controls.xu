@@ -481,6 +481,7 @@ pub struct WindowControls {
     armed_btn int
     focused_val bool
     dirty bool
+    logo []draw.Image
 }
 
 pub fn window_controls(identity &ui.CanvasEvent, id int, bounds &layout.Rect, policy &WindowControlPolicy) WindowControls {
@@ -489,7 +490,7 @@ pub fn window_controls(identity &ui.CanvasEvent, id int, bounds &layout.Rect, po
         policy_val: WindowControlPolicy{show_min: policy.show_min, show_max: policy.show_max, show_pin: policy.show_pin},
         pinned_val: false, maximized_val: false, enabled_val: true,
         revealed_val: false, hovered_btn_val: WIN_BTN_NONE, armed_btn: WIN_BTN_NONE,
-        focused_val: false, dirty: true
+        focused_val: false, dirty: true, logo: []draw.Image{}
     }
 }
 
@@ -503,9 +504,25 @@ pub fn (wc &WindowControls) is_revealed() bool { << wc.revealed_val || wc.focuse
 pub fn (wc &WindowControls) hovered_button() int { << wc.hovered_btn_val }
 pub fn (wc &WindowControls) needs_paint() bool { << wc.dirty }
 pub fn (wc $&WindowControls) painted() { wc.dirty = false }
-pub fn (wc $&WindowControls) dispose() { wc.revealed_val = false
+pub fn (wc $&WindowControls) set_logo(image draw.Image) {
+    wc.clear_logo()
+    wc.logo = [image]
+    wc.dirty = true
+}
+pub fn (wc $&WindowControls) clear_logo() {
+    for item in wc.logo {
+        $owned := item
+        owned.dispose() >>> (err) { -> }
+    }
+    wc.logo = []draw.Image{}
+    wc.dirty = true
+}
+pub fn (wc $&WindowControls) dispose() {
+    wc.clear_logo()
+    wc.revealed_val = false
     wc.hovered_btn_val = WIN_BTN_NONE
-    wc.armed_btn = WIN_BTN_NONE }
+    wc.armed_btn = WIN_BTN_NONE
+}
 
 pub fn (wc $&WindowControls) set_bounds(bounds &layout.Rect) int {
     validate_bounds(bounds) >>>
@@ -632,6 +649,23 @@ pub fn (wc $&WindowControls) input(event &ui.InputEvent) Action {
 }
 
 pub fn (wc &WindowControls) paint_styled(frame $&draw.Frame, styles &Styles) int {
+    if !wc.is_revealed() && wc.logo.len > 0 {
+        dark := token_color_luma(styles.background) <= 128.0
+        s := math.max(0.5, math.min(wc.rect.width, wc.rect.height) / 32.0)
+        ox := wc.rect.x + (wc.rect.width - 32.0 * s) * 0.5
+        oy := wc.rect.y + (wc.rect.height - 32.0 * s) * 0.5
+        frame.push() >>>
+        frame.clip_round_rect(ox, oy, 32.0 * s, 32.0 * s, 8.0 * s) >>>
+        frame.image(&wc.logo[0], ox, oy, 32.0 * s, 32.0 * s) >>>
+        frame.pop() >>>
+        if wc.pinned_val {
+            $ring_rgb := 0x1E222B
+            if !dark { ring_rgb = 0xE2E8F0 }
+            frame.fill_circle(ox + 26.0 * s, oy + 26.0 * s, 3.5 * s, wc_rgb_to_color(ring_rgb, 255)) >>>
+            frame.fill_circle(ox + 26.0 * s, oy + 26.0 * s, 2.5 * s, wc_rgb_to_color(0x2563EB, 255)) >>>
+        }
+        << 0
+    }
     << paint_window_controls_frame(frame, &wc.rect, styles, &wc.policy_val, wc.is_revealed(), wc.hovered_btn_val, wc.pinned_val, wc.maximized_val) >>>
 }
 

@@ -40,6 +40,7 @@ extern "C" {
 const XuContentVTable *xu_webview_plugin_vtable(void) __attribute__((weak));
 const XuContentVTable *xu_draw_plugin_vtable(void) __attribute__((weak));
 const XuContentVTable *xu_app_plugin_vtable(void) __attribute__((weak));
+int xu_ui_linux_last_press(GdkDevice **dev, double *x, double *y, guint32 *ts) __attribute__((weak));
 }
 
 static char g_tmp[1024];
@@ -912,6 +913,19 @@ static void handle_shell_cmd(const char *s) {
     clear_mask();
     return;
   }
+  if (strcmp(s, "begin_drag") == 0) {
+    GdkDevice *dev = NULL;
+    double px = 0.0, py = 0.0;
+    guint32 ts = 0;
+    if (g_win && xu_ui_linux_last_press && xu_ui_linux_last_press(&dev, &px, &py, &ts) && dev) {
+      GtkNative *nat = gtk_widget_get_native(GTK_WIDGET(g_win));
+      GdkSurface *surf = nat ? gtk_native_get_surface(nat) : NULL;
+      if (surf && GDK_IS_TOPLEVEL(surf)) {
+        gdk_toplevel_begin_move(GDK_TOPLEVEL(surf), dev, 1, px, py, ts);
+      }
+    }
+    return;
+  }
   if (strncmp(s, "titlebar\t", 9) == 0) {
     apply_frameless(s[9] == '0');
     return;
@@ -1543,6 +1557,8 @@ static void activate(GApplication *app, gpointer user) {
 
   char chrome[32];
   read_trim_file("xu_ui_frameless.txt", chrome, sizeof(chrome));
+  if (chrome[0] == '1') apply_frameless(TRUE);
+  read_trim_file("xu_ui_titlebar_hidden.txt", chrome, sizeof(chrome));
   if (chrome[0] == '1') apply_frameless(TRUE);
   read_trim_file("xu_ui_transparent.txt", chrome, sizeof(chrome));
   if (chrome[0] == '1') apply_transparent(TRUE);

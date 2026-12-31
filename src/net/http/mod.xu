@@ -638,6 +638,7 @@ fn build_request_with_target(method string, target_uri string, host string, body
     $has_conn := false
     $has_ct := false
     $has_accept := false
+    $has_ua := false
     $filtered_extra := ""
     if extra.len > 0 {
         $i := 0
@@ -664,6 +665,10 @@ fn build_request_with_target(method string, target_uri string, host string, body
                     has_accept = true
                     filtered_extra.push_str(extra[i:end])
                     filtered_extra.push_str("\r\n")
+                } else if header_key_eq(&extra, i, colon, &"user-agent") {
+                    has_ua = true
+                    filtered_extra.push_str(extra[i:end])
+                    filtered_extra.push_str("\r\n")
                 } else if !header_key_eq(&extra, i, colon, &"content-length") &&
                           !header_key_eq(&extra, i, colon, &"transfer-encoding") &&
                           !header_key_eq(&extra, i, colon, &"host") {
@@ -681,7 +686,11 @@ fn build_request_with_target(method string, target_uri string, host string, body
     out.push_str(target_uri)
     out.push_str(" HTTP/1.1\r\nHost: ")
     out.push_str(host)
-    out.push_str("\r\nUser-Agent: xu-net-http/1\r\n")
+    if !has_ua {
+        out.push_str("\r\nUser-Agent: xu-net-http/1\r\n")
+    } else {
+        out.push_str("\r\n")
+    }
     if !has_accept {
         out.push_str("Accept: */*\r\n")
     }

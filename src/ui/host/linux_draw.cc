@@ -652,11 +652,31 @@ static void input_leave(GtkEventControllerMotion *c, gpointer data) {
   auto *p = (XuContentPlugin *)data; p->pointer_inside = 0;
   raw_pointer(p, XUI_POINTER_LEAVE, p->input_x, p->input_y, 0, 0, 0, 0, controller_modifiers(GTK_EVENT_CONTROLLER(c)));
 }
+static GdkDevice *g_last_press_dev = NULL;
+static double g_last_press_x = 0.0;
+static double g_last_press_y = 0.0;
+static guint32 g_last_press_ts = 0;
+extern "C" int xu_ui_linux_last_press(GdkDevice **dev, double *x, double *y, guint32 *ts) {
+  if (!g_last_press_dev) return 0;
+  if (dev) *dev = g_last_press_dev;
+  if (x) *x = g_last_press_x;
+  if (y) *y = g_last_press_y;
+  if (ts) *ts = g_last_press_ts;
+  return 1;
+}
 static void input_pressed(GtkGestureClick *click, int count, double x, double y, gpointer data) {
   auto *p = (XuContentPlugin *)data;
   unsigned native = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(click));
   unsigned button = native == 1 ? 1u : native == 3 ? 2u : native == 2 ? 3u : 0u;
   if (!button) return;
+  if (button == 1) {
+    GtkEventController *ctrl = GTK_EVENT_CONTROLLER(click);
+    GdkEvent *ev = gtk_event_controller_get_current_event(ctrl);
+    g_last_press_dev = ev ? gdk_event_get_device(ev) : NULL;
+    g_last_press_x = x;
+    g_last_press_y = y;
+    g_last_press_ts = gtk_event_controller_get_current_event_time(ctrl);
+  }
   if (p->area) gtk_widget_grab_focus(p->area);
   p->buttons |= 1u << (button - 1);
   raw_pointer(p, XUI_POINTER_DOWN, x, y, 0, 0, button, (unsigned)count, controller_modifiers(GTK_EVENT_CONTROLLER(click)));
@@ -666,6 +686,7 @@ static void input_released(GtkGestureClick *click, int count, double x, double y
   unsigned native = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(click));
   unsigned button = native == 1 ? 1u : native == 3 ? 2u : native == 2 ? 3u : 0u;
   if (!button) return;
+  if (button == 1) g_last_press_dev = NULL;
   p->buttons &= ~(1u << (button - 1));
   raw_pointer(p, XUI_POINTER_UP, x, y, 0, 0, button, (unsigned)count, controller_modifiers(GTK_EVENT_CONTROLLER(click)));
 }

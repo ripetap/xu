@@ -297,7 +297,7 @@ final class FillView: NSView {
   override func layout() {
     super.layout()
     let b = bounds
-    for v in subviews where !(v is XuNativeClipView) {
+    for v in subviews where !(v is XuNativeClipView) && !(v is DragRegionView) {
       if v.frame != b {
         v.frame = b
       }
@@ -308,7 +308,7 @@ final class FillView: NSView {
   override func resizeSubviews(withOldSize oldSize: NSSize) {
     super.resizeSubviews(withOldSize: oldSize)
     let b = bounds
-    for v in subviews where !(v is XuNativeClipView) {
+    for v in subviews where !(v is XuNativeClipView) && !(v is DragRegionView) {
       v.frame = b
     }
     applyLayerMask()
@@ -533,6 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   var savedStyleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
   var dragBar: DragRegionView?
   var dockTileView: DockIconBadgeView?
+  static var lastMouseDownByWindow: [ObjectIdentifier: NSEvent] = [:]
 
   init(window: NSWindow, tmp: String, port: String, windowID: UInt32 = 1, canvasID: UInt32 = 1,generation: UInt32 = 0,embedded: Bool = false) {
     self.window = window
@@ -1836,19 +1837,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       writeBounds()
       return true
     }
+    if s == "begin_drag" {
+      if (NSEvent.pressedMouseButtons & 1) != 0,
+         let ev = AppDelegate.lastMouseDownByWindow[ObjectIdentifier(window)] {
+        window.performDrag(with: ev)
+      }
+      return true
+    }
     if s.hasPrefix("titlebar\t") {
       let parts = s.split(separator: "\t")
       if parts.count >= 2 {
         let on = parts[1] != "0"
-        if on {
-          window.titleVisibility = .visible
-          window.titlebarAppearsTransparent = false
-          window.styleMask.remove(.fullSizeContentView)
-        } else {
-          window.titleVisibility = .hidden
-          window.titlebarAppearsTransparent = true
-          window.styleMask.insert(.fullSizeContentView)
-        }
+        applyTitlebarVisible(on)
         content?.syncFrame()
       }
       return true
@@ -2053,12 +2053,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     window.invalidateShadow()
   }
 
-  /// Read xu_ui_frameless / transparent / mask_path written before host launch.
+  func applyTitlebarVisible(_ on: Bool) {
+    if on {
+      window.titleVisibility = .visible
+      window.titlebarAppearsTransparent = false
+      window.styleMask.remove(.fullSizeContentView)
+    } else {
+      window.titleVisibility = .hidden
+      window.titlebarAppearsTransparent = true
+      window.styleMask.insert(.fullSizeContentView)
+    }
+    for btn in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      window.standardWindowButton(btn)?.isHidden = !on
+    }
+  }
+
+  /// Read xu_ui_frameless / titlebar_hidden / transparent / mask_path written before host launch.
   func applyLaunchChrome() {
     let frameLess = readTrimmed("xu_ui_frameless.txt") == "1"
+    let titlebarHidden = readTrimmed("xu_ui_titlebar_hidden.txt") == "1"
     let transparent = readTrimmed("xu_ui_transparent.txt") == "1"
     let maskPath = readTrimmed("xu_ui_mask_path.txt")
     if frameLess { setFrameless(true) }
+    else if titlebarHidden { applyTitlebarVisible(false) }
     if transparent { setTransparent(true) }
     if !maskPath.isEmpty {
       applyWindowMask(path: maskPath)
@@ -2114,6 +2131,7 @@ private func xuUiRun(_ tmpDir: UnsafePointer<CChar>?, taskPump: (() -> Void)?) -
   app.setActivationPolicy(.regular)
   let rect = NSRect(x: 80, y: 80, width: width, height: height)
   let wantFrameless = xuUiLaunchRead(tmp, "xu_ui_frameless.txt") == "1"
+  let wantTitlebarHidden = xuUiLaunchRead(tmp, "xu_ui_titlebar_hidden.txt") == "1"
   let wantTransparent = xuUiLaunchRead(tmp, "xu_ui_transparent.txt") == "1"
   let style: NSWindow.StyleMask = wantFrameless
     ? [.borderless]
@@ -2125,6 +2143,13 @@ private func xuUiRun(_ tmpDir: UnsafePointer<CChar>?, taskPump: (() -> Void)?) -
     win.titleVisibility = .hidden
     win.titlebarAppearsTransparent = true
     win.isMovableByWindowBackground = true
+  } else if wantTitlebarHidden {
+    win.titleVisibility = .hidden
+    win.titlebarAppearsTransparent = true
+    win.styleMask.insert(.fullSizeContentView)
+    for btn in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      win.standardWindowButton(btn)?.isHidden = true
+    }
   }
   if wantTransparent {
     win.isOpaque = false

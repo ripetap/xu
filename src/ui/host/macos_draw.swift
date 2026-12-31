@@ -1566,6 +1566,9 @@ final class DrawCanvasView: NSView {
   }
 
   override func mouseDown(with event: NSEvent) {
+    if let win = window {
+      AppDelegate.lastMouseDownByWindow[ObjectIdentifier(win)] = event
+    }
     window?.makeFirstResponder(self)
     pointerDown(event)
     let p = convert(event.locationInWindow, from: nil)
@@ -1588,6 +1591,9 @@ final class DrawCanvasView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    if let win = window {
+      AppDelegate.lastMouseDownByWindow.removeValue(forKey: ObjectIdentifier(win))
+    }
     let p = convert(event.locationInWindow, from: nil)
     let wasDown = lastDrag != nil
     lastDrag = nil

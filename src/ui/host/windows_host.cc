@@ -1815,6 +1815,13 @@ static void handle_shell_cmd(const char *s) {
     clear_mask();
     return;
   }
+  if (strcmp(s, "begin_drag") == 0) {
+    if (g_hwnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+      ReleaseCapture();
+      SendMessageW(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    }
+    return;
+  }
   if (strncmp(s, "titlebar\t", 9) == 0) {
     // Align mac: hide title chrome but keep WebView clickable — only top strip drags.
     g_titlebar_hidden = (s[9] == '0');
@@ -2155,6 +2162,8 @@ static XU_UI_NOINLINE int xu_ui_host_run_impl(const char *tmp_dir) {
   char chrome[32];
   read_trim_file("xu_ui_frameless.txt", chrome, sizeof(chrome));
   BOOL launch_frameless = chrome[0] == '1';
+  read_trim_file("xu_ui_titlebar_hidden.txt", chrome, sizeof(chrome));
+  BOOL launch_titlebar_hidden = chrome[0] == '1';
   read_trim_file("xu_ui_transparent.txt", chrome, sizeof(chrome));
   BOOL launch_transparent = chrome[0] == '1';
   read_trim_file("xu_ui_close_guard.txt", chrome, sizeof(chrome));
@@ -2190,6 +2199,10 @@ static XU_UI_NOINLINE int xu_ui_host_run_impl(const char *tmp_dir) {
   BOOL has_mask = mask_path[0] != 0;
 
   DWORD style = launch_frameless ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+  if (!launch_frameless && launch_titlebar_hidden) {
+    style &= ~(WS_CAPTION | WS_SYSMENU);
+    style |= WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+  }
   DWORD ex = WS_EX_APPWINDOW;
   // Only use SetLayeredWindowAttributes path when there is no PNG mask.
   // Masked windows must use UpdateLayeredWindow exclusively.
@@ -2227,6 +2240,7 @@ static XU_UI_NOINLINE int xu_ui_host_run_impl(const char *tmp_dir) {
           g_width, g_height, g_tmp);
   fflush(stderr);
   g_frameless = launch_frameless;
+  g_titlebar_hidden = launch_titlebar_hidden;
   if (launch_transparent && !has_mask) apply_transparent(TRUE);
   if (has_mask) {
     host_trace("apply_mask...");

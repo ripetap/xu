@@ -638,12 +638,28 @@ pub fn native_get_bounds() string {
 }
 
 pub fn native_set_titlebar_visible(on int) int {
+    if !native_enabled() {
+        << 0
+    }
+    $flag := "1"
+    if on != 0 {
+        flag = "0"
+    }
+    write_file(ui_tmp() + "/xu_ui_titlebar_hidden.txt", flag) >>> (err) {
+        << 0
+    }
     if on != 0 {
         << append_shell_cmd("titlebar\t1") >>> (err) {
             << 0
         }
     }
     << append_shell_cmd("titlebar\t0") >>> (err) {
+        << 0
+    }
+}
+
+pub fn native_begin_drag() int {
+    << append_shell_cmd("begin_drag") >>> (err) {
         << 0
     }
 }

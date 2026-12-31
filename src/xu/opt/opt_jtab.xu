@@ -294,7 +294,7 @@ pub fn opt_dispatch_jtab_arch(mfn $&mir.MFn, is_arm64 bool) bool {
         n_distinct := uniq.len
         in_loop := bi < loop_depth.len && loop_depth[bi] > 0
         dense_ok := n_distinct >= 6 && n_distinct * 5 >= span * 2
-        loop_sparse_ok := is_arm64 && in_loop && n_distinct >= 6 && span <= 64
+        loop_sparse_ok := is_arm64 && in_loop && n_distinct >= 6 && (span <= 64 || (n_distinct >= 7 && span <= 96))
         if !dense_ok && !loop_sparse_ok { -> }
 
         sw_id := mfn.switch_min.len
