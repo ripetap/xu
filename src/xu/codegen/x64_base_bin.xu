@@ -849,10 +849,8 @@ fn x64_relax_fn_jumps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.R
             x64_push_nop_bytes($&new_bytes, lh_new_pad[next_j])
             old_p := lh_old_pad[next_j]
             next_j += 1
-            if old_p > 0 {
-                o += old_p
-                ->
-            }
+            o += old_p
+            ->
         }
         if next_k < n_sites && (rx_op_off[next_k] - fn_cb_start) == o && is_short[next_k] {
             cc := rx_cc[next_k]
@@ -876,6 +874,9 @@ fn x64_relax_fn_jumps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.R
             new_bytes.push(cb.bytes[src_idx])
             o += 1
         }
+    }
+    if new_bytes.len != new_off[fn_len] {
+        <<
     }
     if fn_cb_start == 0 && fn_cb_end == cb.len() {
         cb.bytes = ~new_bytes

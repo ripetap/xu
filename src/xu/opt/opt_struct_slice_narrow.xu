@@ -1806,6 +1806,15 @@ pub fn opt_narrow_struct_slice_fields_unit(u $&mir.Mir, skip_fns &[]bool) []bool
                         c_chg = true
                     }
                 }
+                if !field_has_tight[fa] || !field_has_tight[fb] {
+                    field_has_tight[fa] = false
+                    field_has_tight[fb] = false
+                } else {
+                    if field_lo[fb] < field_lo[fa] { field_lo[fa] = field_lo[fb] }
+                    else { field_lo[fb] = field_lo[fa] }
+                    if field_hi[fb] > field_hi[fa] { field_hi[fa] = field_hi[fb] }
+                    else { field_hi[fb] = field_hi[fa] }
+                }
             }
             if !c_chg { <- }
         }
@@ -1815,6 +1824,7 @@ pub fn opt_narrow_struct_slice_fields_unit(u $&mir.Mir, skip_fns &[]bool) []bool
             if narrow_w[fk] != 8 { any_narrow = true }
         }
         if !any_narrow { -> }
+        nssf_export_field_vrp(u, root_fi, &is_root_loc, &active_fns, fn_p_off, &param_bound, &field_boff, &narrow_w, &field_has_tight, &field_lo, &field_hi)
 
         // Rewrite MIR across all active functions.
         for afi in 0:active_fns.len {

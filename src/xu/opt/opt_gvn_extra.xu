@@ -186,7 +186,12 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                     av2 := f.margs[ai2].v
                     if av2 >= 0 && av2 < w.nt && tmp_addr_own[av2] >= 0 {
                         a2v := gvn_call_arg(f, ins.c, 2)
-                        if !(mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_PUSH) && aidx2 == 1 && a2v <= -2 && f.consts[0 - a2v - 2] == 8) {
+                        $es_ok := false
+                        if a2v <= -2 {
+                            es_v := f.consts[0 - a2v - 2]
+                            es_ok = es_v == 1 || es_v == 2 || es_v == 4 || es_v == 8
+                        }
+                        if !(mir.mfn_sval_eq(f, ins.sym, rtabi.RT_SLICE_PUSH) && aidx2 == 1 && es_ok) {
                             push_tmp_ok[tmp_addr_own[av2]] = false
                         }
                     }
@@ -220,7 +225,9 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
         }
     }
     $push_tmp_sl := []int{}
-    for _ in 0:w.nl { push_tmp_sl.push(-1) }
+    $push_tmp_es := []int{}
+    $elem_w := []int{}
+    for _ in 0:w.nl { push_tmp_sl.push(-1)  push_tmp_es.push(0)  elem_w.push(0) }
     for ri in 0:reachable {
         bi := w.rpo[ri]
         rta := f.blocks[bi].ta
@@ -242,8 +249,15 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                         cand[o] = false
                     }
                 }
-                if ins.b >= 0 && ins.b < w.nt && data_own[ins.b] >= 0 && gvn_norm_width(ins.d) != 8 {
-                    cand[data_own[ins.b]] = false
+                if ins.b >= 0 && ins.b < w.nt && data_own[ins.b] >= 0 {
+                    o := data_own[ins.b]
+                    $ew := ins.d
+                    if ew == 0 { ew = 8 }
+                    if (ew != 1 && ew != 2 && ew != 4 && ew != -4 && ew != 8) || (elem_w[o] != 0 && elem_w[o] != ew) {
+                        cand[o] = false
+                    } else {
+                        elem_w[o] = ew
+                    }
                 }
             } else if k == mir.MI_STORE_PTR {
                 if ins.b >= 0 && ins.b < w.nt {
@@ -259,12 +273,15 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                     }
                 } else if ins.a >= 0 && ins.a < w.nt && data_own[ins.a] >= 0 {
                     o := data_own[ins.a]
-                    if gvn_norm_width(ins.d) != 8 {
+                    $ew := ins.d
+                    if ew == 0 { ew = 8 }
+                    if (ew != 1 && ew != 2 && ew != 4 && ew != -4 && ew != 8) || (elem_w[o] != 0 && elem_w[o] != ew) {
                         cand[o] = false
                     } else {
+                        elem_w[o] = ew
                         $hu := false
                         $u := 0
-                        if !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) {
+                        if !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) || !gvn_elem_w_fits(ew, hu, u) {
                             cand[o] = false
                         } else {
                             saw_wr[o] = true
@@ -287,11 +304,16 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                             a1 := gvn_call_arg(f, ins.c, 1)
                             a2 := gvn_call_arg(f, ins.c, 2)
                             p1 := gvn_peel_copy(w, f, a1)
-                            if a2 <= -2 && f.consts[0 - a2 - 2] == 8 && p1 >= 0 && p1 < w.nt && w.tdef[p1] >= 0 &&
+                            $es_p := 0
+                            if a2 <= -2 { es_p = f.consts[0 - a2 - 2] }
+                            if gvn_elem_w_es_ok(elem_w[o], es_p) && p1 >= 0 && p1 < w.nt && w.tdef[p1] >= 0 &&
                                f.instrs[w.tdef[p1]].kind == mir.MI_ADDR && f.instrs[w.tdef[p1]].c <= 0 {
                                 tl := f.instrs[w.tdef[p1]].b
-                                if tl >= f.nparams && tl < w.nl && push_tmp_ok[tl] && (push_tmp_sl[tl] == -1 || push_tmp_sl[tl] == o) {
+                                if tl >= f.nparams && tl < w.nl && push_tmp_ok[tl] &&
+                                   (push_tmp_sl[tl] == -1 || push_tmp_sl[tl] == o) &&
+                                   (push_tmp_es[tl] == 0 || push_tmp_es[tl] == es_p) {
                                     push_tmp_sl[tl] = o
+                                    push_tmp_es[tl] = es_p
                                     saw_wr[o] = true
                                 } else {
                                     cand[o] = false
@@ -314,6 +336,13 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                             } else {
                                 saw_wr[o] = true
                                 if !hu { has_ub[o] = false } else if u > max_ub[o] { max_ub[o] = u }
+                            }
+                        } else if aidx == 0 && mir.mfn_sval_eq(f, ins.sym, "__xu_vec_fill8") {
+                            a2 := gvn_call_arg(f, ins.c, 2)
+                            if a2 <= -2 && f.consts[0 - a2 - 2] == 0 {
+                                saw_wr[o] = true
+                            } else {
+                                cand[o] = false
                             }
                         } else if !(aidx == 0 && mir.mfn_sval_eq(f, ins.sym, rtabi.RT_FREE_OWNED)) {
                             cand[o] = false
@@ -417,7 +446,8 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                 o := push_tmp_sl[ins.a]
                 $hu := false
                 $u := 0
-                if ins.c > 0 || !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) {
+                if ins.c > 0 || !gvn_elem_w_es_ok(elem_w[o], push_tmp_es[ins.a]) ||
+                   !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) || !gvn_elem_w_fits(elem_w[o], hu, u) {
                     cand[o] = false
                 } else if !hu {
                     has_ub[o] = false
@@ -430,7 +460,8 @@ fn gvn_compute_slice_elem_bounds(w $&GvnWork, f &mir.MFn, reachable int) {
                     o := push_tmp_sl[tl]
                     $hu := false
                     $u := 0
-                    if ins.c != 0 || gvn_norm_width(ins.d) != 8 || !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) {
+                    if ins.c != 0 || gvn_norm_width(ins.d) != 8 || !gvn_elem_w_es_ok(elem_w[o], push_tmp_es[tl]) ||
+                       !gvn_static_nonneg_ub(w, f, ins.b, 0, $&hu, $&u) || !gvn_elem_w_fits(elem_w[o], hu, u) {
                         cand[o] = false
                     } else if !hu {
                         has_ub[o] = false

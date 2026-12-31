@@ -802,6 +802,14 @@ fn fn_self_mir_hash(mf &mir.MFn, out_hi $&int, out_lo $&int) {
     fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.param_ptr_align_mask)
     for i in 0:mf.param_align.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.param_align[i]) }
     for i in 0:mf.param_const_len.len { fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.param_const_len[i]) }
+    fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_slot.len)
+    for i in 0:mf.sfield_vrp_slot.len {
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_slot[i])
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_off[i])
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_w[i])
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_lo[i])
+        fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.sfield_vrp_hi[i])
+    }
     fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.align_bytes)
     fc_mix_int($&h0, $&h1, $&h2, $&h3, mf.active_bb)
 

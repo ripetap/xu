@@ -1840,3 +1840,61 @@ fn nssf_coind_val_ok(
     }
     << false
 }
+
+fn nssf_export_field_vrp(
+    u $&mir.Mir,
+    root_fi int,
+    is_root_loc &[]bool,
+    active_fns &[]int,
+    fn_p_off &[]int,
+    param_bound &[]bool,
+    field_boff &[]int,
+    narrow_w &[]int,
+    field_has_tight &[]bool,
+    field_lo &[]int,
+    field_hi &[]int
+) {
+    for afi in 0:active_fns.len {
+        fi := active_fns[afi]
+        f := $&u.fns[fi]
+        pbase := fn_p_off[fi]
+        $slots := []int{}
+        for p in 0:f.nparams {
+            if param_bound[pbase + p] {
+                slots.push(p)
+            }
+        }
+        if fi == root_fi {
+            for l in 0:is_root_loc.len {
+                if is_root_loc[l] {
+                    slots.push(l)
+                }
+            }
+        }
+        if slots.len == 0 { -> }
+        for fk in 0:field_boff.len {
+            if narrow_w[fk] == 8 || !field_has_tight[fk] { -> }
+            boff := field_boff[fk]
+            ew := narrow_w[fk]
+            lo := field_lo[fk]
+            hi := field_hi[fk]
+            for si in 0:slots.len {
+                sl := slots[si]
+                $dup := false
+                for di in 0:f.sfield_vrp_slot.len {
+                    if f.sfield_vrp_slot[di] == sl && f.sfield_vrp_off[di] == boff && f.sfield_vrp_w[di] == ew {
+                        dup = true
+                        <-
+                    }
+                }
+                if !dup {
+                    f.sfield_vrp_slot.push(sl)
+                    f.sfield_vrp_off.push(boff)
+                    f.sfield_vrp_w.push(ew)
+                    f.sfield_vrp_lo.push(lo)
+                    f.sfield_vrp_hi.push(hi)
+                }
+            }
+        }
+    }
+}

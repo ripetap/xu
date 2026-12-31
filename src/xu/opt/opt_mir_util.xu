@@ -325,6 +325,28 @@ pub fn opt_layout_shift_param0(g $&mir.MFn) {
         }
         g.param_const_len = nc
     }
+    if g.sfield_vrp_slot.len > 0 {
+        $nslot := []int{}
+        $noff := []int{}
+        $nw := []int{}
+        $nlo := []int{}
+        $nhi := []int{}
+        for i in 0:g.sfield_vrp_slot.len {
+            sl := g.sfield_vrp_slot[i]
+            if sl > 0 {
+                nslot.push(sl - 1)
+                noff.push(g.sfield_vrp_off[i])
+                nw.push(g.sfield_vrp_w[i])
+                nlo.push(g.sfield_vrp_lo[i])
+                nhi.push(g.sfield_vrp_hi[i])
+            }
+        }
+        g.sfield_vrp_slot = ~nslot
+        g.sfield_vrp_off = ~noff
+        g.sfield_vrp_w = ~nw
+        g.sfield_vrp_lo = ~nlo
+        g.sfield_vrp_hi = ~nhi
+    }
 }
 
 // Remap parameter layout metadata when dead-param elimination compacts parameters.
@@ -357,4 +379,43 @@ pub fn opt_layout_remap_params(g $&mir.MFn, param_keep &[]bool, po int, np0 int)
     g.param_ptr_align_mask = new_ptrm
     g.param_align = new_pa
     g.param_const_len = new_cl
+    if g.sfield_vrp_slot.len > 0 {
+        $old_p_to_new := []int{}
+        $p_ni := 0
+        for pi in 0:np0 {
+            if param_keep[po + pi] {
+                old_p_to_new.push(p_ni)
+                p_ni += 1
+            } else {
+                old_p_to_new.push(-1)
+            }
+        }
+        dropped_p := np0 - p_ni
+        $nslot := []int{}
+        $noff := []int{}
+        $nw := []int{}
+        $nlo := []int{}
+        $nhi := []int{}
+        for i in 0:g.sfield_vrp_slot.len {
+            sl := g.sfield_vrp_slot[i]
+            $ns := -1
+            if sl >= 0 && sl < np0 {
+                ns = old_p_to_new[sl]
+            } else if sl >= np0 {
+                ns = sl - dropped_p
+            }
+            if ns >= 0 {
+                nslot.push(ns)
+                noff.push(g.sfield_vrp_off[i])
+                nw.push(g.sfield_vrp_w[i])
+                nlo.push(g.sfield_vrp_lo[i])
+                nhi.push(g.sfield_vrp_hi[i])
+            }
+        }
+        g.sfield_vrp_slot = ~nslot
+        g.sfield_vrp_off = ~noff
+        g.sfield_vrp_w = ~nw
+        g.sfield_vrp_lo = ~nlo
+        g.sfield_vrp_hi = ~nhi
+    }
 }

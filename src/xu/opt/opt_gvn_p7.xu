@@ -1164,3 +1164,53 @@ pub fn opt_gvn(f $&mir.MFn) bool {
     $w := gvn_work_new()
     << opt_gvn_with(f, $&w)
 }
+
+fn gvn_elem_w_es_ok(ew int, es int) bool {
+    if es == 1 { << ew == 0 || ew == 1 }
+    if es == 2 { << ew == 0 || ew == 2 }
+    if es == 4 { << ew == 0 || ew == 4 || ew == -4 }
+    if es == 8 { << ew == 0 || ew == 8 }
+    << false
+}
+
+fn gvn_elem_w_fits(ew int, hu bool, u int) bool {
+    if ew == 1 { << hu && u <= 255 }
+    if ew == 2 { << hu && u <= 65535 }
+    if ew == 4 { << hu && u <= 4294967295 }
+    if ew == -4 { << hu && u <= 2147483647 }
+    << ew == 8 || ew == 0
+}
+
+fn gvn_apply_slice_elem_vrp(w $&GvnWork, f $&mir.MFn, ib int, raw_w int, q_bo int, q_boff int, nv int) {
+    if q_bo >= 0 && q_bo < w.vid_top && q_boff == 0 {
+        rep_bo := w.vid_rep[q_bo]
+        if rep_bo >= 0 && rep_bo < w.nt && w.tdef[rep_bo] >= 0 && f.instrs[w.tdef[rep_bo]].kind == mir.MI_ADDR {
+            sl := f.instrs[w.tdef[rep_bo]].b
+            if sl >= 0 && sl < w.sl_elem_nn.len && w.sl_elem_nn[sl] {
+                gvn_add_nn(w, nv)
+                if w.sl_elem_has_ub[sl] {
+                    gvn_add_le(w, nv, gvn_get_const(w, f, w.sl_elem_ub[sl]))
+                }
+            }
+        }
+    }
+    if f.sfield_vrp_slot.len > 0 && ib >= 0 && ib < w.nt && w.buf_owner[ib] >= 0 && w.buf_owner_off[ib] >= 0 {
+        bo := w.buf_owner[ib]
+        boff := w.buf_owner_off[ib]
+        $ew := raw_w
+        if ew == 0 { ew = 8 }
+        oloc := gvn_location(w, f, bo, boff)
+        $slot := gvn_param_of_vid(w, f, oloc.base_vid)
+        if slot < 0 {
+            slot = gvn_frame_slot(w, f, &oloc, 8)
+        }
+        if slot >= 0 {
+            for i in 0:f.sfield_vrp_slot.len {
+                if f.sfield_vrp_slot[i] == slot && f.sfield_vrp_off[i] == oloc.off && f.sfield_vrp_w[i] == ew {
+                    gvn_record_const_bounds(w, f, nv, true, f.sfield_vrp_lo[i], true, f.sfield_vrp_hi[i])
+                    <-
+                }
+            }
+        }
+    }
+}

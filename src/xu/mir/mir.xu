@@ -324,6 +324,13 @@ pub struct MFn {
     pub param_ptr_align_mask int
     pub param_align []int
     pub param_const_len []int
+    // Proven element value ranges [lo, hi] for narrowed struct-slice fields
+    // owned by slot (param 0..nparams-1 or local nparams..locals.len-1).
+    pub sfield_vrp_slot []int
+    pub sfield_vrp_off []int
+    pub sfield_vrp_w []int
+    pub sfield_vrp_lo []int
+    pub sfield_vrp_hi []int
     pub align_bytes int
     pub section_name string
     pub local_names []string
@@ -389,6 +396,11 @@ pub fn mfn_new(name string, label string) MFn {
         param_ptr_align_mask: 0,
         param_align: []int{},
         param_const_len: []int{},
+        sfield_vrp_slot: []int{},
+        sfield_vrp_off: []int{},
+        sfield_vrp_w: []int{},
+        sfield_vrp_lo: []int{},
+        sfield_vrp_hi: []int{},
         align_bytes: 0,
         section_name: "",
         local_names: []string{},

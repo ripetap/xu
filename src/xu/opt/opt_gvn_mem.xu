@@ -181,6 +181,9 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                             w.changed = true
                             rewritten = true
                             gvn_bind_temp(w, ia, lvid)
+                            if rep >= 0 && rep < w.nt && w.buf_owner[rep] >= 0 {
+                                gvn_set_buf_owner(w, ia, w.buf_owner[rep], w.buf_owner_off[rep])
+                            }
                             if (is_nn || is_pos) && lvid >= 0 {
                                 gvn_add_nn(w, lvid)
                             }
@@ -392,18 +395,8 @@ fn gvn_visit_block(w $&GvnWork, f $&mir.MFn, b int) int {
                             c255 := gvn_get_const_255(w, f)
                             gvn_add_le(w, nv, c255)
                         }
-                    } else if nw == 8 && q_bo >= 0 && q_bo < w.vid_top && q_boff == 0 {
-                        rep_bo := w.vid_rep[q_bo]
-                        if rep_bo >= 0 && rep_bo < w.nt && w.tdef[rep_bo] >= 0 && f.instrs[w.tdef[rep_bo]].kind == mir.MI_ADDR {
-                            sl := f.instrs[w.tdef[rep_bo]].b
-                            if sl >= 0 && sl < w.sl_elem_nn.len && w.sl_elem_nn[sl] {
-                                gvn_add_nn(w, nv)
-                                if w.sl_elem_has_ub[sl] {
-                                    gvn_add_le(w, nv, gvn_get_const(w, f, w.sl_elem_ub[sl]))
-                                }
-                            }
-                        }
                     }
+                    gvn_apply_slice_elem_vrp(w, f, ib, id, q_bo, q_boff, nv)
                 }
             }
         } else if k == mir.MI_STORE_PTR {

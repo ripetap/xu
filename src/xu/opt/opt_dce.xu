@@ -440,6 +440,11 @@ fn dfe_stub_const_fn(mfn $&mir.MFn, call_label string, ret_val int) {
     mfn.locals_owning = ~nowning
     mfn.local_names = ~nnames
     mfn.param_locals = ~nparams_loc
+    mfn.sfield_vrp_slot = []int{}
+    mfn.sfield_vrp_off = []int{}
+    mfn.sfield_vrp_w = []int{}
+    mfn.sfield_vrp_lo = []int{}
+    mfn.sfield_vrp_hi = []int{}
     mfn.temps = []int{}
     mfn.temps_nslots = []int{}
     mfn.instrs = []mir.MInstr{}
