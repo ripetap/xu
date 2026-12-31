@@ -1163,7 +1163,7 @@ fn deadline_from(now int, ns int) int {
     << now + ns
 }
 
-fn accept_ready_event_set(lfd int, peers $&[]PendingRequest, generation $&[]int, timers $&PendingTimers, free_slots $&FreeSlots, ready_slots $&ReadySlots, events $&poller.EventSet, active $&int, listening_watch $&bool, options &ServerOptions) bool {
+fn accept_ready_event_set(lfd int, nb_accept bool, peers $&[]PendingRequest, generation $&[]int, timers $&PendingTimers, free_slots $&FreeSlots, ready_slots $&ReadySlots, events $&poller.EventSet, active $&int, listening_watch $&bool, options &ServerOptions) bool {
     accept_now := now_ns()
     $deadline := 0
     if options.read_timeout_ns > 0 {
@@ -1177,11 +1177,21 @@ fn accept_ready_event_set(lfd int, peers $&[]PendingRequest, generation $&[]int,
             }
             <-
         }
-        ready := os.socket_poll(lfd, poller.EVENT_READ) >>> (err) { << false }
-        if ready == 0 { <- }
-        fd := net.accept(lfd) >>> (err) {
-            _ := os.socket_poll(lfd, poller.EVENT_READ) >>> (e2) { << false }
-            <-
+        $fd := -1
+        if nb_accept {
+            fd = core.host_accept_nb(lfd)
+            if fd < 0 {
+                if fd == -35 || fd == -11 { <- }
+                _ := os.socket_poll(lfd, poller.EVENT_READ) >>> (e2) { << false }
+                <-
+            }
+        } else {
+            ready := os.socket_poll(lfd, poller.EVENT_READ) >>> (err) { << false }
+            if ready == 0 { <- }
+            fd = net.accept(lfd) >>> (err) {
+                _ := os.socket_poll(lfd, poller.EVENT_READ) >>> (e2) { << false }
+                <-
+            }
         }
         if options.read_timeout_ns <= 0 {
             deadline = http_deadline(options.read_timeout_ns) >>> (err) {
@@ -1229,6 +1239,11 @@ fn watch_server_stop_wake(stop_ch chan int, wake poller.EventWake, loop_done cha
 // Linux and Darwin keep one persistent kernel readiness set for the listener
 // and pending sockets. Worker completion wakes that same blocking wait, so
 // readiness does not require a fixed-interval scan.
+fn set_listener_opts_quiet(lfd int) {
+    net.set_nosigpipe(lfd)
+    os.setsockopt_int(lfd, net.IPPROTO_TCP, net.TCP_NODELAY, 1) >>> (err) { << }
+}
+
 fn serve_listener_root_event_set(lfd int, handle fn(Context), options ServerOptions) int {
     stop_ch := chan int{cap: 1}
     state := new_server_state()
@@ -1248,6 +1263,10 @@ fn serve_listener_root_event_set_ctrl#T(lfd int, options ServerOptions, stop_ch 
     $events := poller.new_event_set() >>> (err) {
         *err_out = err.msg()
         << 1
+    }
+    nb_accept := (xu_target_os() == 0 || xu_target_os() == 1) && core.host_sock_set_nonblock(lfd, true) == 0
+    if nb_accept {
+        set_listener_opts_quiet(lfd)
     }
     $watch_ok := true
     events.watch(lfd, 0, poller.EVENT_READ) >>> (err) {
@@ -1361,7 +1380,7 @@ fn serve_listener_root_event_set_ctrl#T(lfd int, options ServerOptions, stop_ch 
         $checked_lfd := false
         if running && listening_watch && active < options.max_connections {
             checked_lfd = true
-            if !accept_ready_event_set(lfd, $&peers, $&generation, $&timers, $&free_slots, $&ready_slots, $&events, $&active, $&listening_watch, &options) {
+            if !accept_ready_event_set(lfd, nb_accept, $&peers, $&generation, $&timers, $&free_slots, $&ready_slots, $&events, $&active, $&listening_watch, &options) {
                 running = false
             }
         }
@@ -1377,7 +1396,7 @@ fn serve_listener_root_event_set_ctrl#T(lfd int, options ServerOptions, stop_ch 
             token := batch[ei].id
             if token == 0 {
                 if !checked_lfd {
-                    if !accept_ready_event_set(lfd, $&peers, $&generation, $&timers, $&free_slots, $&ready_slots, $&events, $&active, $&listening_watch, &options) {
+                    if !accept_ready_event_set(lfd, nb_accept, $&peers, $&generation, $&timers, $&free_slots, $&ready_slots, $&events, $&active, $&listening_watch, &options) {
                         running = false
                     }
                     checked_lfd = true

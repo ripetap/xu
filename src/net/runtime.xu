@@ -48,7 +48,9 @@ fn sys_dial_unix(local string, remote string) int {
 
 fn apply_connect_timeout(fd int, ns int) {
     if ns <= 0 { << }
-    os.set_sock_write_timeout(fd, ns) >>> (err) { << }
+    if xu_target_os() != 0 && xu_target_os() != 1 {
+        os.set_sock_write_timeout(fd, ns) >>> (err) { << }
+    }
     if xu_target_os() == 1 {
         $ms := (ns + 999999) / 1000000
         if ms < 1 { ms = 1 }
@@ -60,7 +62,9 @@ fn apply_connect_timeout(fd int, ns int) {
 
 fn clear_connect_timeout(fd int, ns int) {
     if ns <= 0 { << }
-    os.set_sock_write_timeout(fd, 0) >>> (err) { << }
+    if xu_target_os() != 0 && xu_target_os() != 1 {
+        os.set_sock_write_timeout(fd, 0) >>> (err) { << }
+    }
     if xu_target_os() == 1 {
         os.setsockopt_int(fd, IPPROTO_TCP, 18, 0) >>> (err) { << }
     }

@@ -6,7 +6,7 @@
 const NP_KQF_REG_R = 1
 const NP_KQF_REG_W = 2
 const NP_KQF_RDY_R = 4
-const NP_KQF_RDY_W = 8
+const NP_KEV_ONESHOT = 21
 const NP_KQF_GEN_SHIFT = 8
 const NP_KQF_GEN_MASK = 2147483647
 const NP_KQF_SLOT_MASK = 16777215
@@ -416,7 +416,7 @@ fn np_kq_arm_fd_locked(np int, fd int, want_mask int) int {
         new_flags = new_flags | NP_KQF_REG_R
     }
     if need_w {
-        es_kev(ch + nch * 32, fd, -2, NP_KEV_ADD_CLEAR, 0, tok)
+        es_kev(ch + nch * 32, fd, -2, NP_KEV_ONESHOT, 0, tok)
         nch += 1
         new_flags = new_flags | NP_KQF_REG_W
     }
@@ -436,15 +436,10 @@ fn np_kq_consume_ready_locked(np int, slot int, events int) bool {
     }
     pe := ld(np + NP_ENTRIES) + slot * PE_STRIDE
     pflags := ld(pe + PE_FLAGS)
-    hit_r := (events & 1) != 0 && (pflags & NP_KQF_RDY_R) != 0
-    hit_w := (events & 4) != 0 && (pflags & NP_KQF_RDY_W) != 0
-    if !hit_r && !hit_w {
+    if (events & 1) == 0 || (pflags & NP_KQF_RDY_R) == 0 {
         << false
     }
-    $nflags := pflags
-    if hit_r { nflags = nflags ^ NP_KQF_RDY_R }
-    if hit_w { nflags = nflags ^ NP_KQF_RDY_W }
-    st(pe + PE_FLAGS, nflags)
+    st(pe + PE_FLAGS, pflags ^ NP_KQF_RDY_R)
     << true
 }
 
@@ -457,9 +452,6 @@ fn np_kq_latch_unconsumed_locked(np int, pe int, revents int, woke_r bool, woke_
     $nflags := pflags
     if (pflags & NP_KQF_REG_R) != 0 && !woke_r && (wake_all || (revents & 1) != 0) {
         nflags = nflags | NP_KQF_RDY_R
-    }
-    if (pflags & NP_KQF_REG_W) != 0 && !woke_w && (wake_all || (revents & 4) != 0) {
-        nflags = nflags | NP_KQF_RDY_W
     }
     if nflags != pflags {
         st(pe + PE_FLAGS, nflags)
@@ -489,6 +481,9 @@ fn np_kq_process_events_locked(np int, evbuf int, n int, out_whead $&int, out_wt
             if slot < 0 || slot >= cap { -> }
             pe := entries + slot * PE_STRIDE
             if ev_gen != ((ld(pe + PE_FLAGS) >> NP_KQF_GEN_SHIFT) & NP_KQF_GEN_MASK) { -> }
+            if filter_lo == 254 {
+                st(pe + PE_FLAGS, ld(pe + PE_FLAGS) & (0 - 1 ^ NP_KQF_REG_W))
+            }
             hi := rt_load(e + 11, 1)
             $revents := 0
             if (hi & 64) != 0 {

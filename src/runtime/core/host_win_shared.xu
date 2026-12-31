@@ -207,3 +207,45 @@ pub fn host_sock_so_error(fd int) int {
     if r < 0 { << r }
     << val & 4294967295
 }
+
+pub fn host_accept_nb(fd int) int {
+    if host_xuos() || host_win() {
+        << -38
+    }
+    while true {
+        $r := 0
+        if host_linux() && !host_wasi() && xu_target_os() != OS_NONE {
+            r = rt_syscall(242, fd, 0, 0, 0x80000, 0, 0) // accept4(..., SOCK_CLOEXEC)
+            if r == -38 {
+                r = rt_syscall(202, fd, 0, 0, 0, 0, 0)
+                if r >= 0 {
+                    _ := rt_syscall(25, r, 2, 1, 0, 0, 0)
+                }
+            }
+        } else {
+            r = rt_syscall(host_nr(30, 202), fd, 0, 0, 0, 0, 0)
+            if r >= 0 && !host_wasi() && xu_target_os() != OS_NONE {
+                _ := rt_syscall(host_nr(92, 25), r, 2, 1, 0, 0, 0)
+            }
+        }
+        if r != 0 - EINTR {
+            if r >= 0 {
+                if !host_linux() {
+                    host_fd_timeo_set_both(r, -1)
+                } else {
+                    sp := host_fd_timeo_ptr(fd, false)
+                    dp := host_fd_timeo_ptr(r, true)
+                    if sp != 0 && dp != 0 {
+                        atomic_store(c_ptr(dp), atomic_load(c_ptr(sp)))
+                        atomic_store(c_ptr(dp + 8), atomic_load(c_ptr(sp + 8)))
+                    } else {
+                        host_fd_timeo_clear(r)
+                    }
+                }
+                task_io_progress()
+            }
+            << r
+        }
+    }
+    << 0
+}
