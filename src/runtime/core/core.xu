@@ -1031,7 +1031,20 @@ pub fn mem_copy(dst int, src int, n int) {
 }
 
 pub fn mem_eq(a int, b int, n int) bool {
+    if a == b || n <= 0 {
+        << true
+    }
     $i := 0
+    while i + 32 <= n {
+        d0 := rt_load(a + i, 8) ^ rt_load(b + i, 8)
+        d1 := rt_load(a + i + 8, 8) ^ rt_load(b + i + 8, 8)
+        d2 := rt_load(a + i + 16, 8) ^ rt_load(b + i + 16, 8)
+        d3 := rt_load(a + i + 24, 8) ^ rt_load(b + i + 24, 8)
+        if (d0 | d1 | d2 | d3) != 0 {
+            << false
+        }
+        i += 32
+    }
     while i + 8 <= n {
         if rt_load(a + i, 8) != rt_load(b + i, 8) {
             << false

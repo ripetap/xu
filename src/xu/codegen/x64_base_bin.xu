@@ -620,22 +620,310 @@ fn x64_is_backedge_header(f &mir.MFn, bi int, oi int, blk_pos &[]int) bool {
     << false
 }
 
-fn x64_align_loop_header(cb $&mc.CodeBuffer, f &mir.MFn, bi int, oi int, opt bool, opt_size int, pgo_map bool, depth &[]int, order &[]int, blk_pos &[]int) {
+fn x64_push_nop_bytes(out $&[]u8, n int) {
+    $rem := n
+    while rem > 0 {
+        $step := rem
+        if step > 9 { step = 9 }
+        if step == 1 { out.push(u8(0x90)) }
+        else if step == 2 { out.push(u8(0x66)) out.push(u8(0x90)) }
+        else if step == 3 { out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x00)) }
+        else if step == 4 { out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x40)) out.push(u8(0x00)) }
+        else if step == 5 { out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x44)) out.push(u8(0x00)) out.push(u8(0x00)) }
+        else if step == 6 { out.push(u8(0x66)) out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x44)) out.push(u8(0x00)) out.push(u8(0x00)) }
+        else if step == 7 { out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x80)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) }
+        else if step == 8 { out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x84)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) }
+        else { out.push(u8(0x66)) out.push(u8(0x0F)) out.push(u8(0x1F)) out.push(u8(0x84)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) out.push(u8(0x00)) }
+        rem -= step
+    }
+}
+
+fn x64_align_loop_header(cb $&mc.CodeBuffer, f &mir.MFn, bi int, oi int, opt bool, opt_size int, pgo_map bool, depth &[]int, order &[]int, blk_pos &[]int, fn_base int, lh_start $&[]int, lh_old_pad $&[]int, lh_max_pad $&[]int) {
     if !opt || opt_size != 0 || pgo_map || oi <= 0 || depth.len != f.blocks.len || depth[bi] <= 0 { << }
-    pad := (16 - (cb.len() & 15)) & 15
-    if pad == 0 { << }
+    if !x64_is_backedge_header(f, bi, oi, blk_pos) { << }
     $max_pad := 15
     prev_bi := order[oi - 1]
     if prev_bi >= 0 && prev_bi < depth.len && depth[prev_bi] >= depth[bi] {
-        max_pad = 7
+        ptk := f.blocks[prev_bi].tkind
+        if ptk == mir.TKIND_BRANCH || (ptk == mir.TKIND_JUMP && f.blocks[prev_bi].ta == bi) {
+            max_pad = 7
+        }
     }
-    if pad > max_pad { << }
-    if !x64_is_backedge_header(f, bi, oi, blk_pos) { << }
+    pad_start := cb.len()
+    $pad := (16 - ((fn_base + pad_start) & 15)) & 15
+    if pad > max_pad { pad = 0 }
     $rem := pad
     while rem > 0 {
         $step := rem
         if step > 9 { step = 9 }
         x64_emit_nop_chunk(cb, step)
         rem -= step
+    }
+    lh_start.push(pad_start)
+    lh_old_pad.push(pad)
+    lh_max_pad.push(max_pad)
+}
+
+fn x64_compute_relax_layout(new_off $&[]int, lh_new_pad $&[]int, is_short &[]bool, rx_op_off &[]int, rx_cc &[]int, lh_start &[]int, lh_old_pad &[]int, lh_max_pad &[]int, fn_base int, fn_cb_start int, fn_len int) {
+    n_sites := rx_op_off.len
+    n_lh := lh_start.len
+    $o := 0
+    $out_pos := 0
+    $k := 0
+    $j := 0
+    while o < fn_len {
+        while k < n_sites && (rx_op_off[k] - fn_cb_start) < o {
+            k += 1
+        }
+        while j < n_lh && (lh_start[j] - fn_cb_start) < o {
+            j += 1
+        }
+        if j < n_lh && (lh_start[j] - fn_cb_start) == o {
+            $want_pad := (16 - ((fn_base + fn_cb_start + out_pos) & 15)) & 15
+            if want_pad > lh_max_pad[j] { want_pad = 0 }
+            lh_new_pad[j] = want_pad
+            old_p := lh_old_pad[j]
+            if old_p == 0 {
+                out_pos += want_pad
+                j += 1
+                ->
+            }
+            for m in 0:old_p {
+                new_off[o + m] = out_pos
+            }
+            out_pos += want_pad
+            o += old_p
+            j += 1
+            ->
+        }
+        if k < n_sites && (rx_op_off[k] - fn_cb_start) == o {
+            if is_short[k] {
+                $old_len := 6
+                if rx_cc[k] < 0 { old_len = 5 }
+                new_off[o] = out_pos
+                for m in 1:old_len {
+                    new_off[o + m] = out_pos + 2
+                }
+                out_pos += 2
+                o += old_len
+            } else {
+                new_off[o] = out_pos
+                out_pos += 1
+                o += 1
+            }
+            k += 1
+        } else {
+            new_off[o] = out_pos
+            out_pos += 1
+            o += 1
+        }
+    }
+    new_off[fn_len] = out_pos
+}
+
+// Relax intra-function E9/0F8x branches whose displacement fits in signed rel8
+// while keeping loop-header NOP padding aligned to 16-byte boundaries.
+fn x64_relax_fn_jumps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, strs $&[]StrFix, fn_base int, fn_cb_start int, fn_sym_start int, fn_rel_start int, fn_line_start int, rx_op_off &[]int, rx_rel_idx &[]int, rx_cc &[]int, lh_start &[]int, lh_old_pad &[]int, lh_max_pad &[]int) {
+    fn_cb_end := cb.len()
+    fn_len := fn_cb_end - fn_cb_start
+    n_sites := rx_op_off.len
+    n_lh := lh_start.len
+    if fn_len <= 0 || n_sites == 0 {
+        <<
+    }
+    $is_short := []bool{}
+    $locked_long := []bool{}
+    $tgt_rel := []int{}
+    for k in 0:n_sites {
+        is_short.push(false)
+        locked_long.push(false)
+        r_idx := rx_rel_idx[k]
+        sym_name := relocs[r_idx].symbol_name + ""
+        tgt_abs := syms.lookup_offset(sym_name)
+        if tgt_abs >= fn_cb_start && tgt_abs <= fn_cb_end {
+            tgt_rel.push(tgt_abs - fn_cb_start)
+        } else {
+            tgt_rel.push(-1)
+        }
+    }
+    $new_off := []int{}
+    for _ in 0:(fn_len + 1) {
+        new_off.push(0)
+    }
+    $lh_new_pad := []int{}
+    for _ in 0:n_lh {
+        lh_new_pad.push(0)
+    }
+    for _ in 0:8 {
+        x64_compute_relax_layout($&new_off, $&lh_new_pad, &is_short, rx_op_off, rx_cc, lh_start, lh_old_pad, lh_max_pad, fn_base, fn_cb_start, fn_len)
+        $changed := false
+        for k in 0:n_sites {
+            if is_short[k] && tgt_rel[k] >= 0 {
+                site := rx_op_off[k] - fn_cb_start
+                tpos := tgt_rel[k]
+                disp := new_off[tpos] - (new_off[site] + 2)
+                if ((disp + 128) & -256) != 0 {
+                    is_short[k] = false
+                    locked_long[k] = true
+                    changed = true
+                }
+            }
+        }
+        for k in 0:n_sites {
+            if !is_short[k] && !locked_long[k] && tgt_rel[k] >= 0 {
+                site := rx_op_off[k] - fn_cb_start
+                tpos := tgt_rel[k]
+                $save := 4
+                if rx_cc[k] < 0 { save = 3 }
+                new_src := new_off[site]
+                new_tgt := new_off[tpos]
+                $disp := new_tgt - (new_src + 2)
+                if tpos > site {
+                    disp = (new_tgt - save) - (new_src + 2)
+                }
+                if ((disp + 128) & -256) == 0 {
+                    is_short[k] = true
+                    changed = true
+                }
+            }
+        }
+        if !changed {
+            <-
+        }
+    }
+    // Mandatory validity fixup: ensure every relaxed rel8 still fits after padding adjustments.
+    while true {
+        x64_compute_relax_layout($&new_off, $&lh_new_pad, &is_short, rx_op_off, rx_cc, lh_start, lh_old_pad, lh_max_pad, fn_base, fn_cb_start, fn_len)
+        $reverted := false
+        for k in 0:n_sites {
+            if is_short[k] && tgt_rel[k] >= 0 {
+                site := rx_op_off[k] - fn_cb_start
+                tpos := tgt_rel[k]
+                disp := new_off[tpos] - (new_off[site] + 2)
+                if ((disp + 128) & -256) != 0 {
+                    is_short[k] = false
+                    locked_long[k] = true
+                    reverted = true
+                }
+            }
+        }
+        if !reverted {
+            <-
+        }
+    }
+    $any_changed := false
+    for k in 0:n_sites {
+        if is_short[k] {
+            any_changed = true
+            <-
+        }
+    }
+    if !any_changed {
+        for j in 0:n_lh {
+            if lh_new_pad[j] != lh_old_pad[j] {
+                any_changed = true
+                <-
+            }
+        }
+    }
+    if !any_changed {
+        <<
+    }
+    $new_bytes := []u8{}
+    $rel_drop := []bool{}
+    n_fn_rel := relocs.len - fn_rel_start
+    for _ in 0:n_fn_rel {
+        rel_drop.push(false)
+    }
+    $next_k := 0
+    $next_j := 0
+    $o := 0
+    while o < fn_len {
+        while next_k < n_sites && (rx_op_off[next_k] - fn_cb_start) < o {
+            next_k += 1
+        }
+        while next_j < n_lh && (lh_start[next_j] - fn_cb_start) < o {
+            next_j += 1
+        }
+        if next_j < n_lh && (lh_start[next_j] - fn_cb_start) == o {
+            x64_push_nop_bytes($&new_bytes, lh_new_pad[next_j])
+            old_p := lh_old_pad[next_j]
+            next_j += 1
+            if old_p > 0 {
+                o += old_p
+                ->
+            }
+        }
+        if next_k < n_sites && (rx_op_off[next_k] - fn_cb_start) == o && is_short[next_k] {
+            cc := rx_cc[next_k]
+            new_src := new_off[o]
+            tpos := tgt_rel[next_k]
+            new_tgt := new_off[tpos]
+            disp := new_tgt - (new_src + 2)
+            if cc < 0 {
+                new_bytes.push(u8(0xEB))
+                o += 5
+            } else {
+                new_bytes.push(u8(0x70 | cc))
+                o += 6
+            }
+            new_bytes.push(u8(disp & 255))
+            drop_idx := rx_rel_idx[next_k] - fn_rel_start
+            rel_drop[drop_idx] = true
+            next_k += 1
+        } else {
+            src_idx := fn_cb_start + o
+            new_bytes.push(cb.bytes[src_idx])
+            o += 1
+        }
+    }
+    if fn_cb_start == 0 && fn_cb_end == cb.len() {
+        cb.bytes = ~new_bytes
+    } else {
+        end_pos := fn_cb_start + new_bytes.len
+        while cb.bytes.len < end_pos {
+            cb.bytes.push(u8(0))
+        }
+        for i in 0:new_bytes.len {
+            cb.bytes[fn_cb_start + i] = new_bytes[i]
+        }
+        cb.bytes = cb.bytes[0:end_pos]
+    }
+    for si in fn_sym_start:syms.labels.len {
+        if syms.labels[si].is_defined {
+            off := syms.labels[si].offset
+            if off >= fn_cb_start && off <= fn_cb_end {
+                rel_off := off - fn_cb_start
+                syms.labels[si].offset = fn_cb_start + new_off[rel_off]
+            }
+        }
+    }
+    for ri in fn_rel_start:relocs.len {
+        r_local := ri - fn_rel_start
+        if rel_drop[r_local] {
+            relocs[ri].kind = mc.RELOC_NONE
+        } else {
+            off := relocs[ri].offset
+            if off >= fn_cb_start && off <= fn_cb_end {
+                rel_off := off - fn_cb_start
+                relocs[ri].offset = fn_cb_start + new_off[rel_off]
+            }
+        }
+    }
+    $li := fn_line_start
+    while li < lines.len {
+        off := lines[li]
+        if off >= fn_cb_start && off <= fn_cb_end {
+            rel_off := off - fn_cb_start
+            lines[li] = fn_cb_start + new_off[rel_off]
+        }
+        li += 2
+    }
+    for si in 0:strs.len {
+        off := strs[si].adr_off
+        if off >= fn_cb_start && off <= fn_cb_end {
+            rel_off := off - fn_cb_start
+            strs[si].adr_off = fn_cb_start + new_off[rel_off]
+        }
     }
 }

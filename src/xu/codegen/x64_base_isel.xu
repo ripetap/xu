@@ -136,6 +136,9 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
     $rx_op_off := []int{}
     $rx_rel_idx := []int{}
     $rx_cc := []int{}
+    $lh_start := []int{}
+    $lh_old_pad := []int{}
+    $lh_max_pad := []int{}
     syms.define_label(body_label, fn_start)
     if emit_cfi { x64_endbr64(cb) }
     $last_line := f.src_line
@@ -410,7 +413,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
         fpool_ok := opt && !no_sse && (opt_size == 0 || (depth.len == nb_fn && depth[bi] > 0))
         $next_bi := -1
         if oi + 1 < order.len { next_bi = order[oi + 1] }
-        x64_align_loop_header(cb, f, bi, oi, opt, opt_size, pgo_map, &depth, &order, &blk_pos)
+        x64_align_loop_header(cb, f, bi, oi, opt, opt_size, pgo_map, &depth, &order, &blk_pos, fn_base, $&lh_start, $&lh_old_pad, $&lh_max_pad)
         syms.define_label(f.label + ".bb" + str(bi), cb.len())
         if bi < sw_tgts.len && sw_tgts[bi] { x64_endbr64(cb) }
         cb_blk_start := cb.len()
@@ -1939,7 +1942,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
         }
     }
     if opt && !pgo_map && !collect_unwind && rx_op_off.len > 0 {
-        x64_relax_fn_jumps(cb, syms, relocs, lines, $&strs, 0, fn_sym_start, 0, fn_line_start, &rx_op_off, &rx_rel_idx, &rx_cc)
+        x64_relax_fn_jumps(cb, syms, relocs, lines, $&strs, fn_base, 0, fn_sym_start, 0, fn_line_start, &rx_op_off, &rx_rel_idx, &rx_cc, &lh_start, &lh_old_pad, &lh_max_pad)
     }
     code_end := cb.len()
     if jtabs.len > 0 { x64_emit_jtabs(cb, f, syms, relocs, &jtabs) }

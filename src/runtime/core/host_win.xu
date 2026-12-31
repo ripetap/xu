@@ -355,6 +355,14 @@ fn win_lseek(fd int, off int, whence int) int {
     << io
 }
 
+fn win_file_size(fd int) int {
+    $sz := 0
+    if !win_ok(win_call(W_GET_FILE_SIZE_EX, win_handle(fd), rt_addr(&sz), 0, 0, 0, 0)) {
+        << win_fail()
+    }
+    << sz
+}
+
 // Exclusive, non-blocking lock of the whole file.
 fn win_lock(fd int) int {
     ov := alloc(32)

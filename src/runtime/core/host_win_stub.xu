@@ -65,6 +65,11 @@ fn win_lseek(fd int, off int, whence int) int {
     << 0
 }
 
+fn win_file_size(fd int) int {
+    _ := fd
+    << -1
+}
+
 fn win_lock(fd int) int {
     _ := fd
     << 0
