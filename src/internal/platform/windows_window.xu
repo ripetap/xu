@@ -158,6 +158,7 @@ extern "C" {
     fn w32_glock(fp c_ptr, mem c_ptr) c_ptr = dynamic
     fn w32_gunlock(fp c_ptr, mem c_ptr) i32 = dynamic
     fn w32_load_cur(fp c_ptr, inst c_ptr, id u64) c_ptr = dynamic
+    fn w32_sys_metrics(fp c_ptr, idx c_int) c_int = dynamic
     fn w32_load_image(fp c_ptr, inst c_ptr, name c_ptr, utype u32, cx c_int, cy c_int, flags u32) c_ptr = dynamic
     fn w32_set_cur(fp c_ptr, cur c_ptr) c_ptr = dynamic
     fn w32_show_cur(fp c_ptr, show i32) c_int = dynamic
