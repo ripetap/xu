@@ -1,0 +1,519 @@
+@runtime/core
+$windows
+
+// ===== Winsock =====
+//
+// Socket descriptors are SOCKET values plus WIN_SOCK_TAG, so reads, writes,
+// polls and closes can tell them from file handles (both stay below 2^48).
+
+fn win_is_sock(fd int) bool {
+    << fd >= WIN_SOCK_TAG
+}
+
+// ws2_32 export name, after WSAStartup on first use.
+fn win_ws(slot int, name string) int {
+    at := rt_globals() + (G_WIN_FN + WF_WSA_READY) * 8
+    $inited := 0
+    if rt_mt_active() {
+        inited = atomic_load(c_ptr(at))
+    } else {
+        inited = rt_load(at, 8)
+    }
+    if inited == 0 {
+        mt := rt_mt_active()
+        if mt { spin_lock(G_IO_LOCK) }
+        if rt_load(at, 8) == 0 {
+            start := win_fn(WF_WSA_STARTUP, "ws2_32.dll", "WSAStartup")
+            if start != 0 {
+                data := alloc(512)
+                rc := win_callp(start, 514, data, 0, 0, 0, 0) & 4294967295
+                free(data)
+                if rc == 0 {
+                    if mt {
+                        atomic_store(c_ptr(at), 1)
+                    } else {
+                        rt_store(at, 8, 1)
+                    }
+                }
+            }
+        }
+        $ready := rt_load(at, 8)
+        if mt { spin_unlock(G_IO_LOCK) }
+        if ready == 0 { << 0 }
+    }
+    << win_fn(slot, "ws2_32.dll", name)
+}
+
+fn win_wsa_resolve(name string) int {
+    if win_ws(WF_WSA_POLL, "WSAPoll") == 0 {
+        << 0
+    }
+    << win_resolve_proc("ws2_32.dll", name)
+}
+
+// WSAGetLastError code as a Linux errno.
+fn win_wsa_errno_code(e int) int {
+    if e == 10004 { << 4 }
+    if e == 10009 || e == 10038 { << 9 }
+    if e == 10013 { << 13 }
+    if e == 10014 || e == 10022 { << 22 }
+    if e == 10035 { << 11 }
+    if e == 10036 { << 115 }
+    if e == 10047 { << 97 }
+    if e == 10048 { << 98 }
+    if e == 10049 { << 99 }
+    if e == 10050 { << 100 }
+    if e == 10051 { << 101 }
+    if e == 10053 { << 103 }
+    if e == 10054 { << 104 }
+    if e == 10056 { << 106 }
+    if e == 10057 { << 107 }
+    if e == 10058 { << 32 }
+    if e == 10060 { << 110 }
+    if e == 10061 { << 111 }
+    if e == 10065 { << 113 }
+    << 1000 + e
+}
+
+// WSAGetLastError as a Linux errno.
+fn win_wsa_errno() int {
+    e := win_callp(win_ws(WF_WSA_GET_LAST_ERROR, "WSAGetLastError"), 0, 0, 0, 0, 0, 0) & 4294967295
+    << win_wsa_errno_code(e)
+}
+
+// int results: SOCKET_ERROR (-1) becomes -errno.
+fn win_sock_r(r int) int {
+    v := r & 4294967295
+    if v == 4294967295 {
+        << 0 - win_wsa_errno()
+    }
+    << v
+}
+
+fn win_socket(domain int, typ int, proto int) int {
+    s := win_callp(win_ws(WF_SOCKET, "socket"), domain, typ, proto, 0, 0, 0)
+    if s == -1 {
+        << 0 - win_wsa_errno()
+    }
+    fd := s + WIN_SOCK_TAG
+    host_fd_timeo_set_both(fd, -1)
+    << fd
+}
+
+fn win_sock_bind(fd int, sa int, len int) int {
+    << win_sock_r(win_callp(win_ws(WF_BIND, "bind"), fd - WIN_SOCK_TAG, sa, len, 0, 0, 0))
+}
+
+fn win_sock_connect(fd int, sa int, len int) int {
+    raw_s := fd - WIN_SOCK_TAG
+    timeout_ms := host_sock_timeout_ms(fd, 4)
+    if !task_others() && timeout_ms < 0 {
+        << win_sock_r(win_callp(win_ws(WF_CONNECT, "connect"), raw_s, sa, len, 0, 0, 0))
+    }
+    ioctl_fn := win_ws(WF_IOCTLSOCKET, "ioctlsocket")
+    if ioctl_fn == 0 {
+        << win_sock_r(win_callp(win_ws(WF_CONNECT, "connect"), raw_s, sa, len, 0, 0, 0))
+    }
+    $nb := 1
+    if (win_callp(ioctl_fn, raw_s, WIN_FIONBIO, rt_addr($&nb), 0, 0, 0) & 4294967295) == 4294967295 {
+        << 0 - win_wsa_errno()
+    }
+    r := win_callp(win_ws(WF_CONNECT, "connect"), raw_s, sa, len, 0, 0, 0) & 4294967295
+    $zero := 0
+    if r != 4294967295 {
+        _ := win_callp(ioctl_fn, raw_s, WIN_FIONBIO, rt_addr($&zero), 0, 0, 0)
+        << 0
+    }
+    err := win_wsa_errno()
+    if err != 11 && err != 115 {
+        _ := win_callp(ioctl_fn, raw_s, WIN_FIONBIO, rt_addr($&zero), 0, 0, 0)
+        << 0 - err
+    }
+    $ready := 0
+    if task_others() {
+        ready = task_poll_wait_direct(fd, 4, timeout_ms)
+    } else {
+        sel_fn := win_ws(WF_SELECT, "select")
+        if sel_fn == 0 {
+            ready = win_sock_poll(fd, 4, timeout_ms)
+        } else {
+            wfds := [2]int{1, raw_s}
+            efds := [2]int{1, raw_s}
+            $tv := 0
+            rt_store(rt_addr($&tv), 4, timeout_ms / 1000)
+            rt_store(rt_addr($&tv) + 4, 4, (timeout_ms % 1000) * 1000)
+            ready = win_sock_r(win_callp(sel_fn, 0, 0, rt_addr(&wfds), rt_addr(&efds), rt_addr($&tv), 0))
+        }
+    }
+    _ := win_callp(ioctl_fn, raw_s, WIN_FIONBIO, rt_addr($&zero), 0, 0, 0)
+    if ready == 0 {
+        << -110
+    }
+    if ready < 0 {
+        << ready
+    }
+    $so_err := 0
+    $optlen := 4
+    gr := win_sock_getopt(fd, 65535, 4103, rt_addr($&so_err), rt_addr($&optlen))
+    if gr < 0 {
+        << gr
+    }
+    code := so_err & 4294967295
+    if code == 0 {
+        << 0
+    }
+    << 0 - win_wsa_errno_code(code)
+}
+
+fn win_sock_setopt(fd int, level int, opt int, val int, len int) int {
+    << win_sock_r(win_callp(win_ws(WF_SETSOCKOPT, "setsockopt"), fd - WIN_SOCK_TAG, level, opt, val, len, 0))
+}
+
+fn win_sock_getopt(fd int, level int, opt int, val int, lenp int) int {
+    << win_sock_r(win_callp(win_ws(WF_GETSOCKOPT, "getsockopt"), fd - WIN_SOCK_TAG, level, opt, val, lenp, 0))
+}
+
+
+
+fn win_getsockname(fd int, sa int, lenp int) int {
+    << win_sock_r(win_callp(win_ws(WF_GETSOCKNAME, "getsockname"), fd - WIN_SOCK_TAG, sa, lenp, 0, 0, 0))
+}
+
+fn win_getpeername(fd int, sa int, lenp int) int {
+    << win_sock_r(win_callp(win_ws(WF_GETPEERNAME, "getpeername"), fd - WIN_SOCK_TAG, sa, lenp, 0, 0, 0))
+}
+
+fn win_shutdown(fd int, how int) int {
+    << win_sock_r(win_callp(win_ws(WF_SHUTDOWN, "shutdown"), fd - WIN_SOCK_TAG, how, 0, 0, 0, 0))
+}
+
+fn win_listen(fd int, backlog int) int {
+    << win_sock_r(win_callp(win_ws(WF_LISTEN, "listen"), fd - WIN_SOCK_TAG, backlog, 0, 0, 0, 0))
+}
+
+fn win_accept(fd int) int {
+    s := win_callp(win_ws(WF_ACCEPT, "accept"), fd - WIN_SOCK_TAG, 0, 0, 0, 0, 0)
+    if s == -1 {
+        << 0 - win_wsa_errno()
+    }
+    nfd := s + WIN_SOCK_TAG
+    host_fd_timeo_set_both(nfd, -1)
+    << nfd
+}
+
+fn win_send(fd int, p int, n int) int {
+    << win_sock_r(win_callp(win_ws(WF_SEND, "send"), fd - WIN_SOCK_TAG, p, win_clamp(n), 0, 0, 0))
+}
+
+fn win_recv(fd int, p int, n int) int {
+    << win_sock_r(win_callp(win_ws(WF_RECV, "recv"), fd - WIN_SOCK_TAG, p, win_clamp(n), 0, 0, 0))
+}
+
+fn win_sendto(fd int, p int, n int, sa int, salen int) int {
+    << win_sock_r(win_callp(win_ws(WF_SENDTO, "sendto"), fd - WIN_SOCK_TAG, p, win_clamp(n), 0, sa, salen))
+}
+
+fn win_recvfrom(fd int, p int, n int, sa int, lenp int) int {
+    << win_sock_r(win_callp(win_ws(WF_RECVFROM, "recvfrom"), fd - WIN_SOCK_TAG, p, win_clamp(n), 0, sa, lenp))
+}
+
+fn win_closesocket(fd int) int {
+    host_fd_timeo_clear(fd)
+    << win_sock_r(win_callp(win_ws(WF_CLOSESOCKET, "closesocket"), fd - WIN_SOCK_TAG, 0, 0, 0, 0, 0))
+}
+
+fn win_poll_flags(events int) int {
+    $ev := 0
+    if (events & 1) != 0 {
+        // POLLRDNORM
+        ev = ev | 256
+    }
+    if (events & 4) != 0 {
+        // POLLWRNORM
+        ev = ev | 16
+    }
+    << ev
+}
+
+// poll(2) result bits (read 1, write 4, error 8, hang-up 16) from WSAPoll.
+fn win_poll_result(re int, events int) int {
+    $out := 0
+    if (re & 768) != 0 {
+        out = out | 1
+    }
+    if (re & 16) != 0 {
+        out = out | 4
+    }
+    if (re & 4) != 0 { // POLLNVAL
+        << 0 - EBADF
+    }
+    if (re & 1) != 0 { // POLLERR
+        out = out | 8
+    }
+    if (re & 2) != 0 {
+        out = out | 16 | (events & 1)
+    }
+    << out
+}
+
+fn win_sock_poll(fd int, events int, timeout_ms int) int {
+    $pfd := WinPollFd{sock: fd - WIN_SOCK_TAG, ev: win_poll_flags(events) & 65535}
+    pfdp := rt_addr($&pfd)
+    r := win_sock_r(win_callp(win_ws(WF_WSA_POLL, "WSAPoll"), pfdp, 1, timeout_ms, 0, 0, 0))
+    re := rt_load(pfdp + 10, 2)
+    if r < 0 { << r }
+    << win_poll_result(re, events)
+}
+
+
+// The native array lives for the whole wait, including cooperative yields.
+// Only block in Winsock if there is no other Xu task or signal waiter.
+fn win_wait_poll_batch(fp int, pfd int, count int, timeout_ns int) int {
+    started := host_now_ns()
+    $remaining := timeout_ns
+    while true {
+        $ms := 0
+        if timeout_ns >= 0 && !task_others() && !rt_signal_has_waiters() {
+            if timeout_ns == 0 {
+                ms = -1
+            } else if remaining > 0 {
+                ms = min_int((remaining - 1) / 1000000 + 1, 2147483647)
+            }
+        }
+        r := win_sock_r(win_callp(fp, pfd, count, ms, 0, 0, 0))
+        if r != 0 || timeout_ns < 0 { << r }
+        if timeout_ns > 0 {
+            remaining = timeout_ns - (host_now_ns() - started)
+            if remaining <= 0 { << 0 }
+        }
+        if ms == 0 {
+            $pause := 1000000
+            if timeout_ns > 0 { pause = min_int(pause, remaining) }
+            host_sleep_ns(pause)
+            if timeout_ns > 0 { remaining = timeout_ns - (host_now_ns() - started) }
+        }
+    }
+    << 0
+}
+
+// The caller owns the sockets during the wait. Uses the same interest and
+// readiness bits as host_socket_wait. Negative results are -errno.
+pub fn win_wait_sockets(watches $&[]WinSocketWatch, timeout_ns int) int {
+    if !host_win() || watches.len == 0 { << 0 }
+    n := watches.len
+    if n > 4294967295 { << -22 } // ULONG nfds
+    fp := win_ws(WF_WSA_POLL, "WSAPoll")
+    if fp == 0 { << -38 }
+    pfd := alloc(n * WIN_POLLFD_SIZE)
+    $valid := false
+    for i in 0:n {
+        fd := watches[i].fd
+        at := pfd + i * WIN_POLLFD_SIZE
+        watches[i].ready = 0
+        if win_is_sock(fd) {
+            valid = true
+            interest := watches[i].interest
+            events := (interest & 1) | ((interest & 2) << 1)
+            rt_store(at, 8, fd - WIN_SOCK_TAG)
+            rt_store(at + 8, 2, win_poll_flags(events))
+        } else {
+            rt_store(at, 8, -1)
+        }
+    }
+    if !valid {
+        free(pfd)
+        << 0
+    }
+    r := win_wait_poll_batch(fp, pfd, n, timeout_ns)
+    if r > 0 {
+        task_io_progress()
+        for i in 0:n {
+            re := rt_load(pfd + i * WIN_POLLFD_SIZE + 10, 2)
+            mask := win_poll_result(re, watches[i].interest & 1)
+            if mask == 0 - EBADF {
+                watches[i].ready = 4
+            } else if mask > 0 {
+                watches[i].ready = socket_wait_ready_bits(mask)
+            }
+        }
+    }
+    free(pfd)
+    << r
+}
+
+fn win_poll_dispatch_signals() bool {
+    pending := win_signal_pending(0)
+    if pending == 0 { << false }
+    for sig in 1:32 {
+        if (pending & (1 << sig)) != 0 {
+            rt_signal_dispatch(sig)
+        }
+    }
+    << true
+}
+
+fn win_poll_batch_fds(pfd int, tasks int, count int, timeout_ms int) int {
+    if count <= 0 { << 0 }
+    fp := win_ws(WF_WSA_POLL, "WSAPoll")
+    $has_sock := false
+    $has_nonsock := false
+    for i in 0:count {
+        t := rt_load(tasks + i * 8, 8)
+        fd := rt_load(t + T_WAIT_FD, 8)
+        rt_store(pfd + i * 8 + 6, 2, 0)
+        if win_is_sock(fd) {
+            has_sock = true
+        } else {
+            has_nonsock = true
+        }
+    }
+    has_signals := rt_signal_has_waiters()
+    if has_sock && fp != 0 && !has_nonsock {
+        wpfd := alloc(count * WIN_POLLFD_SIZE)
+        for i in 0:count {
+            t := rt_load(tasks + i * 8, 8)
+            fd := rt_load(t + T_WAIT_FD, 8)
+            events := rt_load(t + T_WAIT_EVENTS, 8)
+            at := wpfd + i * WIN_POLLFD_SIZE
+            rt_store(at, 8, fd - WIN_SOCK_TAG)
+            rt_store(at + 8, 2, win_poll_flags(events))
+        }
+        $deadline_ns := 0
+        if timeout_ms > 0 {
+            deadline_ns = host_deadline_after(timeout_ms * 1000000)
+        }
+        $r := 0
+        while true {
+            if has_signals && win_poll_dispatch_signals() {
+                free(wpfd)
+                << 0 - EINTR
+            }
+            $slice_ms := 0
+            if timeout_ms < 0 {
+                if has_signals {
+                    slice_ms = 5
+                } else {
+                    slice_ms = -1
+                }
+            } else if timeout_ms > 0 {
+                rem_ns := deadline_ns - host_now_ns()
+                if rem_ns <= 0 {
+                    r = 0
+                    <-
+                }
+                rem_ms := min_int((rem_ns - 1) / 1000000 + 1, 2147483647)
+                if has_signals && rem_ms > 5 {
+                    slice_ms = 5
+                } else {
+                    slice_ms = rem_ms
+                }
+            }
+            r = win_sock_r(win_callp(fp, wpfd, count, slice_ms, 0, 0, 0))
+            if r != 0 || timeout_ms == 0 {
+                <-
+            }
+            if timeout_ms > 0 && host_now_ns() >= deadline_ns {
+                <-
+            }
+        }
+        if r > 0 {
+            $nready := 0
+            for i in 0:count {
+                re := rt_load(wpfd + i * WIN_POLLFD_SIZE + 10, 2)
+                if re != 0 {
+                    t := rt_load(tasks + i * 8, 8)
+                    events := rt_load(t + T_WAIT_EVENTS, 8)
+                    mask := win_poll_result(re, events)
+                    if mask < 0 {
+                        rt_store(pfd + i * 8 + 6, 2, 32) // POLLNVAL
+                        nready += 1
+                    } else if mask != 0 {
+                        rt_store(pfd + i * 8 + 6, 2, mask & 65535)
+                        nready += 1
+                    }
+                }
+            }
+            free(wpfd)
+            << nready
+        }
+        free(wpfd)
+        << r
+    }
+    $wpfd := 0
+    if has_sock && fp != 0 {
+        wpfd = alloc(count * WIN_POLLFD_SIZE)
+        for i in 0:count {
+            t := rt_load(tasks + i * 8, 8)
+            fd := rt_load(t + T_WAIT_FD, 8)
+            events := rt_load(t + T_WAIT_EVENTS, 8)
+            at := wpfd + i * WIN_POLLFD_SIZE
+            if win_is_sock(fd) {
+                rt_store(at, 8, fd - WIN_SOCK_TAG)
+                rt_store(at + 8, 2, win_poll_flags(events))
+            } else {
+                rt_store(at, 8, -1)
+            }
+        }
+    }
+    started := host_now_ns()
+    while true {
+        $nready := 0
+        if wpfd != 0 {
+            sr := win_sock_r(win_callp(fp, wpfd, count, 0, 0, 0, 0))
+            if sr > 0 {
+                for i in 0:count {
+                    t := rt_load(tasks + i * 8, 8)
+                    fd := rt_load(t + T_WAIT_FD, 8)
+                    if win_is_sock(fd) {
+                        re := rt_load(wpfd + i * WIN_POLLFD_SIZE + 10, 2)
+                        if re != 0 {
+                            events := rt_load(t + T_WAIT_EVENTS, 8)
+                            mask := win_poll_result(re, events)
+                            if mask < 0 {
+                                rt_store(pfd + i * 8 + 6, 2, 32)
+                                nready += 1
+                            } else if mask != 0 {
+                                rt_store(pfd + i * 8 + 6, 2, mask & 65535)
+                                nready += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0:count {
+            t := rt_load(tasks + i * 8, 8)
+            fd := rt_load(t + T_WAIT_FD, 8)
+            if !win_is_sock(fd) || wpfd == 0 {
+                events := rt_load(t + T_WAIT_EVENTS, 8)
+                rev := win_poll(fd, events, 0)
+                if rev != 0 {
+                    nready += 1
+                    rt_store(pfd + i * 8 + 6, 2, rev & 65535)
+                }
+            }
+        }
+        if nready > 0 {
+            if wpfd != 0 { free(wpfd) }
+            << nready
+        }
+        if timeout_ms == 0 {
+            if wpfd != 0 { free(wpfd) }
+            << 0
+        }
+        if timeout_ms > 0 {
+            elapsed_ms := (host_now_ns() - started) / 1000000
+            if elapsed_ms >= timeout_ms {
+                if wpfd != 0 { free(wpfd) }
+                << 0
+            }
+        }
+        if has_signals && win_poll_dispatch_signals() {
+            if wpfd != 0 { free(wpfd) }
+            << 0 - EINTR
+        }
+        win_call(W_SLEEP, 1, 0, 0, 0, 0, 0)
+    }
+    if wpfd != 0 { free(wpfd) }
+    << 0
+}
