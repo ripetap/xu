@@ -417,3 +417,48 @@ pub fn win_scancode_to_scancode(sc int, extended bool) int {
     if sc == 0x58 { << KEY_F12 }
     << KEY_UNKNOWN
 }
+
+pub fn win_vk_to_scancode(vk int) int {
+    if vk >= 0x41 && vk <= 0x5A { << KEY_A + (vk - 0x41) }
+    if vk >= 0x31 && vk <= 0x39 { << KEY_1 + (vk - 0x31) }
+    if vk == 0x30 { << KEY_0 }
+    if vk == 0x08 { << KEY_BACKSPACE }
+    if vk == 0x09 { << KEY_TAB }
+    if vk == 0x0D { << KEY_ENTER }
+    if vk == 0x1B { << KEY_ESCAPE }
+    if vk == 0x20 { << KEY_SPACE }
+    if vk == 0x21 { << KEY_PAGE_UP }
+    if vk == 0x22 { << KEY_PAGE_DOWN }
+    if vk == 0x23 { << KEY_END }
+    if vk == 0x24 { << KEY_HOME }
+    if vk == 0x25 { << KEY_LEFT }
+    if vk == 0x26 { << KEY_UP }
+    if vk == 0x27 { << KEY_RIGHT }
+    if vk == 0x28 { << KEY_DOWN }
+    if vk == 0x2D { << KEY_INSERT }
+    if vk == 0x2E { << KEY_DELETE }
+    if vk >= 0x70 && vk <= 0x7B { << KEY_F1 + (vk - 0x70) }
+    if vk == 0xA0 || vk == 0x10 { << KEY_LEFT_SHIFT }
+    if vk == 0xA1 { << KEY_RIGHT_SHIFT }
+    if vk == 0xA2 || vk == 0x11 { << KEY_LEFT_CTRL }
+    if vk == 0xA3 { << KEY_RIGHT_CTRL }
+    if vk == 0xA4 || vk == 0x12 { << KEY_LEFT_ALT }
+    if vk == 0xA5 { << KEY_RIGHT_ALT }
+    if vk == 0x5B { << KEY_LEFT_META }
+    if vk == 0x5C { << KEY_RIGHT_META }
+    if vk == 0x14 { << KEY_CAPS_LOCK }
+    if vk == 0x90 { << KEY_NUM_LOCK }
+    if vk == 0x91 { << KEY_SCROLL_LOCK }
+    if vk == 0xBA { << KEY_SEMICOLON }
+    if vk == 0xBB { << KEY_EQUALS }
+    if vk == 0xBC { << KEY_COMMA }
+    if vk == 0xBD { << KEY_MINUS }
+    if vk == 0xBE { << KEY_PERIOD }
+    if vk == 0xBF { << KEY_SLASH }
+    if vk == 0xC0 { << KEY_GRAVE }
+    if vk == 0xDB { << KEY_LEFT_BRACKET }
+    if vk == 0xDC { << KEY_BACKSLASH }
+    if vk == 0xDD { << KEY_RIGHT_BRACKET }
+    if vk == 0xDE { << KEY_APOSTROPHE }
+    << KEY_UNKNOWN
+}

@@ -231,6 +231,98 @@ pub fn command(name string, args <-> string) Cmd {
     }
 }
 
+pub fn (c $&Cmd) set_args(args &[]string) {
+    $argv0 := c.path + ""
+    if c.args.len > 0 { argv0 = c.args[0] + "" }
+    $a := [argv0]
+    for i in 0:args.len {
+        a.push(args[i] + "")
+    }
+    c.args = a
+}
+
+pub fn (c $&Cmd) add_arg(arg string) {
+    if c.args.len == 0 {
+        c.args.push(c.path + "")
+    }
+    c.args.push(arg + "")
+}
+
+pub fn command_args(name string, args &[]string) Cmd {
+    $a := [name + ""]
+    for i in 0:args.len {
+        a.push(args[i] + "")
+    }
+    bg := context.background()
+    ch := chan int{cap: 1}
+    << Cmd{
+        path: name + "",
+        args: a,
+        dir: "",
+        ctx: bg,
+        has_ctx: 0,
+        stdout_r: os.closed_file(),
+        stdout_w: os.closed_file(),
+        has_out_pipe: 0,
+        stdin_r: os.closed_file(),
+        stdin_w: os.closed_file(),
+        has_in_pipe: 0,
+        stderr_r: os.closed_file(),
+        stderr_w: os.closed_file(),
+        has_err_pipe: 0,
+        done: ch,
+        started: 0,
+        waited: 0,
+        env: []string{},
+        has_env: 0,
+        wait_delay_ns: 0,
+        proc_pid: -1,
+        in_file_fd: -1,
+        has_in_file: 0,
+        out_file_fd: -1,
+        has_out_file: 0,
+        err_file_fd: -1,
+        has_err_file: 0
+    }
+}
+
+pub fn command_context_args(ctx context.Context, name string, args &[]string) Cmd {
+    $a := [name + ""]
+    for i in 0:args.len {
+        a.push(args[i] + "")
+    }
+    ch := chan int{cap: 1}
+    << Cmd{
+        path: name + "",
+        args: a,
+        dir: "",
+        ctx: ctx,
+        has_ctx: 1,
+        stdout_r: os.closed_file(),
+        stdout_w: os.closed_file(),
+        has_out_pipe: 0,
+        stdin_r: os.closed_file(),
+        stdin_w: os.closed_file(),
+        has_in_pipe: 0,
+        stderr_r: os.closed_file(),
+        stderr_w: os.closed_file(),
+        has_err_pipe: 0,
+        done: ch,
+        started: 0,
+        waited: 0,
+        env: []string{},
+        has_env: 0,
+        wait_delay_ns: 0,
+        proc_pid: -1,
+        in_file_fd: -1,
+        has_in_file: 0,
+        out_file_fd: -1,
+        has_out_file: 0,
+        err_file_fd: -1,
+        has_err_file: 0
+    }
+}
+
 pub fn command_context(ctx context.Context, name string, args <-> string) Cmd {
     $a := []string{}
     a.push(name + "")
@@ -417,12 +509,36 @@ pub fn look_path(file string) string {
     << ""
 }
 
+fn is_abs_exec_path(p &string) bool {
+    if p.len == 0 { << false }
+    if os.is_path_separator((*p)[0]) { << true }
+    if xu_target_os() == 2 && p.len > 2 && ((*p)[1] & 255) == 58 && os.is_path_separator((*p)[2]) {
+        << true
+    }
+    << false
+}
+
+fn absolutize_exec_path(c &Cmd, p string) string {
+    if c.dir.len > 0 && !is_abs_exec_path(&p) {
+        wd := os.getwd()
+        if wd.len > 0 {
+            sep := string_from_byte(os.path_separator())
+            if os.is_path_separator(wd[wd.len - 1]) {
+                << wd + p
+            }
+            << wd + sep + p
+        }
+    }
+    << p
+}
+
 fn resolve_path(c &Cmd) string {
     src := c.path + ""
     if has_sep(&src) != 0 {
-        << src
+        << absolutize_exec_path(c, src)
     }
-    << look_path(src) >>>
+    found := look_path(src) >>>
+    << absolutize_exec_path(c, found)
 }
 
 fn check_exec_string(s &string) int {
@@ -776,13 +892,9 @@ pub fn (c $&Cmd) start() int {
         c.close_unstarted_pipes()
         >> err
     }
-    src := c.path + ""
-    $path := src + ""
-    if has_sep(&src) == 0 {
-        path = look_path(src) >>> (err) {
-            c.close_unstarted_pipes()
-            >> err
-        }
+    path := resolve_path(c) >>> (err) {
+        c.close_unstarted_pipes()
+        >> err
     }
     $out_fd := -1
     $in_fd := -1

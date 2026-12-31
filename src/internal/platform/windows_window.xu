@@ -53,7 +53,19 @@ const WF_WIN_RECT = 328
 const WF_GET_DPI = 336
 const WB_CUR_VISIBLE = 344
 const WB_CUR_INIT = 352
-const WF_SIZE = 384
+const WB_IMM32 = 360
+const WB_CUR_HANDLE = 368
+const WF_GET_KEY_STATE = 376
+const WF_SCREEN_TO_CLIENT = 384
+const WF_SET_FOCUS = 392
+const WF_SET_FG_WIN = 400
+const WF_SET_CAPTURE = 408
+const WF_REL_CAPTURE = 416
+const WF_IMM_GET_CTX = 424
+const WF_IMM_SET_COMP = 432
+const WF_IMM_REL_CTX = 440
+const WF_SET_STRETCH_MODE = 448
+const WF_SIZE = 512
 
 // Window record offsets
 const WWR_ID = 0
@@ -86,9 +98,14 @@ const WWR_EV_COUNT = 208
 const WWR_EV_DESYNC = 216
 const WWR_EV_TBYTES = 224
 const WWR_NEXT = 232
-const WWR_KEYS = 240 // 232 bytes
-const WWR_EVS = 480  // 256 * 192
-const WWR_SIZE = 49648
+const WWR_HIGH_SURROGATE = 240
+const WWR_CARET_X = 248
+const WWR_CARET_Y = 256
+const WWR_CARET_W = 264
+const WWR_CARET_H = 272
+const WWR_KEYS = 280 // 232 bytes (280..512)
+const WWR_EVS = 512  // 256 * 192 = 49152 (512..49664)
+const WWR_SIZE = 49680
 
 const WE_Q_CAP = 256
 const WE_EVENT_WORDS = 23
@@ -147,6 +164,16 @@ extern "C" {
     fn w32_rel_dc(fp c_ptr, hwnd c_ptr, dc c_ptr) c_int = dynamic
     fn w32_win_rect(fp c_ptr, hwnd c_ptr, rect c_ptr) i32 = dynamic
     fn w32_get_dpi(fp c_ptr, hwnd c_ptr) u32 = dynamic
+    fn w32_client_rect(fp c_ptr, hwnd c_ptr, rect c_ptr) i32 = dynamic
+    fn w32_get_key_state(fp c_ptr, vk c_int) i16 = dynamic
+    fn w32_screen_to_client(fp c_ptr, hwnd c_ptr, pt c_ptr) i32 = dynamic
+    fn w32_set_focus(fp c_ptr, hwnd c_ptr) c_ptr = dynamic
+    fn w32_set_fg_win(fp c_ptr, hwnd c_ptr) i32 = dynamic
+    fn w32_set_capture(fp c_ptr, hwnd c_ptr) c_ptr = dynamic
+    fn w32_rel_capture(fp c_ptr) i32 = dynamic
+    fn w32_imm_get_ctx(fp c_ptr, hwnd c_ptr) c_ptr = dynamic
+    fn w32_imm_set_comp(fp c_ptr, himc c_ptr, form c_ptr) i32 = dynamic
+    fn w32_imm_rel_ctx(fp c_ptr, hwnd c_ptr, himc c_ptr) i32 = dynamic
 }
 
 pub fn win_blob() c_ptr {
@@ -210,8 +237,22 @@ pub fn win_ensure() bool {
         ffi.write_ptr(b, WF_REL_DC, ffi.dlsym(u32d, &"ReleaseDC"))
         ffi.write_ptr(b, WF_WIN_RECT, ffi.dlsym(u32d, &"GetWindowRect"))
         ffi.write_ptr(b, WF_GET_DPI, ffi.dlsym(u32d, &"GetDpiForWindow"))
+        ffi.write_ptr(b, WF_GET_KEY_STATE, ffi.dlsym(u32d, &"GetKeyState"))
+        ffi.write_ptr(b, WF_SCREEN_TO_CLIENT, ffi.dlsym(u32d, &"ScreenToClient"))
+        ffi.write_ptr(b, WF_SET_FOCUS, ffi.dlsym(u32d, &"SetFocus"))
+        ffi.write_ptr(b, WF_SET_FG_WIN, ffi.dlsym(u32d, &"SetForegroundWindow"))
+        ffi.write_ptr(b, WF_SET_CAPTURE, ffi.dlsym(u32d, &"SetCapture"))
+        ffi.write_ptr(b, WF_REL_CAPTURE, ffi.dlsym(u32d, &"ReleaseCapture"))
         if !ffi.is_null(g32) {
             ffi.write_ptr(b, WF_STRETCH_DIB, ffi.dlsym(g32, &"StretchDIBits"))
+            ffi.write_ptr(b, WF_SET_STRETCH_MODE, ffi.dlsym(g32, &"SetStretchBltMode"))
+        }
+        imm32 := ffi.dlopen(&"imm32.dll")
+        ffi.write_ptr(b, WB_IMM32, imm32)
+        if !ffi.is_null(imm32) {
+            ffi.write_ptr(b, WF_IMM_GET_CTX, ffi.dlsym(imm32, &"ImmGetContext"))
+            ffi.write_ptr(b, WF_IMM_SET_COMP, ffi.dlsym(imm32, &"ImmSetCompositionWindow"))
+            ffi.write_ptr(b, WF_IMM_REL_CTX, ffi.dlsym(imm32, &"ImmReleaseContext"))
         }
 
         dpi_fn := ffi.read_ptr(b, WF_SET_DPI)
@@ -291,6 +332,7 @@ fn we_push_reset(w c_ptr, reason int) {
         ffi.memset(ffi.offset(w, WWR_KEYS), 0, KEY_COUNT)
         ffi.write_i64(w, WWR_BTNS, 0)
         ffi.write_i64(w, WWR_MODS, 0)
+        ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
         ffi.write_i64(w, WWR_EV_DESYNC, 1)
         slot := we_slot(w, 0)
         ffi.write_i64(slot, WE_KIND, EVENT_INPUT_RESET)
@@ -301,13 +343,17 @@ fn we_push_reset(w c_ptr, reason int) {
     }
 }
 
-fn we_push(w c_ptr, kind int, phys int, log int, mods int, btn int, x f64, y f64, dx f64, dy f64, iw int, ih int, btns int) {
+fn we_push(w c_ptr, kind int, phys int, log int, mods int, rep int, btn int, x f64, y f64, dx f64, dy f64, iw int, ih int, btns int) {
     unsafe {
         if ffi.is_null(w) || ffi.read_i64(w, WWR_CLOSED) != 0 { << }
-        cnt := ffi.read_i64(w, WWR_EV_COUNT)
+        if ffi.read_i64(w, WWR_EV_DESYNC) != 0 && kind != EVENT_CLOSE_REQUESTED && kind != EVENT_QUIT {
+            <<
+        }
+        $cnt := ffi.read_i64(w, WWR_EV_COUNT)
         if cnt >= WE_Q_CAP {
             we_push_reset(w, RESET_QUEUE_FULL)
-            <<
+            if kind != EVENT_CLOSE_REQUESTED && kind != EVENT_QUIT { << }
+            cnt = ffi.read_i64(w, WWR_EV_COUNT)
         }
         head := ffi.read_i64(w, WWR_EV_HEAD)
         slot := we_slot(w, (head + cnt) % WE_Q_CAP)
@@ -318,6 +364,7 @@ fn we_push(w c_ptr, kind int, phys int, log int, mods int, btn int, x f64, y f64
         ffi.write_i64(slot, WE_PHYS, phys)
         ffi.write_i64(slot, WE_LOG, log)
         ffi.write_i64(slot, WE_MODS, mods)
+        ffi.write_i64(slot, WE_REP, rep)
         ffi.write_i64(slot, WE_BTN, btn)
         ffi.write_f64(slot, WE_X, x)
         ffi.write_f64(slot, WE_Y, y)
@@ -328,14 +375,175 @@ fn we_push(w c_ptr, kind int, phys int, log int, mods int, btn int, x f64, y f64
         ffi.write_i64(slot, WE_BTNS, btns)
         ffi.write_i64(w, WWR_EV_COUNT, cnt + 1)
 
-        if kind == EVENT_KEY_DOWN && phys >= 0 && phys < KEY_COUNT {
-            ffi.write_u8(w, WWR_KEYS + phys, u8(1))
-        } else if kind == EVENT_KEY_UP && phys >= 0 && phys < KEY_COUNT {
-            ffi.write_u8(w, WWR_KEYS + phys, u8(0))
+        if kind == EVENT_KEY_DOWN {
+            ffi.write_i64(w, WWR_MODS, mods)
+            if phys >= 0 && phys < KEY_COUNT && rep == 0 {
+                ffi.write_u8(w, WWR_KEYS + phys, u8(1))
+            }
+        } else if kind == EVENT_KEY_UP {
+            ffi.write_i64(w, WWR_MODS, mods)
+            if phys >= 0 && phys < KEY_COUNT {
+                ffi.write_u8(w, WWR_KEYS + phys, u8(0))
+            }
         } else if kind == EVENT_FOCUS_LOST {
             ffi.memset(ffi.offset(w, WWR_KEYS), 0, KEY_COUNT)
             ffi.write_i64(w, WWR_BTNS, 0)
+            ffi.write_i64(w, WWR_MODS, 0)
+            ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
         }
+    }
+}
+
+fn we_push_text(w c_ptr, txt string) {
+    unsafe {
+        if ffi.is_null(w) || ffi.read_i64(w, WWR_CLOSED) != 0 || txt.len <= 0 { << }
+        if ffi.read_i64(w, WWR_EV_DESYNC) != 0 { << }
+        cnt := ffi.read_i64(w, WWR_EV_COUNT)
+        if cnt >= WE_Q_CAP {
+            we_push_reset(w, RESET_QUEUE_FULL)
+            <<
+        }
+        if txt.len > MAX_TEXT_BYTES {
+            we_push_reset(w, RESET_INVALID_EVENT)
+            <<
+        }
+        used_t := ffi.read_i64(w, WWR_EV_TBYTES)
+        if txt.len > MAX_QUEUED_TEXT_BYTES - used_t {
+            we_push_reset(w, RESET_TEXT_BUDGET)
+            <<
+        }
+        tptr := ffi.cstring(&txt)
+        if ffi.is_null(tptr) {
+            we_push_reset(w, RESET_ALLOCATION)
+            <<
+        }
+        head := ffi.read_i64(w, WWR_EV_HEAD)
+        slot := we_slot(w, (head + cnt) % WE_Q_CAP)
+        ffi.memset(slot, 0, WE_STRIDE)
+        ffi.write_i64(slot, WE_KIND, EVENT_TEXT_INPUT)
+        ffi.write_i64(slot, WE_WIN, ffi.read_i64(w, WWR_ID))
+        ffi.write_i64(slot, WE_TS, time.now())
+        ffi.write_i64(slot, WE_TLEN, txt.len)
+        ffi.write_ptr(slot, WE_TPTR, tptr)
+        ffi.write_i64(w, WWR_EV_TBYTES, used_t + txt.len)
+        ffi.write_i64(w, WWR_EV_COUNT, cnt + 1)
+    }
+}
+
+fn win_dpi_scale(b c_ptr, hwnd c_ptr) f64 {
+    unsafe {
+        if ffi.is_null(b) || ffi.is_null(hwnd) { << 1.0 }
+        dpi_fn := ffi.read_ptr(b, WF_GET_DPI)
+        if ffi.is_null(dpi_fn) { << 1.0 }
+        dpi := int(w32_get_dpi(dpi_fn, hwnd))
+        if dpi >= 96 { << f64(dpi) / 96.0 }
+    }
+    << 1.0
+}
+
+fn win_current_mods(b c_ptr) int {
+    unsafe {
+        if ffi.is_null(b) { << 0 }
+        gk := ffi.read_ptr(b, WF_GET_KEY_STATE)
+        if ffi.is_null(gk) { << 0 }
+        $m := 0
+        $has_sh := false
+        if (int(w32_get_key_state(gk, i32(0xA0))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_SHIFT
+            has_sh = true
+        }
+        if (int(w32_get_key_state(gk, i32(0xA1))) & 0x8000) != 0 {
+            m = m | MOD_RIGHT_SHIFT
+            has_sh = true
+        }
+        if !has_sh && (int(w32_get_key_state(gk, i32(0x10))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_SHIFT
+        }
+        $has_ct := false
+        if (int(w32_get_key_state(gk, i32(0xA2))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_CTRL
+            has_ct = true
+        }
+        if (int(w32_get_key_state(gk, i32(0xA3))) & 0x8000) != 0 {
+            m = m | MOD_RIGHT_CTRL
+            has_ct = true
+        }
+        if !has_ct && (int(w32_get_key_state(gk, i32(0x11))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_CTRL
+        }
+        $has_al := false
+        if (int(w32_get_key_state(gk, i32(0xA4))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_ALT
+            has_al = true
+        }
+        if (int(w32_get_key_state(gk, i32(0xA5))) & 0x8000) != 0 {
+            m = m | MOD_RIGHT_ALT
+            has_al = true
+        }
+        if !has_al && (int(w32_get_key_state(gk, i32(0x12))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_ALT
+        }
+        if (int(w32_get_key_state(gk, i32(0x5B))) & 0x8000) != 0 {
+            m = m | MOD_LEFT_META
+        }
+        if (int(w32_get_key_state(gk, i32(0x5C))) & 0x8000) != 0 {
+            m = m | MOD_RIGHT_META
+        }
+        if (int(w32_get_key_state(gk, i32(0x90))) & 1) != 0 {
+            m = m | MOD_NUM_LOCK
+        }
+        if (int(w32_get_key_state(gk, i32(0x14))) & 1) != 0 {
+            m = m | MOD_CAPS_LOCK
+        }
+        if (int(w32_get_key_state(gk, i32(0x91))) & 1) != 0 {
+            m = m | MOD_SCROLL_LOCK
+        }
+        << m
+    }
+}
+
+fn win_encode_utf8_cp(cp int) string {
+    $out := ""
+    if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { << out }
+    if cp < 0x80 {
+        out.push_byte(cp)
+    } else if cp < 0x800 {
+        out.push_byte(0xC0 | (cp >> 6))
+        out.push_byte(0x80 | (cp & 0x3F))
+    } else if cp < 0x10000 {
+        out.push_byte(0xE0 | (cp >> 12))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+    } else {
+        out.push_byte(0xF0 | (cp >> 18))
+        out.push_byte(0x80 | ((cp >> 12) & 0x3F))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+    }
+    << out
+}
+
+fn win_update_ime_pos(b c_ptr, w c_ptr, hwnd c_ptr) {
+    unsafe {
+        if ffi.is_null(b) || ffi.is_null(w) || ffi.is_null(hwnd) { << }
+        get_fn := ffi.read_ptr(b, WF_IMM_GET_CTX)
+        set_fn := ffi.read_ptr(b, WF_IMM_SET_COMP)
+        rel_fn := ffi.read_ptr(b, WF_IMM_REL_CTX)
+        if ffi.is_null(get_fn) || ffi.is_null(set_fn) || ffi.is_null(rel_fn) { << }
+        himc := w32_imm_get_ctx(get_fn, hwnd)
+        if ffi.is_null(himc) { << }
+        scale := win_dpi_scale(b, hwnd)
+        cx := int(f64(ffi.read_i64(w, WWR_CARET_X)) * scale)
+        cy := int(f64(ffi.read_i64(w, WWR_CARET_Y)) * scale)
+        cf := ffi.calloc(28)
+        if !ffi.is_null(cf) {
+            ffi.write_u32(cf, 0, u32(0x0002)) // CFS_POINT
+            ffi.write_i32(cf, 4, i32(cx))
+            ffi.write_i32(cf, 8, i32(cy))
+            _ := w32_imm_set_comp(set_fn, himc, cf)
+            ffi.free(cf)
+        }
+        _ := w32_imm_rel_ctx(rel_fn, hwnd, himc)
     }
 }
 
@@ -374,13 +582,15 @@ fn win_wndproc(hwnd c_ptr, msg u32, wp u64, lp i64) i64 {
                             ly := sy - top
                             ww := right - left
                             wh := bottom - top
+                            scale := win_dpi_scale(b, hwnd)
                             $rb := ffi.read_i64(w, WWR_HT_RB)
                             if rb < 0 { rb = 0 }
-                            if ffi.read_i64(w, WWR_RESIZABLE) != 0 && rb > 0 {
-                                on_l := lx < rb
-                                on_r := lx >= ww - rb
-                                on_t := ly < rb
-                                on_b := ly >= wh - rb
+                            rb_px := int(f64(rb) * scale)
+                            if ffi.read_i64(w, WWR_RESIZABLE) != 0 && rb_px > 0 {
+                                on_l := lx < rb_px
+                                on_r := lx >= ww - rb_px
+                                on_t := ly < rb_px
+                                on_b := ly >= wh - rb_px
                                 if on_t && on_l { << 13 } // HTTOPLEFT
                                 if on_t && on_r { << 14 } // HTTOPRIGHT
                                 if on_t { << 12 }         // HTTOP
@@ -390,9 +600,9 @@ fn win_wndproc(hwnd c_ptr, msg u32, wp u64, lp i64) i64 {
                                 if on_l { << 10 }         // HTLEFT
                                 if on_r { << 11 }         // HTRIGHT
                             }
-                            th := ffi.read_i64(w, WWR_HT_TH)
-                            er := ffi.read_i64(w, WWR_HT_ER)
-                            if th > 0 && ly >= 0 && ly < th && lx >= 0 && lx < ww - er {
+                            th_px := int(f64(ffi.read_i64(w, WWR_HT_TH)) * scale)
+                            er_px := int(f64(ffi.read_i64(w, WWR_HT_ER)) * scale)
+                            if th_px > 0 && ly >= 0 && ly < th_px && lx >= 0 && lx < ww - er_px {
                                 << 2 // HTCAPTION
                             }
                             << 1 // HTCLIENT
@@ -401,63 +611,218 @@ fn win_wndproc(hwnd c_ptr, msg u32, wp u64, lp i64) i64 {
                     }
                 }
             }
+            if m == 0x0020 {
+                if (lp & i64(0xFFFF)) == i64(1) {
+                    cur := ffi.read_ptr(b, WB_CUR_HANDLE)
+                    if !ffi.is_null(cur) {
+                        _ := w32_set_cur(ffi.read_ptr(b, WF_SET_CUR), cur)
+                        << 1
+                    }
+                }
+            }
             if m == 0x0010 {
                 ffi.write_i64(w, WWR_CLOSE_REQ, 1)
-                we_push(w, EVENT_CLOSE_REQUESTED, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+                we_push(w, EVENT_CLOSE_REQUESTED, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
                 << 0
             }
             if m == 0x0005 {
-                nw := lp & 0xFFFF
-                nh := (lp >> 16) & 0xFFFF
-                ffi.write_i64(w, WWR_W, nw)
-                ffi.write_i64(w, WWR_H, nh)
-                we_push(w, EVENT_RESIZED, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, nw, nh, 0)
+                if wp == u64(1) {
+                    ffi.write_i64(w, WWR_MINIMIZED, 1)
+                    ffi.write_i64(w, WWR_MAXIMIZED, 0)
+                    << 0
+                }
+                if wp == u64(2) {
+                    ffi.write_i64(w, WWR_MINIMIZED, 0)
+                    ffi.write_i64(w, WWR_MAXIMIZED, 1)
+                } else if wp == u64(0) {
+                    ffi.write_i64(w, WWR_MINIMIZED, 0)
+                    ffi.write_i64(w, WWR_MAXIMIZED, 0)
+                }
+                nw := int(lp & i64(0xFFFF))
+                nh := int((lp >> 16) & i64(0xFFFF))
+                if nw > 0 && nh > 0 {
+                    ffi.write_i64(w, WWR_W, nw)
+                    ffi.write_i64(w, WWR_H, nh)
+                    scale := win_dpi_scale(b, hwnd)
+                    $lw := int(f64(nw) / scale)
+                    $lh := int(f64(nh) / scale)
+                    if lw < 1 { lw = 1 }
+                    if lh < 1 { lh = 1 }
+                    we_push(w, EVENT_RESIZED, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, lw, lh, 0)
+                    we_push(w, EVENT_PIXEL_SIZE_CHANGED, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, nw, nh, 0)
+                }
                 << 0
             }
             if m == 0x0007 {
                 ffi.write_i64(w, WWR_FOCUSED, 1)
-                we_push(w, EVENT_FOCUS_GAINED, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+                ffi.write_i64(w, WWR_MODS, win_current_mods(b))
+                we_push(w, EVENT_FOCUS_GAINED, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
                 << 0
             }
             if m == 0x0008 {
                 ffi.write_i64(w, WWR_FOCUSED, 0)
-                we_push(w, EVENT_FOCUS_LOST, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+                ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
+                ffi.write_i64(w, WWR_MODS, 0)
+                ffi.write_i64(w, WWR_BTNS, 0)
+                we_push(w, EVENT_FOCUS_LOST, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
                 << 0
             }
-            if m == 0x0100 || m == 0x0101 {
-                sc_raw := (lp >> 16) & 0xFF
-                ext := ((lp >> 24) & 1) != 0
-                sc := win_scancode_to_scancode(sc_raw, ext)
-                $ek := EVENT_KEY_UP
-                if m == 0x0100 { ek = EVENT_KEY_DOWN }
-                we_push(w, ek, sc, special_key(sc), 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+            if m == 0x0215 {
+                if c_ptr(lp) != hwnd {
+                    ffi.write_i64(w, WWR_BTNS, 0)
+                }
+            }
+            if m == 0x0100 || m == 0x0101 || m == 0x0104 || m == 0x0105 {
+                is_down := (m == 0x0100 || m == 0x0104)
+                if !(is_down && int(wp) == 0xE5) {
+                    mods := win_current_mods(b)
+                    ffi.write_i64(w, WWR_MODS, mods)
+                    sc_raw := int((lp >> 16) & i64(0xFF))
+                    ext := ((lp >> 24) & i64(1)) != i64(0)
+                    $sc := win_scancode_to_scancode(sc_raw, ext)
+                    if sc == KEY_UNKNOWN {
+                        sc = win_vk_to_scancode(int(wp))
+                    }
+                    $ek := EVENT_KEY_UP
+                    if is_down { ek = EVENT_KEY_DOWN }
+                    $rep := 0
+                    if is_down && ((lp >> 30) & i64(1)) != i64(0) { rep = 1 }
+                    $lk := 0
+                    if sc != KEY_UNKNOWN { lk = special_key(sc) }
+                    we_push(w, ek, sc, lk, mods, rep, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+                    if !(m == 0x0104 && (int(wp) == 0x73 || int(wp) == 0x20)) {
+                        << 0
+                    }
+                }
+            }
+            if m == 0x0102 {
+                if ffi.read_i64(w, WWR_TEXT_ACTIVE) == 0 { << 0 }
+                ch := int(wp & u64(0xFFFF))
+                if ch >= 0xD800 && ch <= 0xDBFF {
+                    ffi.write_i64(w, WWR_HIGH_SURROGATE, ch)
+                    << 0
+                }
+                $cp := ch
+                if ch >= 0xDC00 && ch <= 0xDFFF {
+                    hi := ffi.read_i64(w, WWR_HIGH_SURROGATE)
+                    ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
+                    if hi < 0xD800 || hi > 0xDBFF { << 0 }
+                    cp = 0x10000 + ((hi - 0xD800) << 10) + (ch - 0xDC00)
+                } else {
+                    ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
+                    if cp < 0x20 || cp == 0x7F { << 0 }
+                }
+                mods := win_current_mods(b)
+                ffi.write_i64(w, WWR_MODS, mods)
+                pure_ctrl := ((mods & (MOD_LEFT_CTRL | MOD_RIGHT_CTRL)) != 0) && ((mods & MOD_RIGHT_ALT) == 0)
+                has_meta := (mods & (MOD_LEFT_META | MOD_RIGHT_META)) != 0
+                if !pure_ctrl && !has_meta {
+                    txt := win_encode_utf8_cp(cp)
+                    if txt.len > 0 { we_push_text(w, txt) }
+                }
                 << 0
+            }
+            if m == 0x0109 {
+                if wp == u64(0xFFFF) { << 1 }
+                ffi.write_i64(w, WWR_HIGH_SURROGATE, 0)
+                if ffi.read_i64(w, WWR_TEXT_ACTIVE) != 0 {
+                    cp := int(wp)
+                    if cp >= 0x20 && cp != 0x7F && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) {
+                        mods := win_current_mods(b)
+                        ffi.write_i64(w, WWR_MODS, mods)
+                        pure_ctrl := ((mods & (MOD_LEFT_CTRL | MOD_RIGHT_CTRL)) != 0) && ((mods & MOD_RIGHT_ALT) == 0)
+                        has_meta := (mods & (MOD_LEFT_META | MOD_RIGHT_META)) != 0
+                        if !pure_ctrl && !has_meta {
+                            txt := win_encode_utf8_cp(cp)
+                            if txt.len > 0 { we_push_text(w, txt) }
+                        }
+                    }
+                }
+                << 0
+            }
+            if m == 0x0106 {
+                << 0
+            }
+            if m == 0x010D {
+                win_update_ime_pos(b, w, hwnd)
             }
             if m == 0x0200 {
-                x := f64(lp_low_i16(lp))
-                y := f64(lp_high_i16(lp))
+                scale := win_dpi_scale(b, hwnd)
+                x := f64(lp_low_i16(lp)) / scale
+                y := f64(lp_high_i16(lp)) / scale
                 ox := ffi.read_f64(w, WWR_X)
                 oy := ffi.read_f64(w, WWR_Y)
                 ffi.write_f64(w, WWR_X, x)
                 ffi.write_f64(w, WWR_Y, y)
+                mods := win_current_mods(b)
+                ffi.write_i64(w, WWR_MODS, mods)
                 btns := ffi.read_i64(w, WWR_BTNS)
-                we_push(w, EVENT_POINTER_MOVE, 0, 0, 0, 0, x, y, x - ox, y - oy, 0, 0, btns)
+                we_push(w, EVENT_POINTER_MOVE, 0, 0, mods, 0, 0, x, y, x - ox, y - oy, 0, 0, btns)
                 << 0
             }
-            if m == 0x0201 || m == 0x0202 || m == 0x0204 || m == 0x0205 {
-                x := f64(lp_low_i16(lp))
-                y := f64(lp_high_i16(lp))
+            if m == 0x0201 || m == 0x0202 || m == 0x0204 || m == 0x0205 || m == 0x0207 || m == 0x0208 {
+                scale := win_dpi_scale(b, hwnd)
+                x := f64(lp_low_i16(lp)) / scale
+                y := f64(lp_high_i16(lp)) / scale
                 ffi.write_f64(w, WWR_X, x)
                 ffi.write_f64(w, WWR_Y, y)
                 $btn := BUTTON_LEFT
                 if m == 0x0204 || m == 0x0205 { btn = BUTTON_RIGHT }
+                else if m == 0x0207 || m == 0x0208 { btn = BUTTON_MIDDLE }
+                is_down := (m == 0x0201 || m == 0x0204 || m == 0x0207)
                 $ek := EVENT_POINTER_UP
-                if m == 0x0201 || m == 0x0204 { ek = EVENT_POINTER_DOWN }
+                if is_down { ek = EVENT_POINTER_DOWN }
+                if is_down {
+                    sf := ffi.read_ptr(b, WF_SET_FOCUS)
+                    if !ffi.is_null(sf) { _ := w32_set_focus(sf, hwnd) }
+                    sc := ffi.read_ptr(b, WF_SET_CAPTURE)
+                    if !ffi.is_null(sc) { _ := w32_set_capture(sc, hwnd) }
+                }
                 $btns := ffi.read_i64(w, WWR_BTNS)
-                $bit := 1 << (btn - 1)
-                if ek == EVENT_POINTER_DOWN { btns = btns | bit } else { btns = btns & (-1 - bit) }
+                bit := button_mask(btn)
+                if is_down { btns = btns | bit } else { btns = btns & ~bit }
                 ffi.write_i64(w, WWR_BTNS, btns)
-                we_push(w, ek, 0, 0, 0, btn, x, y, 0.0, 0.0, 0, 0, btns)
+                if !is_down && btns == 0 {
+                    rc := ffi.read_ptr(b, WF_REL_CAPTURE)
+                    if !ffi.is_null(rc) { _ := w32_rel_capture(rc) }
+                }
+                mods := win_current_mods(b)
+                ffi.write_i64(w, WWR_MODS, mods)
+                we_push(w, ek, 0, 0, mods, 0, btn, x, y, 0.0, 0.0, 0, 0, btns)
+                << 0
+            }
+            if m == 0x020A || m == 0x020E {
+                delta := lp_high_i16(i64(wp))
+                if delta == 0 { << 0 }
+                $lx := ffi.read_f64(w, WWR_X)
+                $ly := ffi.read_f64(w, WWR_Y)
+                stc_fn := ffi.read_ptr(b, WF_SCREEN_TO_CLIENT)
+                if !ffi.is_null(stc_fn) {
+                    pt := ffi.calloc(8)
+                    if !ffi.is_null(pt) {
+                        ffi.write_i32(pt, 0, i32(lp_low_i16(lp)))
+                        ffi.write_i32(pt, 4, i32(lp_high_i16(lp)))
+                        if w32_screen_to_client(stc_fn, hwnd, pt) != i32(0) {
+                            scale := win_dpi_scale(b, hwnd)
+                            lx = f64(int(ffi.read_i32(pt, 0))) / scale
+                            ly = f64(int(ffi.read_i32(pt, 4))) / scale
+                            ffi.write_f64(w, WWR_X, lx)
+                            ffi.write_f64(w, WWR_Y, ly)
+                        }
+                        ffi.free(pt)
+                    }
+                }
+                mods := win_current_mods(b)
+                ffi.write_i64(w, WWR_MODS, mods)
+                btns := ffi.read_i64(w, WWR_BTNS)
+                $dx := 0.0
+                $dy := 0.0
+                if m == 0x020A {
+                    dy = f64(delta) / 120.0
+                } else {
+                    dx = 0.0 - f64(delta) / 120.0
+                }
+                we_push(w, EVENT_WHEEL, 0, 0, mods, 0, 0, lx, ly, dx, dy, 0, 0, btns)
                 << 0
             }
         }
@@ -505,16 +870,40 @@ pub fn be_window_open(cfg &WindowConfig) int {
         ffi.free(cls_w)
         ffi.free(title_w)
         if ffi.is_null(hwnd) { << fail("CreateWindowExW failed") }
+        $init_w := cfg.width
+        $init_h := cfg.height
+        cr_fn := ffi.read_ptr(b, WF_CLIENT_RECT)
+        if !ffi.is_null(cr_fn) {
+            rc := ffi.calloc(16)
+            if !ffi.is_null(rc) {
+                if w32_client_rect(cr_fn, hwnd, rc) != i32(0) {
+                    cw := int(ffi.read_i32(rc, 8)) - int(ffi.read_i32(rc, 0))
+                    ch := int(ffi.read_i32(rc, 12)) - int(ffi.read_i32(rc, 4))
+                    if cw > 0 && ch > 0 {
+                        init_w = cw
+                        init_h = ch
+                    }
+                }
+                ffi.free(rc)
+            }
+        }
+        $foc := 0
         if (cfg.flags & WIN_FLAG_HIDDEN) == 0 {
             _ := w32_show_win(ffi.read_ptr(b, WF_SHOW_WIN), hwnd, i32(5))
+            fg_fn := ffi.read_ptr(b, WF_SET_FG_WIN)
+            if !ffi.is_null(fg_fn) { _ := w32_set_fg_win(fg_fn, hwnd) }
+            sf_fn := ffi.read_ptr(b, WF_SET_FOCUS)
+            if !ffi.is_null(sf_fn) { _ := w32_set_focus(sf_fn, hwnd) }
+            foc = 1
         }
         w := ffi.calloc(WWR_SIZE)
         id := ffi.read_i64(b, WB_NEXT_ID)
         ffi.write_i64(b, WB_NEXT_ID, id + 1)
         ffi.write_i64(w, WWR_ID, id)
         ffi.write_ptr(w, WWR_HWND, hwnd)
-        ffi.write_i64(w, WWR_W, cfg.width)
-        ffi.write_i64(w, WWR_H, cfg.height)
+        ffi.write_i64(w, WWR_W, init_w)
+        ffi.write_i64(w, WWR_H, init_h)
+        ffi.write_i64(w, WWR_FOCUSED, foc)
         $vis := 1
         if (cfg.flags & WIN_FLAG_HIDDEN) != 0 { vis = 0 }
         ffi.write_i64(w, WWR_VISIBLE, vis)
@@ -600,14 +989,9 @@ pub fn be_window_state(id int) WindowSnapshot {
     unsafe {
         pw := ffi.read_i64(w, WWR_W)
         ph := ffi.read_i64(w, WWR_H)
-        $scale := 1.0
         b := win_blob()
-        dpi_fn := ffi.read_ptr(b, WF_GET_DPI)
         hwnd := ffi.read_ptr(w, WWR_HWND)
-        if !ffi.is_null(dpi_fn) && !ffi.is_null(hwnd) {
-            dpi := int(w32_get_dpi(dpi_fn, hwnd))
-            if dpi >= 96 { scale = f64(dpi) / 96.0 }
-        }
+        scale := win_dpi_scale(b, hwnd)
         $lw := int(f64(pw) / scale)
         $lh := int(f64(ph) / scale)
         if lw < 1 && pw > 0 { lw = pw }
@@ -686,9 +1070,15 @@ pub fn be_window_resize(id int, width int, height int) int {
     if ffi.is_null(w) { << fail("closed or invalid window") }
     unsafe {
         b := win_blob()
-        _ := w32_set_win_pos(ffi.read_ptr(b, WF_SET_WIN_POS), ffi.read_ptr(w, WWR_HWND), ffi.null(), i32(0), i32(0), i32(width), i32(height), u32(0x0016))
-        ffi.write_i64(w, WWR_W, width)
-        ffi.write_i64(w, WWR_H, height)
+        hwnd := ffi.read_ptr(w, WWR_HWND)
+        scale := win_dpi_scale(b, hwnd)
+        $pw := int(f64(width) * scale)
+        $ph := int(f64(height) * scale)
+        if pw < 1 { pw = 1 }
+        if ph < 1 { ph = 1 }
+        _ := w32_set_win_pos(ffi.read_ptr(b, WF_SET_WIN_POS), hwnd, ffi.null(), i32(0), i32(0), i32(pw), i32(ph), u32(0x0016))
+        ffi.write_i64(w, WWR_W, pw)
+        ffi.write_i64(w, WWR_H, ph)
     }
     << 0
 }
@@ -740,20 +1130,39 @@ pub fn be_window_visibility(id int, mode int) int {
         if mode == 0 {
             sw = i32(0)
             ffi.write_i64(w, WWR_VISIBLE, 0)
-        } else if mode == 1 || mode == 3 {
+        } else if mode == 1 {
             sw = i32(5)
             ffi.write_i64(w, WWR_VISIBLE, 1)
             ffi.write_i64(w, WWR_MINIMIZED, 0)
         } else if mode == 2 {
             sw = i32(6)
             ffi.write_i64(w, WWR_MINIMIZED, 1)
+        } else if mode == 3 {
+            sw = i32(9)
+            ffi.write_i64(w, WWR_VISIBLE, 1)
+            ffi.write_i64(w, WWR_MINIMIZED, 0)
+            ffi.write_i64(w, WWR_MAXIMIZED, 0)
         } else if mode == 4 {
             sw = i32(3)
+            ffi.write_i64(w, WWR_VISIBLE, 1)
+            ffi.write_i64(w, WWR_MINIMIZED, 0)
             ffi.write_i64(w, WWR_MAXIMIZED, 1)
         } else if mode == 5 {
-            sw = i32(9)
+            if ffi.read_i64(w, WWR_MINIMIZED) != 0 {
+                sw = i32(9)
+                ffi.write_i64(w, WWR_MINIMIZED, 0)
+            } else {
+                sw = i32(5)
+            }
+            ffi.write_i64(w, WWR_VISIBLE, 1)
         }
         _ := w32_show_win(ffi.read_ptr(b, WF_SHOW_WIN), hwnd, sw)
+        if mode == 5 {
+            fg_fn := ffi.read_ptr(b, WF_SET_FG_WIN)
+            if !ffi.is_null(fg_fn) { _ := w32_set_fg_win(fg_fn, hwnd) }
+            sf_fn := ffi.read_ptr(b, WF_SET_FOCUS)
+            if !ffi.is_null(sf_fn) { _ := w32_set_focus(sf_fn, hwnd) }
+        }
     }
     << 0
 }
@@ -802,8 +1211,16 @@ pub fn be_window_text_input_active(id int) bool {
     unsafe { << ffi.read_i64(w, WWR_TEXT_ACTIVE) != 0 }
 }
 
-pub fn be_window_set_text_area(id int, _x int, _y int, _w_px int, _h_px int) int {
-    if ffi.is_null(win_find_by_id(id)) { << fail("closed or invalid window") }
+pub fn be_window_set_text_area(id int, x int, y int, w_px int, h_px int) int {
+    w := win_find_by_id(id)
+    if ffi.is_null(w) { << fail("closed or invalid window") }
+    unsafe {
+        ffi.write_i64(w, WWR_CARET_X, x)
+        ffi.write_i64(w, WWR_CARET_Y, y)
+        ffi.write_i64(w, WWR_CARET_W, w_px)
+        ffi.write_i64(w, WWR_CARET_H, h_px)
+        win_update_ime_pos(win_blob(), w, ffi.read_ptr(w, WWR_HWND))
+    }
     << 0
 }
 
@@ -915,7 +1332,10 @@ pub fn be_cursor_set_system(kind int) int {
         else if kind == CURSOR_NOT_ALLOWED { cid = 32648 }
         else if kind == CURSOR_PROGRESS { cid = 32650 }
         cur := w32_load_cur(ffi.read_ptr(b, WF_LOAD_CUR), ffi.null(), u64(cid))
-        if !ffi.is_null(cur) { _ := w32_set_cur(ffi.read_ptr(b, WF_SET_CUR), cur) }
+        if !ffi.is_null(cur) {
+            ffi.write_ptr(b, WB_CUR_HANDLE, cur)
+            _ := w32_set_cur(ffi.read_ptr(b, WF_SET_CUR), cur)
+        }
     }
     << 0
 }

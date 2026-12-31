@@ -3,7 +3,10 @@ $windows
 
 #ffi
 
-extern "C" fn w32_stretch_dib(fp c_ptr, hdc c_ptr, dx c_int, dy c_int, dw c_int, dh c_int, sx c_int, sy c_int, sw c_int, sh c_int, bits c_ptr, bmi c_ptr, usage u32, rop u32) c_int = dynamic
+extern "C" {
+    fn w32_stretch_dib(fp c_ptr, hdc c_ptr, dx c_int, dy c_int, dw c_int, dh c_int, sx c_int, sy c_int, sw c_int, sh c_int, bits c_ptr, bmi c_ptr, usage u32, rop u32) c_int = dynamic
+    fn w32_set_stretch_mode(fp c_ptr, hdc c_ptr, mode c_int) c_int = dynamic
+}
 
 pub fn be_surface_present_rgba(win_id int, pixels &[]u8, w_px int, h_px int) int {
     if w_px < 1 || h_px < 1 || pixels.len < w_px * h_px * 4 {
@@ -44,7 +47,17 @@ pub fn be_surface_present_rgba(win_id int, pixels &[]u8, w_px int, h_px int) int
         ffi.write_u16(bmi, 14, u16(32))
         ffi.write_u32(bmi, 16, u32(0))
 
-        _ := w32_stretch_dib(ffi.read_ptr(b, WF_STRETCH_DIB), dc, i32(0), i32(0), i32(w_px), i32(h_px), i32(0), i32(0), i32(w_px), i32(h_px), cbuf, bmi, u32(0), u32(0x00CC0020))
+        $dst_w := ffi.read_i64(w, WWR_W)
+        $dst_h := ffi.read_i64(w, WWR_H)
+        if dst_w < 1 { dst_w = w_px }
+        if dst_h < 1 { dst_h = h_px }
+        if dst_w != w_px || dst_h != h_px {
+            sm_fn := ffi.read_ptr(b, WF_SET_STRETCH_MODE)
+            if !ffi.is_null(sm_fn) {
+                _ := w32_set_stretch_mode(sm_fn, dc, i32(4)) // HALFTONE
+            }
+        }
+        _ := w32_stretch_dib(ffi.read_ptr(b, WF_STRETCH_DIB), dc, i32(0), i32(0), i32(dst_w), i32(dst_h), i32(0), i32(0), i32(w_px), i32(h_px), cbuf, bmi, u32(0), u32(0x00CC0020))
         ffi.free(bmi)
         ffi.free(cbuf)
         _ := w32_rel_dc(ffi.read_ptr(b, WF_REL_DC), hwnd, dc)
