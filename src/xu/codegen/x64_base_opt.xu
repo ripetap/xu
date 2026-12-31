@@ -1783,6 +1783,108 @@ fn x64_prepare_dead_spills(
     << dead
 }
 
+fn x64_feeds_select_mem_ex(f &mir.MFn, fr &A64Frame, ra &RaInfo, idx_mode &[]int, ii int, cond_t int, need_uses int, rc int, rd int, sc_off int, sd_off int) bool {
+    if need_uses <= 0 || (rc < 0 && sc_off < 0) { << false }
+    $matched := 0
+    $ni := f.instrs[ii].next
+    while ni >= 0 {
+        if ni < idx_mode.len && idx_mode[ni] == 1 {
+            if f.instrs[ni].a == cond_t { << false }
+            ni = f.instrs[ni].next
+            ->
+        }
+        nins := &f.instrs[ni]
+        nk := nins.kind
+        if nk == mir.MI_SELECT {
+            if nins.b != cond_t || nins.c == cond_t || nins.d == cond_t || nins.a == cond_t {
+                << false
+            }
+            matched += 1
+            if matched == need_uses {
+                << true
+            }
+            ni = nins.next
+            ->
+        }
+        if nk == mir.MI_NOP {
+            ni = nins.next
+            ->
+        }
+        if matched == 0 {
+            if nins.a == cond_t { << false }
+            if nk == mir.MI_CALL || nk == mir.MI_CALL_IND || nk == mir.MI_VOLATILE_LOAD || nk == mir.MI_VOLATILE_STORE || nk == mir.MI_ASM {
+                << false
+            }
+            if nk == mir.MI_LOAD_PTR || nk == mir.MI_CALL_IND {
+                if nins.b == cond_t { << false }
+            } else if nk == mir.MI_STORE_PTR {
+                if nins.a == cond_t || nins.b == cond_t { << false }
+            } else if nk == mir.MI_BIN {
+                if nins.b >= mir.BIN_EQ { << false }
+                if nins.c == cond_t || nins.d == cond_t { << false }
+            } else if nk == mir.MI_UN {
+                if nins.c == cond_t { << false }
+            } else if nk == mir.MI_COPY || nk == mir.MI_STORE_LOCAL {
+                if nins.b == cond_t { << false }
+            } else if nk != mir.MI_LOAD_LOCAL {
+                << false
+            }
+            if a64_defines(nk) && nins.a >= 0 {
+                wd := x64_vreg(fr, ra, nins.a)
+                if (rc >= 0 && wd == rc) || (rd >= 0 && wd == rd) { << false }
+            }
+            if nk == mir.MI_STORE_LOCAL && nins.a >= 0 && nins.a < ra.local_reg.len {
+                lr := ra.local_reg[nins.a]
+                if (rc >= 0 && lr == rc) || (rd >= 0 && lr == rd) { << false }
+            }
+            if sc_off >= 0 && x64_slot_written_by(fr, ra, nins, sc_off) { << false }
+            if sd_off >= 0 && x64_slot_written_by(fr, ra, nins, sd_off) { << false }
+            ni = nins.next
+            ->
+        }
+        if nk == mir.MI_LOAD_LOCAL && nins.a != cond_t {
+            ni = nins.next
+        } else if nk == mir.MI_STORE_LOCAL && nins.b != cond_t && !(nins.b <= -2 && f.consts[0 - nins.b - 2] == 0) {
+            ni = nins.next
+        } else if nk == mir.MI_COPY && nins.a != cond_t && nins.b != cond_t && !(nins.b <= -2 && f.consts[0 - nins.b - 2] == 0) {
+            ni = nins.next
+        } else {
+            << false
+        }
+    }
+    << false
+}
+
+fn x64_feeds_select_any(f &mir.MFn, fr &A64Frame, ra &RaInfo, idx_mode &[]int, ii int, ins &mir.MInstr, need_uses int, is_cmp_folded bool) bool {
+    if x64_feeds_select(f, fr, ra, idx_mode, ii, ins, need_uses) {
+        << true
+    }
+    if is_cmp_folded || (ii < idx_mode.len && idx_mode[ii] != 0) {
+        << false
+    }
+    rc := x64_vreg(fr, ra, ins.c)
+    rd := x64_vreg(fr, ra, ins.d)
+    $sc_off := -1
+    if rc < 0 && x64_is_spilled_temp(fr, ra, ins.c) {
+        sc_off = fr.temp_off[ins.c]
+    }
+    $sd_off := -1
+    if rd < 0 && x64_is_spilled_temp(fr, ra, ins.d) {
+        sd_off = fr.temp_off[ins.d]
+    }
+    $ok := (rc >= 0 && sd_off >= 0) || (rd >= 0 && sc_off >= 0)
+    if !ok && sc_off >= 0 && rd < 0 {
+        $iok := []bool{}
+        iok.push(false)
+        _ := x64_imm32(f, ins.d, $&iok)
+        ok = iok[0]
+    }
+    if !ok {
+        << false
+    }
+    << x64_feeds_select_mem_ex(f, fr, ra, idx_mode, ii, ins.a, need_uses, rc, rd, sc_off, sd_off)
+}
+
 fn x64_icmp_direct_rax_v44(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ra &RaInfo, ins &mir.MInstr, rax_t $&int, zf_reg $&int, use_avx bool) {
     if x64_freg(fr, ra, ins.a) < 0 && mir.mfn_sval_len(f, ins.sym) == 0 && (ins.c <= -2 || ins.d <= -2) {
         $cop := ins.b

@@ -904,12 +904,7 @@ fn steal_work(s int, mt int, wid int, out_handoff $&bool) int {
         vs := m_slot(mt, v)
         rn := atomic_load(c_ptr(vs + MT_M_RUNNEXT))
         if rn != 0 {
-            $grace := 256
-            if xu_target_arch() == ARCH_ARM64 {
-                grace = 256
-            } else if xu_target_arch() == ARCH_X64 {
-                grace = 32
-            }
+            grace := 256
             for _ in 0:grace {
                 rt_syscall(SYS_CPU_PAUSE, 0, 0, 0, 0, 0, 0)
             }

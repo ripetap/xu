@@ -1283,10 +1283,10 @@ fn emit_arm64_mt_entries(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]m
 // Process entry, raw system call and runtime-state accessor shared by all
 // functions. tgt_os uses target.OS_* codes.
 pub fn emit_arm64_runtime_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, tgt_os int, main_label string, link_ui bool, emit_object bool, uses_ffi bool, no_fp bool, boot_stack_bytes int) {
-    emit_arm64_runtime_stubs_chip(cb, syms, relocs, tgt_os, main_label, link_ui, emit_object, uses_ffi, no_fp, boot_stack_bytes, false, true)
+    emit_arm64_runtime_stubs_chip(cb, syms, relocs, tgt_os, main_label, link_ui, emit_object, uses_ffi, no_fp, boot_stack_bytes, false, true, true)
 }
 
-pub fn emit_arm64_runtime_stubs_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, tgt_os int, main_label string, link_ui bool, emit_object bool, uses_ffi bool, no_fp bool, boot_stack_bytes int, has_lse bool, uses_macos_clock bool) {
+pub fn emit_arm64_runtime_stubs_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, tgt_os int, main_label string, link_ui bool, emit_object bool, uses_ffi bool, no_fp bool, boot_stack_bytes int, has_lse bool, uses_macos_clock bool, need_hwcap bool) {
     if tgt_os == target.OS_NONE || tgt_os == target.OS_UEFI || tgt_os == target.OS_XUOS {
         if tgt_os == target.OS_UEFI {
             syms.define_label("__xu_start", cb.len())
@@ -1647,7 +1647,7 @@ pub fn emit_arm64_runtime_stubs_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, 
     a64_str(cb, 19, R_STATE, 0)
     a64_str(cb, 20, R_STATE, 8)
     a64_str(cb, 21, R_STATE, 32)
-    if linux && !emit_object {
+    if linux && !emit_object && need_hwcap {
         a64_linux_save_hwcap(cb, syms, relocs)
     }
     if link_ui {

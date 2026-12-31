@@ -606,7 +606,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                 }
                 rax_t = -1
             } else if opt && k == mir.MI_BIN && (a64_is_icmp(ins.b) || idx_mode[ii] == 5) && ins.a >= 0 && uses[ins.a] >= 1 &&
-                      x64_feeds_select(f, &fr, &ra, &idx_mode, ii, &ins, uses[ins.a]) {
+                      x64_feeds_select_any(f, &fr, &ra, &idx_mode, ii, &ins, uses[ins.a], cmp_fold_ld[ii] >= 0) {
                 zf_reg = -1
                 sel_cmp_ii = ii
                 if ins.b == mir.BIN_AND {
