@@ -1137,7 +1137,8 @@ def main() -> None:
             [sys.executable, str(XUOBJ_TO_O), str(xuobj), str(xu_o)],
             cwd=str(ROOT),
         )
-        (OUT_DIR / "_build" / "app.o").write_bytes(xu_o.read_bytes())
+        if not args.no_publish:
+            (OUT_DIR / "_build" / "app.o").write_bytes(xu_o.read_bytes())
 
         objs = build_host_objects(with_webview=cfg["need_webview"], td=td, opt_size=opt_size)
         # Always compile cxxabi stub (resolves __cxa_pure_virtual for MinGW PE).

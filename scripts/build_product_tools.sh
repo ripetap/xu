@@ -16,7 +16,7 @@ XU=$1
 OUT=${2:-bin}
 tool_only=${3:-}
 case "$tool_only" in
-    ""|xu-doctor|xu-fmt|xu-map|xu-doc|xu-desktop|xu-phone|xu-setup|xu-update|xu-lsp|xu-native|xu-xacp) ;;
+    ""|xu-doctor|xu-fmt|xu-map|xu-doc|xu-desktop|xu-phone|xu-setup|xu-setup-stub|xu-update|xu-lsp|xu-native|xu-xacp) ;;
     *) echo "build_product_tools: unknown tool: $tool_only" >&2; exit 1 ;;
 esac
 PRODUCT_RUN="$PWD/scripts/run_product_compiler.sh"
@@ -42,9 +42,9 @@ build_one() {
     if [ "${OS:-}" = Windows_NT ]; then name="$name.exe"; fi
     tool_t0=$SECONDS
     echo "build_product_tools: $name"
-    if [ "$name" = xu-setup.exe ] && [ "$("$XU" env HOST_ARCH)" = x64 ]; then
+    if { [ "$name" = xu-setup.exe ] || [ "$name" = xu-setup-stub.exe ]; } && [ "$("$XU" env HOST_ARCH)" = x64 ]; then
         if python3 scripts/pack_windows_ui_oneexe.py --src "$src/main.xu" \
-            --no-webview --no-publish --xu "$XU" -o "$tools_staged/$name" 2>/dev/null; then
+            --no-webview --no-publish --opt-size --xu "$XU" -o "$tools_staged/$name" 2>/dev/null; then
             install_one "$tools_staged/$name" "$OUT/$name"
             tool_dt=$((SECONDS - tool_t0))
             TOOL_TIMINGS="${TOOL_TIMINGS} ${name}=${tool_dt}s"
@@ -53,9 +53,9 @@ build_one() {
         fi
         echo "build_product_tools: Windows UI setup unavailable; falling back to standard setup" >&2
     fi
-    if [ "$name" = xu-setup ] && [ "$("$XU" env HOST_OS)" = macos ]; then
+    if { [ "$name" = xu-setup ] || [ "$name" = xu-setup-stub ]; } && [ "$("$XU" env HOST_OS)" = macos ]; then
         if python3 scripts/pack_macos_ui_oneexe.py --src "$src/main.xu" \
-            --no-webview --xu "$XU" -o "$tools_staged/$name"; then
+            --no-webview --opt-size --xu "$XU" -o "$tools_staged/$name"; then
             install_one "$tools_staged/$name" "$OUT/$name"
             tool_dt=$((SECONDS - tool_t0))
             TOOL_TIMINGS="${TOOL_TIMINGS} ${name}=${tool_dt}s"
@@ -66,10 +66,14 @@ build_one() {
     fi
     # After gen1/gen2/gen3 the compiler hop can sit near 6GiB RSS. The next
     # `xu build` is a new process; macOS may still SIGKILL it (137). Retry once.
-    if ! "$PRODUCT_RUN" "$XU" build "$src" -o "$tools_staged/$name"; then
-        if [ "$name" = xu-setup ] || [ "$name" = xu-setup.exe ]; then
+    extra_flags=()
+    if [ "$name" = xu-setup-stub ] || [ "$name" = xu-setup-stub.exe ]; then
+        extra_flags=(--no-desktop --size-aggressive)
+    fi
+    if ! "$PRODUCT_RUN" "$XU" build ${extra_flags[@]+"${extra_flags[@]}"} "$src" -o "$tools_staged/$name"; then
+        if [ "$name" = xu-setup ] || [ "$name" = xu-setup.exe ] || [ "$name" = xu-setup-stub ] || [ "$name" = xu-setup-stub.exe ]; then
             echo "build_product_tools: desktop setup failed; falling back to console setup (--no-desktop)" >&2
-            "$PRODUCT_RUN" "$XU" build "$src" --no-desktop -o "$tools_staged/$name"
+            "$PRODUCT_RUN" "$XU" build "$src" --no-desktop ${extra_flags[@]+"${extra_flags[@]}"} -o "$tools_staged/$name"
         else
             echo "build_product_tools: retry $name" >&2
             "$PRODUCT_RUN" "$XU" build "$src" -o "$tools_staged/$name"
@@ -88,6 +92,7 @@ build_one src/cmd/doc xu-doc
 build_one src/cmd/desktop xu-desktop
 build_one src/cmd/phone xu-phone
 build_one src/cmd/setup xu-setup
+build_one src/cmd/setup-stub xu-setup-stub
 build_one src/cmd/update xu-update
 build_one src/cmd/lsp xu-lsp
 build_one src/cmd/native xu-native
