@@ -1,0 +1,195 @@
+@main
+
+#internal/setuppkg
+#internal/toolpath
+#os
+#path/filepath
+#strings
+
+fn print_stub_help() {
+    println("Xu Setup Installer")
+    println("")
+    println("Usage:")
+    println("  installer [options]")
+    println("")
+    println("Options:")
+    println("  --prefix DIR, -p DIR   Install to DIR")
+    println("  --current-user         Install for the current Windows user")
+    println("  --all-users            Install for all Windows users (requires administrator access)")
+    println("  --yes, -y, --silent    Install without prompting")
+    println("  --no-modify-path       Skip environment and PATH configuration")
+    println("  --no-shortcuts         Skip desktop/menu shortcuts and .app copy")
+    println("  --dry-run              Show resolved installation plan without making changes")
+    println("  --uninstall            Remove installed app at --prefix and clean integration")
+    println("  --gui                  Open the setup wizard (supports --prefix)")
+    println("  --cli                  Run in the terminal")
+    println("  -V                     Show installer version")
+    println("  -h, --help, /?         Show this help")
+}
+
+fn main() int {
+    argv := os.argv()
+    $hi := 1
+    while hi < argv.len {
+        ha := argv[hi]
+        if ha == "-h" || ha == "--help" || ha == "/?" {
+            print_stub_help()
+            << 0
+        }
+        if ha == "-V" {
+            println("xu-setup-stub (Xu Compiler Toolchain v" + toolpath.toolchain_version() + ")")
+            << 0
+        }
+        if ha == "-p" || ha == "--prefix" {
+            hi = hi + 2
+        } else {
+            hi = hi + 1
+        }
+    }
+
+    $is_silent := false
+    $custom_prefix := ""
+    $modify_env := true
+    $do_shortcuts := true
+    $dry_run := false
+    $do_uninstall := false
+    $force_cli := false
+    $force_gui := false
+    $all_users := false
+    $auto_start := false
+
+    $i := 1
+    while i < argv.len {
+        arg := argv[i]
+        if arg == "-y" || arg == "--yes" || arg == "--silent" || arg == "/S" {
+            is_silent = true
+            i = i + 1
+            ->
+        }
+        if arg == "--no-modify-path" {
+            modify_env = false
+            i = i + 1
+            ->
+        }
+        if arg == "--no-shortcuts" {
+            do_shortcuts = false
+            i = i + 1
+            ->
+        }
+        if arg == "--dry-run" {
+            dry_run = true
+            force_cli = true
+            i = i + 1
+            ->
+        }
+        if arg == "--uninstall" {
+            do_uninstall = true
+            force_cli = true
+            i = i + 1
+            ->
+        }
+        if arg == "--all-users" || arg == "--current-user" {
+            all_users = arg == "--all-users"
+            i = i + 1
+            ->
+        }
+        if arg == "--start" {
+            auto_start = true
+            i = i + 1
+            ->
+        }
+        if arg == "--elevate-ui" {
+            i = i + 1
+            ->
+        }
+        if arg == "--gui" {
+            force_gui = true
+            i = i + 1
+            ->
+        }
+        if arg == "--cli" {
+            force_cli = true
+            i = i + 1
+            ->
+        }
+        if arg == "-p" || arg == "--prefix" {
+            if i + 1 >= argv.len {
+                eprintln("xu-setup: --prefix requires a directory")
+                << 1
+            }
+            custom_prefix = argv[i + 1] + ""
+            i = i + 2
+            ->
+        }
+        if strings.has_prefix(&arg, "--prefix=") {
+            custom_prefix = arg[9:arg.len]
+            i = i + 1
+            ->
+        }
+        if strings.has_prefix(&arg, "-p=") {
+            custom_prefix = arg[3:arg.len]
+            i = i + 1
+            ->
+        }
+        eprintln("xu-setup: unknown option '" + arg + "'")
+        eprintln("run installer with --help for usage")
+        << 1
+    }
+
+    platform := setuppkg.detect_host_platform()
+    $self_exe := setuppkg.resolve_self_exe(argv[0] + "")
+    self_exe = filepath.abs(&self_exe) >>> (err) {
+        eprintln("xu-setup: " + err.msg())
+        << 1
+    }
+
+    pkg_env := setuppkg.detect_self(&self_exe)
+    if !pkg_env.found {
+        eprintln("xu-setup-stub: no embedded XUPACK02 package payload found")
+        << 1
+    }
+
+    $pkg_target := ""
+    if custom_prefix.len > 0 {
+        pkg_target = filepath.abs(&custom_prefix) >>> (err) {
+            eprintln("xu-setup: " + err.msg())
+            << 1
+        }
+    } else {
+        pkg_target = setuppkg.default_prefix(&pkg_env.manifest, all_users)
+        pkg_target = filepath.abs(&pkg_target) >>> (err) {
+            eprintln("xu-setup: " + err.msg())
+            << 1
+        }
+    }
+
+    if do_uninstall {
+        << setuppkg.execute_uninstall(&pkg_env, pkg_target, modify_env, do_shortcuts, dry_run)
+    }
+    if dry_run {
+        setuppkg.print_dry_run(&pkg_env, &pkg_target, modify_env, do_shortcuts, all_users)
+        << 0
+    }
+    if (force_gui || argv.len <= 1) && !force_cli && !is_silent {
+        gui_rc := launch_stub_gui(&pkg_env, pkg_target + "", self_exe + "", all_users, auto_start, modify_env, do_shortcuts)
+        if gui_rc == 0 { << 0 }
+        if force_gui { << gui_rc }
+    }
+
+    println("============================================================")
+    println("  " + pkg_env.manifest.name + " v" + pkg_env.manifest.version + " Installer")
+    println("  Platform:    " + platform)
+    println("  Destination: " + pkg_target)
+    println("============================================================")
+    $pkg_progress := 0
+    $pkg_status := ""
+    prc := setuppkg.execute_install_reported(&pkg_env, self_exe + "", pkg_target + "", setuppkg.Reporter{notices: chan setuppkg.Notice{cap: 1}, enabled: false}, $&pkg_progress, $&pkg_status, all_users, modify_env, do_shortcuts)
+    if prc != 0 {
+        eprintln("xu-setup: " + pkg_status)
+        << prc
+    }
+    println("")
+    println("  " + pkg_env.manifest.name + " v" + pkg_env.manifest.version + " installed to: " + pkg_target)
+    println("")
+    << 0
+}

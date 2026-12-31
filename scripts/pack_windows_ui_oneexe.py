@@ -300,7 +300,17 @@ def ensure_webview2_loader() -> pathlib.Path:
     return LOADER_CACHE
 
 
-def build_host_objects(*, with_webview: bool, td: pathlib.Path) -> list[pathlib.Path]:
+SETUP_PROJECT_DIRS = (
+    (ROOT / "src" / "cmd" / "setup").resolve(),
+    (ROOT / "src" / "cmd" / "setup-stub").resolve(),
+)
+
+
+def is_setup_project_src(xu_src: pathlib.Path | None) -> bool:
+    return xu_src is not None and xu_src.resolve().parent in SETUP_PROJECT_DIRS
+
+
+def build_host_objects(*, with_webview: bool, td: pathlib.Path, opt_size: bool = False) -> list[pathlib.Path]:
     stub = td / "webview_stub.cc"
     stub.write_text(
         '#include "xu_content_abi.h"\n'
@@ -309,9 +319,10 @@ def build_host_objects(*, with_webview: bool, td: pathlib.Path) -> list[pathlib.
     )
     host_o = td / "windows_host.o"
     stub_o = td / "webview_stub.o"
+    opt_flags = ["-Os", "-ffunction-sections", "-fdata-sections"] if opt_size else ["-O2"]
     common = [
         CXX,
-        "-O2",
+        *opt_flags,
         "-std=c++17",
         "-c",
         "-DXU_UI_STATIC",
@@ -333,7 +344,7 @@ def build_host_objects(*, with_webview: bool, td: pathlib.Path) -> list[pathlib.
         subprocess.check_call(
             [
                 GCC,
-                "-O2",
+                *opt_flags,
                 "-c",
                 "-Isrc/ui/host",
                 src,
@@ -352,7 +363,7 @@ def build_host_objects(*, with_webview: bool, td: pathlib.Path) -> list[pathlib.
     subprocess.check_call(
         [
             CXX,
-            "-O2",
+            *opt_flags,
             "-std=c++17",
             "-c",
             "-DXU_UI_STATIC",
@@ -370,7 +381,7 @@ def build_host_objects(*, with_webview: bool, td: pathlib.Path) -> list[pathlib.
     subprocess.check_call(
         [
             CXX,
-            "-O2",
+            *opt_flags,
             "-std=c++17",
             "-c",
             "src/ui/host/cxx_string_force.cc",
@@ -404,10 +415,13 @@ def link_static(
     icon_png: pathlib.Path | None = None,
     xu_src: pathlib.Path | None = None,
     with_webview: bool = True,
+    opt_size: bool = False,
+    debug_symbols: bool = False,
 ) -> None:
     icon = icon_png if icon_png is not None else ICON_PNG
     if not icon.is_file():
         raise SystemExit(f"missing icon: {icon}")
+    opt_flags = ["-Os", "-ffunction-sections", "-fdata-sections"] if opt_size else ["-O2"]
 
     with tempfile.TemporaryDirectory() as td0:
         td = pathlib.Path(td0)
@@ -415,13 +429,13 @@ def link_static(
         write_icon_blob_c(icon, icon_c)
         icon_o = td / "icon_blob.o"
         subprocess.check_call(
-            [GCC, "-O2", "-c", str(icon_c), "-o", str(icon_o)],
+            [GCC, *opt_flags, "-c", str(icon_c), "-o", str(icon_o)],
         )
         icon_ico_c = td / "icon_ico_blob.c"
         write_icon_ico_blob_c(icon, icon_ico_c, td)
         icon_ico_o = td / "icon_ico_blob.o"
         subprocess.check_call(
-            [GCC, "-O2", "-c", str(icon_ico_c), "-o", str(icon_ico_o)],
+            [GCC, *opt_flags, "-c", str(icon_ico_c), "-o", str(icon_ico_o)],
         )
         ico_path = td / "xu_app_icon.ico"
         print(f"embed tray .ico ({ico_path.stat().st_size} bytes)")
@@ -433,7 +447,7 @@ def link_static(
             'IDI_XUAPP ICON "xu_app_icon.ico"\n',
             encoding="utf-8",
         )
-        if xu_src is not None and xu_src.resolve().parent == (ROOT / "src/cmd/setup").resolve():
+        if is_setup_project_src(xu_src):
             manifest = td / "xu_setup.manifest"
             manifest.write_text(
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -466,7 +480,7 @@ def link_static(
             write_loader_blob_c(loader, loader_c)
             loader_o = td / "loader_blob.o"
             subprocess.check_call(
-                [GCC, "-O2", "-c", str(loader_c), "-o", str(loader_o)],
+                [GCC, *opt_flags, "-c", str(loader_c), "-o", str(loader_o)],
             )
             print(f"embed WebView2Loader.dll ({loader.stat().st_size} bytes) → beside exe only")
             loader_extern = (
@@ -513,7 +527,7 @@ def link_static(
             n = write_www_blob_c(www, www_c, extra=extra)
             www_o = td / "www_blob.o"
             subprocess.check_call(
-                [GCC, "-O2", "-c", str(www_c), "-o", str(www_o)],
+                [GCC, *opt_flags, "-c", str(www_c), "-o", str(www_o)],
             )
             print(f"www: embed {n} files from {www} (in-memory xu://; no TEMP extract)")
         else:
@@ -527,7 +541,7 @@ def link_static(
             )
             www_o = td / "www_blob_empty.o"
             subprocess.check_call(
-                [GCC, "-O2", "-c", str(www_c), "-o", str(www_o)],
+                [GCC, *opt_flags, "-c", str(www_c), "-o", str(www_o)],
             )
 
         host_a = td / "libxu_ui_host.a"
@@ -910,7 +924,7 @@ def link_static(
             encoding="utf-8",
         )
         setup_project = ROOT / "src" / "cmd" / "setup"
-        if xu_src is not None and xu_src.resolve().parent == setup_project.resolve():
+        if is_setup_project_src(xu_src):
             startup = setup_project / "windows_startup.h"
             shim_source = shim.read_text(encoding="utf-8")
             shim_source = '#include "' + startup.as_posix() + '"\n' + shim_source
@@ -927,7 +941,7 @@ def link_static(
             shim.write_text(shim_source, encoding="utf-8")
         shim_o = td / "winmain_shim.o"
         subprocess.check_call(
-            [GCC, "-O2", "-c", "-Isrc/ui/host", str(shim), "-o", str(shim_o)],
+            [GCC, *opt_flags, "-c", "-Isrc/ui/host", str(shim), "-o", str(shim_o)],
         )
 
         libs = [
@@ -946,9 +960,12 @@ def link_static(
         if any(o.name == "windows_webview.o" for o in objs):
             libs.insert(libs.index("-lshell32"), "-loleaut32")
 
+        link_opt = ["-Os", "-Wl,--gc-sections"] if opt_size else ["-O2"]
+        if opt_size and not debug_symbols:
+            link_opt.append("-s")
         cmd = [
             CXX,
-            "-O2",
+            *link_opt,
             str(xu_o),
             # whole-archive: WebView plugin only reached via bootstrap string
             "-Wl,--whole-archive",
@@ -1036,6 +1053,16 @@ def main() -> None:
         action="store_true",
         help="enable AllocConsole by default (also: set XU_UI_CONSOLE=1 at runtime)",
     )
+    ap.add_argument(
+        "--opt-size",
+        action="store_true",
+        help="optimize for binary size (--size-aggressive, -Os, gc-sections, strip)",
+    )
+    ap.add_argument(
+        "--debug-symbols",
+        action="store_true",
+        help="keep debug symbols when --opt-size is enabled",
+    )
     args = ap.parse_args()
 
     if args.src is not None:
@@ -1085,37 +1112,39 @@ def main() -> None:
     if cfg["need_webview"]:
         loader = ensure_webview2_loader()
 
+    opt_size = args.opt_size or is_setup_project_src(pathlib.Path(xu_src))
+    opt_flags = ["-Os", "-ffunction-sections", "-fdata-sections"] if opt_size else ["-O2"]
     with tempfile.TemporaryDirectory(prefix="xu_win_ui_") as td0:
         td = pathlib.Path(td0)
         xuobj = td / "app.xuobj"
         xu_o = td / "app.o"
-        run_product_compiler(
-            xu,
-            [
-                "build",
-                # A module entry may use sibling files (for example setup's
-                # architecture adapters and native SDK downloader).
-                str(xu_src.parent if xu_src.name == "main.xu" and (xu_src.parent / "xu.xun").is_file() else xu_src),
-                "--target",
-                "windows-x64",
-                "--emit-obj",
-                "-o",
-                str(xuobj),
-            ],
-        )
+        build_args = [
+            "build",
+            # A module entry may use sibling files (for example setup's
+            # architecture adapters and native SDK downloader).
+            str(xu_src.parent if xu_src.name == "main.xu" and (xu_src.parent / "xu.xun").is_file() else xu_src),
+            "--target",
+            "windows-x64",
+            "--emit-obj",
+            "-o",
+            str(xuobj),
+        ]
+        if opt_size:
+            build_args.append("--size-aggressive")
+        run_product_compiler(xu, build_args)
         subprocess.check_call(
             [sys.executable, str(XUOBJ_TO_O), str(xuobj), str(xu_o)],
             cwd=str(ROOT),
         )
         (OUT_DIR / "_build" / "app.o").write_bytes(xu_o.read_bytes())
 
-        objs = build_host_objects(with_webview=cfg["need_webview"], td=td)
+        objs = build_host_objects(with_webview=cfg["need_webview"], td=td, opt_size=opt_size)
         # Always compile cxxabi stub (resolves __cxa_pure_virtual for MinGW PE).
         cxa_o = td / "cxxabi_stub.o"
         subprocess.check_call(
             [
                 CXX,
-                "-O2",
+                *opt_flags,
                 "-std=c++17",
                 "-c",
                 "src/ui/host/cxxabi_stub.cc",
@@ -1141,6 +1170,8 @@ def main() -> None:
             console=args.console,
             icon_png=resolve_project_icon(pathlib.Path(xu_src)),
             xu_src=pathlib.Path(xu_src),
+            opt_size=opt_size,
+            debug_symbols=args.debug_symbols,
         )
 
     if args.no_publish:

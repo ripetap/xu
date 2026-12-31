@@ -2,6 +2,7 @@
 
 #encoding/json
 #errors
+#internal/setuppkg
 #os
 #os/exec
 #path/filepath
@@ -29,37 +30,36 @@ fn pkg_json_esc(s &string) string {
 }
 
 fn pkg_detect_special_format(path &string) string {
-    if is_dir(path) { << "" }
+    if setuppkg.is_dir(path) { << "" }
     info := os_stat(path + "") >>> (err) { << "" }
     fd := os_open(path + "", os.O_RDONLY) >>> (err) { << "" }
     if info.size >= 4 {
         head := os_fd_read(fd, 4) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             << ""
         }
         if head == "xar!" {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             << "macos-pkg"
         }
     }
     if info.size >= 512 {
         os_fd_seek(fd, info.size - 512, 0) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             << ""
         }
         foot := os_fd_read(fd, 4) >>> (err) { << "" }
         if foot == "koly" {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             << "macos-dmg"
         }
     }
-    setup_close_fd(fd)
+    setuppkg.close_fd(fd)
     << ""
 }
 
 fn pkg_try_run_cmd_status(cmd &exec.Cmd) string {
-    _ := cmd.combined_output() >>> (err) { << err.msg() }
-    << ""
+    << setuppkg.try_run_cmd_status(cmd)
 }
 
 fn pkg_try_mktemp(pattern string) string {
@@ -67,7 +67,7 @@ fn pkg_try_mktemp(pattern string) string {
 }
 
 fn pkg_try_verify_archive(data &string, compression &string, expected_sha256 &string, out_count $&int) string {
-    cnt := pkg_verify_payload_bytes(data, compression, expected_sha256) >>> (err) { << err.msg() }
+    cnt := setuppkg.verify_payload_bytes(data, compression, expected_sha256) >>> (err) { << err.msg() }
     *out_count = cnt
     << ""
 }
@@ -103,12 +103,12 @@ fn run_setup_inspect(args []string) int {
         eprintln("xu-setup inspect: " + err.msg())
         << 1
     }
-    if !path_exists(&abs_path) {
+    if !setuppkg.path_exists(&abs_path) {
         eprintln("xu-setup inspect: path not found: " + abs_path)
         << 1
     }
 
-    env := pkg_inspect_file(&abs_path)
+    env := setuppkg.inspect_file(&abs_path)
     if !env.found {
         special := pkg_detect_special_format(&abs_path)
         if special.len == 0 {
@@ -145,11 +145,11 @@ fn run_setup_inspect(args []string) int {
                         v_ok = false
                     } else {
                         inner := exp_dir + "/Scripts/Setup.app"
-                        if is_dir(&inner) {
-                            inner_env := pkg_inspect_file(&inner)
+                        if setuppkg.is_dir(&inner) {
+                            inner_env := setuppkg.inspect_file(&inner)
                             if inner_env.found {
                                 $pd_err := ""
-                                pd := pkg_read_payload_from_envelope_checked(&inner_env, &inner, $&pd_err)
+                                pd := setuppkg.read_payload_from_envelope_checked(&inner_env, &inner, $&pd_err)
                                 if pd_err.len > 0 {
                                     v_status = "FAILED: " + pd_err
                                     v_ok = false
@@ -165,7 +165,7 @@ fn run_setup_inspect(args []string) int {
                         }
                         if v_ok { v_status = "OK" }
                     }
-                    setup_remove_all(&tmp)
+                    setuppkg.remove_all_quiet(&tmp)
                 }
             } else {
                 v_status = "unavailable on host OS"
@@ -176,7 +176,7 @@ fn run_setup_inspect(args []string) int {
         } else {
             println("Format:      " + special)
             println("Path:        " + abs_path)
-            println("Size:        " + pkg_format_bytes(info.size))
+            println("Size:        " + setuppkg.format_bytes(info.size))
             if verify { println("Verify:      " + v_status) }
         }
         if !v_ok { << 1 }
@@ -189,8 +189,8 @@ fn run_setup_inspect(args []string) int {
         } else {
             println("Format:      XUPACK01 (legacy Xu SDK offline installer)")
             println("Path:        " + abs_path)
-            println("Stub size:   " + pkg_format_bytes(env.stub_len))
-            println("Payload:     " + pkg_format_bytes(env.payload_len) + " (offset " + str(env.payload_offset) + ")")
+            println("Stub size:   " + setuppkg.format_bytes(env.stub_len))
+            println("Payload:     " + setuppkg.format_bytes(env.payload_len) + " (offset " + str(env.payload_offset) + ")")
         }
         << 0
     }
@@ -202,7 +202,7 @@ fn run_setup_inspect(args []string) int {
     if verify {
         $payload_data := ""
         $p_err := ""
-        payload_data = pkg_read_payload_from_envelope_checked(&env, &abs_path, $&p_err)
+        payload_data = setuppkg.read_payload_from_envelope_checked(&env, &abs_path, $&p_err)
         if p_err.len > 0 {
             v_status = "FAILED: " + p_err
             v_ok = false
@@ -241,9 +241,9 @@ fn run_setup_inspect(args []string) int {
         if m.publisher.len > 0 { println("Publisher:   " + m.publisher) }
         if m.description.len > 0 { println("Description: " + m.description) }
         println("Target:      " + m.target)
-        println("Compression: " + m.compression + " level " + str(m.compression_level) + "  " + pkg_format_ratio(m.payload_raw_size, env.payload_len))
+        println("Compression: " + m.compression + " level " + str(m.compression_level) + "  " + setuppkg.format_ratio(m.payload_raw_size, env.payload_len))
         println("Files:       " + str(m.file_count))
-        if env.icon_len > 0 { println("Icon:        embedded (" + pkg_format_bytes(env.icon_len) + ")") }
+        if env.icon_len > 0 { println("Icon:        embedded (" + setuppkg.format_bytes(env.icon_len) + ")") }
         else { println("Icon:        none (monogram fallback)") }
         if m.app_bundle.len > 0 { println("App bundle:  " + m.app_bundle) }
         if m.bins.len > 0 {
@@ -251,7 +251,7 @@ fn run_setup_inspect(args []string) int {
             for bi in 0:m.bins.len { bcopy.push(m.bins[bi] + "") }
             println("Bins:        " + strings.join(bcopy, ", "))
         }
-        println("PATH:        " + str(m.add_to_path) + " (dir: " + pkg_effective_path_dir(m) + ")")
+        println("PATH:        " + str(m.add_to_path) + " (dir: " + setuppkg.effective_path_dir(m) + ")")
         println("Shortcuts:   " + str(m.shortcuts) + " (desktop: " + str(m.desktop_shortcut) + ")")
         if m.env.len > 0 {
             $ek := []string{}

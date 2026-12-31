@@ -1,0 +1,943 @@
+@main
+
+#errors
+#internal/setuppkg
+#os
+#path/filepath
+#strings
+#ui
+#ui/draw
+
+const STUB_READY = 0
+const STUB_INSTALLING = 1
+const STUB_FAILED = 2
+const STUB_COMPLETE = 3
+
+const HIT_NONE = 0
+const HIT_CURRENT = 1
+const HIT_EVERY = 2
+const HIT_PATH = 3
+const HIT_BROWSE = 4
+const HIT_SECONDARY = 5
+const HIT_PRIMARY = 6
+
+struct StubRect {
+    x f64
+    y f64
+    w f64
+    h f64
+}
+
+struct StubLayout {
+    width f64
+    height f64
+    is_win bool
+    header_h f64
+    footer_h f64
+    card_x f64
+    card_y f64
+    card_w f64
+    card_h f64
+    radio_cur StubRect
+    radio_all StubRect
+    path_box StubRect
+    browse_btn StubRect
+    status_box StubRect
+    secondary_btn StubRect
+    primary_btn StubRect
+}
+
+struct StubState {
+    env setuppkg.Envelope
+    accent draw.Color
+    target string
+    self_exe string
+    version string
+    platform string
+    all_users bool
+    auto_start bool
+    modify_env bool
+    do_shortcuts bool
+    phase int
+    show_status bool
+    show_progress bool
+    progress int
+    status_heading string
+    status_text string
+    badge_override string
+    path_focused bool
+    path_invalid bool
+    hovered int
+    pressed int
+    cursor int
+    width f64
+    height f64
+    done bool
+    icon_imgs []draw.Image
+    has_browse_req bool
+    browse_req ui.Request
+    notices chan setuppkg.Notice
+    window ui.Window
+    identity ui.CanvasEvent
+}
+
+struct StubWait {
+    kind int
+    event ui.Event
+    notice setuppkg.Notice
+}
+
+fn stub_base_height() int {
+    if xu_target_os() == 2 { << 392 }
+    << 312
+}
+
+fn stub_expanded_height() int {
+    if xu_target_os() == 2 { << 520 }
+    << 440
+}
+
+fn stub_rect_contains(r &StubRect, x f64, y f64) bool {
+    << x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+fn stub_clamp_byte(v int) int {
+    if v < 0 { << 0 }
+    if v > 255 { << 255 }
+    << v
+}
+
+fn stub_initials(name &string) string {
+    trimmed := strings.trim_space(name)
+    if trimmed.len == 0 { << "A" }
+    $c0 := trimmed[0] & 255
+    if c0 >= 97 && c0 <= 122 { c0 -= 32 }
+    $out := ""
+    out.push_byte(c0)
+    if trimmed.len >= 2 {
+        $c1 := trimmed[1] & 255
+        if c1 >= 97 && c1 <= 122 { c1 -= 32 }
+        if (c1 >= 65 && c1 <= 90) || (c1 >= 48 && c1 <= 57) {
+            out.push_byte(c1)
+        }
+    }
+    << out
+}
+
+fn stub_is_abs_path(path &string) bool {
+    if path.len == 0 { << false }
+    if (path[0] & 255) == 47 { << true }
+    if path.len < 3 { << false }
+    a := path[0] & 255
+    if a == 92 && (path[1] & 255) == 92 { << true }
+    << ((a >= 65 && a <= 90) || (a >= 97 && a <= 122)) && (path[1] & 255) == 58 &&
+       ((path[2] & 255) == 47 || (path[2] & 255) == 92)
+}
+
+fn stub_existing_parent(raw &string) string {
+    $cur := strings.trim_space(raw)
+    if cur.len == 0 { << "" }
+    if !stub_is_abs_path(&cur) {
+        cur = filepath.abs(&cur) >>> (err) { << "" }
+    }
+    while cur.len > 0 {
+        if setuppkg.is_dir(&cur) { << cur }
+        parent := filepath.dir(&cur)
+        if parent.len == 0 || parent == cur { <- }
+        cur = parent + ""
+    }
+    << ""
+}
+
+fn stub_clip_text(s &string, max_chars int, from_end bool) string {
+    if max_chars <= 3 || s.len <= max_chars { << s + "" }
+    if from_end {
+        << "..." + (*s)[(s.len - (max_chars - 3)):s.len]
+    }
+    << (*s)[0:(max_chars - 3)] + "..."
+}
+
+fn stub_compute_layout(w f64, h f64) StubLayout {
+    is_win := xu_target_os() == 2
+    header_h := 94.0
+    footer_h := 68.0
+    pad_x := 28.0
+    card_x := pad_x
+    card_y := header_h + 18.0
+    $card_w := w - pad_x * 2.0
+    if card_w < 260.0 { card_w = 260.0 }
+
+    $inner_y := card_y + 14.0
+    $radio_cur := StubRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
+    $radio_all := StubRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
+    if is_win {
+        radio_cur = StubRect{x: card_x + 16.0, y: inner_y + 22.0, w: 120.0, h: 28.0}
+        radio_all = StubRect{x: card_x + 150.0, y: inner_y + 22.0, w: 210.0, h: 28.0}
+        inner_y += 74.0
+    }
+    browse_w := 92.0
+    path_y := inner_y + 24.0
+    $path_w := card_w - 32.0 - browse_w - 8.0
+    if path_w < 120.0 { path_w = 120.0 }
+    path_box := StubRect{x: card_x + 16.0, y: path_y, w: path_w, h: 38.0}
+    browse_btn := StubRect{x: path_box.x + path_w + 8.0, y: path_y, w: browse_w, h: 38.0}
+    card_h := (path_y + 38.0 + 16.0) - card_y
+
+    status_y := card_y + card_h + 14.0
+    $status_h := h - footer_h - 18.0 - status_y
+    if status_h < 96.0 { status_h = 96.0 }
+    status_box := StubRect{x: card_x, y: status_y, w: card_w, h: status_h}
+
+    fy := h - footer_h
+    primary_w := 116.0
+    secondary_w := 86.0
+    btn_y := fy + 15.0
+    primary_btn := StubRect{x: w - pad_x - primary_w, y: btn_y, w: primary_w, h: 38.0}
+    secondary_btn := StubRect{x: primary_btn.x - 10.0 - secondary_w, y: btn_y, w: secondary_w, h: 38.0}
+
+    << StubLayout{
+        width: w,
+        height: h,
+        is_win: is_win,
+        header_h: header_h,
+        footer_h: footer_h,
+        card_x: card_x,
+        card_y: card_y,
+        card_w: card_w,
+        card_h: card_h,
+        radio_cur: radio_cur,
+        radio_all: radio_all,
+        path_box: path_box,
+        browse_btn: browse_btn,
+        status_box: status_box,
+        secondary_btn: secondary_btn,
+        primary_btn: primary_btn
+    }
+}
+
+fn stub_hit_test(s &StubState, lay &StubLayout, x f64, y f64) int {
+    if s.phase != STUB_INSTALLING {
+        if stub_rect_contains(&lay.secondary_btn, x, y) { << HIT_SECONDARY }
+    }
+    if s.phase != STUB_INSTALLING {
+        if stub_rect_contains(&lay.primary_btn, x, y) { << HIT_PRIMARY }
+    }
+    if s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE {
+        if lay.is_win {
+            if stub_rect_contains(&lay.radio_cur, x, y) { << HIT_CURRENT }
+            if stub_rect_contains(&lay.radio_all, x, y) { << HIT_EVERY }
+        }
+        if stub_rect_contains(&lay.path_box, x, y) { << HIT_PATH }
+        if !s.has_browse_req && stub_rect_contains(&lay.browse_btn, x, y) { << HIT_BROWSE }
+    }
+    << HIT_NONE
+}
+
+fn (s $&StubState) set_cursor(code int) {
+    if s.cursor == code { << }
+    s.cursor = code
+    s.window.content_command("cursor\t" + str(code)) >>> (err) { << }
+}
+
+fn (s $&StubState) draw_badge(frame $&draw.Frame, right_x f64, cy f64, text &string, bg draw.Color, fg draw.Color, edge draw.Color) {
+    bw := f64(text.len) * 7.2 + 20.0
+    bh := 24.0
+    bx := right_x - bw
+    by := cy - bh * 0.5
+    _ := frame.fill_round_rect(bx, by, bw, bh, 12.0, bg) >>> (err) { << }
+    _ := frame.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 12.0, edge, 1.0) >>> (err) { << }
+    tx := bx + 10.0
+    ty := by + 5.5
+    _ := frame.text(tx, ty, 11.5, fg, text) >>> (err) { << }
+}
+
+fn (s $&StubState) draw_button(frame $&draw.Frame, r &StubRect, label &string, bg draw.Color, fg draw.Color, edge draw.Color) {
+    _ := frame.fill_round_rect(r.x, r.y, r.w, r.h, 8.0, bg) >>> (err) { << }
+    _ := frame.stroke_round_rect(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 8.0, edge, 1.0) >>> (err) { << }
+    est_w := f64(label.len) * 7.4
+    $tx := r.x + (r.w - est_w) * 0.5
+    if tx < r.x + 10.0 { tx = r.x + 10.0 }
+    ty := r.y + 11.0
+    _ := frame.text(tx, ty, 13.5, fg, label) >>> (err) { << }
+}
+
+fn (s $&StubState) draw_step(frame $&draw.Frame, x f64, y f64, label &string, step_state int) {
+    $dot_col := draw.rgb(82, 82, 91)
+    $txt_col := draw.rgb(113, 113, 122)
+    if step_state == 2 {
+        dot_col = draw.rgb(52, 211, 153)
+        txt_col = draw.rgb(52, 211, 153)
+        _ := frame.fill_circle(x + 5.0, y + 7.5, 4.0, dot_col) >>> (err) { << }
+    } else if step_state == 1 {
+        dot_col = s.accent
+        txt_col = draw.rgb(244, 244, 245)
+        _ := frame.fill_circle(x + 5.0, y + 7.5, 5.0, draw.rgba(s.accent.r(), s.accent.g(), s.accent.b(), 64)) >>> (err) { << }
+        _ := frame.fill_circle(x + 5.0, y + 7.5, 3.0, dot_col) >>> (err) { << }
+    } else if step_state == 3 {
+        dot_col = draw.rgb(244, 63, 94)
+        txt_col = draw.rgb(253, 164, 175)
+        _ := frame.fill_circle(x + 5.0, y + 7.5, 4.0, dot_col) >>> (err) { << }
+    } else {
+        _ := frame.stroke_circle(x + 5.0, y + 7.5, 3.2, dot_col, 1.4) >>> (err) { << }
+    }
+    _ := frame.text(x + 15.0, y, 12.0, txt_col, label) >>> (err) { << }
+}
+
+fn (s $&StubState) render(ctx &draw.Context) int {
+    lay := stub_compute_layout(s.width, s.height)
+    m := &s.env.manifest
+    installed := setuppkg.has_installed_app(&s.target, &m.id)
+
+    $title := "Install " + m.name
+    $subtitle := m.description + ""
+    if subtitle.len == 0 { subtitle = m.name + " v" + m.version }
+    $hint := "Added to PATH"
+    if !m.add_to_path || !s.modify_env { hint = "Ready to install" }
+    $badge_txt := "Ready"
+    $badge_bg := draw.rgb(34, 34, 42)
+    $badge_fg := draw.rgb(212, 212, 216)
+    $badge_edge := draw.rgb(56, 56, 66)
+    $primary_txt := "Install"
+    $secondary_txt := "Cancel"
+
+    if installed && s.phase == STUB_READY {
+        title = "Update " + m.name
+        subtitle = "Updates your existing installation in place"
+        hint = "Existing installation detected"
+        badge_txt = "Update"
+        badge_bg = draw.rgba(56, 189, 248, 34)
+        badge_fg = draw.rgb(125, 211, 252)
+        badge_edge = draw.rgba(56, 189, 248, 96)
+        primary_txt = "Update"
+    }
+    if s.phase == STUB_INSTALLING {
+        badge_txt = "Installing"
+        badge_bg = draw.rgba(s.accent.r(), s.accent.g(), s.accent.b(), 36)
+        badge_fg = draw.rgb(244, 244, 245)
+        badge_edge = draw.rgba(s.accent.r(), s.accent.g(), s.accent.b(), 100)
+        primary_txt = "Installing..."
+    } else if s.phase == STUB_COMPLETE {
+        badge_txt = "Installed"
+        badge_bg = draw.rgba(52, 211, 153, 34)
+        badge_fg = draw.rgb(110, 231, 183)
+        badge_edge = draw.rgba(52, 211, 153, 96)
+        primary_txt = "Done"
+        secondary_txt = "Close"
+    } else if s.phase == STUB_FAILED {
+        badge_txt = "Failed"
+        badge_bg = draw.rgba(244, 63, 94, 36)
+        badge_fg = draw.rgb(253, 164, 175)
+        badge_edge = draw.rgba(244, 63, 94, 100)
+        primary_txt = "Retry"
+    }
+    if s.badge_override.len > 0 {
+        badge_txt = s.badge_override + ""
+        badge_bg = draw.rgba(244, 63, 94, 36)
+        badge_fg = draw.rgb(253, 164, 175)
+        badge_edge = draw.rgba(244, 63, 94, 100)
+    }
+
+    $frame := ctx.new_frame(16384)
+    frame.begin() >>> (err) { << 1 }
+
+    // Background & top accent rule
+    _ := frame.fill_rect(0.0, 0.0, s.width, s.height, draw.rgb(12, 12, 15)) >>> (err) { << 1 }
+    _ := frame.fill_rect(0.0, 0.0, s.width, 2.0, s.accent) >>> (err) { << 1 }
+
+    // Header band
+    _ := frame.fill_rect(0.0, 2.0, s.width, lay.header_h - 2.0, draw.rgb(17, 17, 22)) >>> (err) { << 1 }
+    _ := frame.fill_rect(0.0, lay.header_h, s.width, 1.0, draw.rgb(34, 34, 41)) >>> (err) { << 1 }
+
+    logo_x := 28.0
+    logo_y := 22.0
+    if s.icon_imgs.len > 0 {
+        _ := frame.image(&s.icon_imgs[0], logo_x, logo_y, 52.0, 52.0) >>> (err) { << 1 }
+    } else {
+        initials := stub_initials(&m.name)
+        _ := frame.fill_round_rect(logo_x, logo_y, 52.0, 52.0, 13.0, draw.rgb(24, 24, 31)) >>> (err) { << 1 }
+        _ := frame.stroke_round_rect(logo_x + 0.5, logo_y + 0.5, 51.0, 51.0, 13.0, draw.rgba(s.accent.r(), s.accent.g(), s.accent.b(), 96), 1.0) >>> (err) { << 1 }
+        $fs := 22.0
+        if initials.len >= 2 { fs = 18.0 }
+        itx := logo_x + (52.0 - fs * 0.62 * f64(initials.len)) * 0.5
+        ity := logo_y + (52.0 - fs) * 0.5
+        _ := frame.text(itx, ity, fs, s.accent, &initials) >>> (err) { << 1 }
+    }
+
+    title_s := stub_clip_text(&title, 32, false)
+    sub_s := stub_clip_text(&subtitle, 48, false)
+    _ := frame.text(94.0, 24.0, 20.5, draw.rgb(244, 244, 245), &title_s) >>> (err) { << 1 }
+    _ := frame.text(94.0, 52.0, 12.5, draw.rgb(152, 152, 163), &sub_s) >>> (err) { << 1 }
+    s.draw_badge($&frame, s.width - 28.0, 48.0, &badge_txt, badge_bg, badge_fg, badge_edge)
+
+    // Config card
+    _ := frame.fill_round_rect(lay.card_x, lay.card_y, lay.card_w, lay.card_h, 12.0, draw.rgb(20, 20, 26)) >>> (err) { << 1 }
+    _ := frame.stroke_round_rect(lay.card_x + 0.5, lay.card_y + 0.5, lay.card_w - 1.0, lay.card_h - 1.0, 12.0, draw.rgb(39, 39, 48), 1.0) >>> (err) { << 1 }
+
+    $path_heading_y := lay.card_y + 14.0
+    if lay.is_win {
+        _ := frame.text(lay.card_x + 16.0, lay.card_y + 14.0, 12.0, draw.rgb(161, 161, 170), &"Install scope") >>> (err) { << 1 }
+        cur_enabled := s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE
+        $cur_fg := draw.rgb(236, 236, 241)
+        if !cur_enabled { cur_fg = draw.rgb(126, 126, 138) }
+
+        // Current user radio
+        $rc_edge := draw.rgb(82, 82, 94)
+        if !s.all_users { rc_edge = s.accent }
+        else if cur_enabled && s.hovered == HIT_CURRENT { rc_edge = draw.rgb(120, 120, 134) }
+        _ := frame.stroke_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 14.0, 7.0, rc_edge, 1.5) >>> (err) { << 1 }
+        if !s.all_users {
+            _ := frame.fill_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 14.0, 3.8, s.accent) >>> (err) { << 1 }
+        }
+        _ := frame.text(lay.radio_cur.x + 22.0, lay.radio_cur.y + 6.0, 13.0, cur_fg, &"Current user") >>> (err) { << 1 }
+
+        // All users radio
+        $ra_edge := draw.rgb(82, 82, 94)
+        if s.all_users { ra_edge = s.accent }
+        else if cur_enabled && s.hovered == HIT_EVERY { ra_edge = draw.rgb(120, 120, 134) }
+        _ := frame.stroke_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 14.0, 7.0, ra_edge, 1.5) >>> (err) { << 1 }
+        if s.all_users {
+            _ := frame.fill_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 14.0, 3.8, s.accent) >>> (err) { << 1 }
+        }
+        _ := frame.text(lay.radio_all.x + 22.0, lay.radio_all.y + 6.0, 13.0, cur_fg, &"All users (requires admin)") >>> (err) { << 1 }
+
+        div_y := lay.card_y + 76.0
+        _ := frame.fill_rect(lay.card_x + 16.0, div_y, lay.card_w - 32.0, 1.0, draw.rgb(34, 34, 41)) >>> (err) { << 1 }
+        path_heading_y = lay.card_y + 88.0
+    }
+
+    _ := frame.text(lay.card_x + 16.0, path_heading_y, 12.0, draw.rgb(161, 161, 170), &"Installation directory") >>> (err) { << 1 }
+    hint_x := lay.card_x + lay.card_w - 16.0 - f64(hint.len) * 6.5
+    _ := frame.text(hint_x, path_heading_y, 11.5, draw.rgb(126, 126, 138), &hint) >>> (err) { << 1 }
+
+    // Path input box
+    editable := s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE
+    $path_bg := draw.rgb(12, 12, 16)
+    if !editable { path_bg = draw.rgb(16, 16, 21) }
+    $path_edge := draw.rgb(42, 42, 51)
+    if s.path_invalid {
+        path_bg = draw.rgb(46, 18, 26)
+        path_edge = draw.rgb(244, 63, 94)
+    } else if editable && s.path_focused {
+        path_edge = s.accent
+    } else if editable && s.hovered == HIT_PATH {
+        path_edge = draw.rgb(66, 66, 78)
+    }
+    _ := frame.fill_round_rect(lay.path_box.x, lay.path_box.y, lay.path_box.w, lay.path_box.h, 8.0, path_bg) >>> (err) { << 1 }
+    _ := frame.stroke_round_rect(lay.path_box.x + 0.5, lay.path_box.y + 0.5, lay.path_box.w - 1.0, lay.path_box.h - 1.0, 8.0, path_edge, 1.0) >>> (err) { << 1 }
+
+    max_path_chars := int((lay.path_box.w - 24.0) / 7.1)
+    $shown_path := stub_clip_text(&s.target, max_path_chars, true)
+    if editable && s.path_focused { shown_path = shown_path + "|" }
+    _ := frame.text(lay.path_box.x + 12.0, lay.path_box.y + 11.0, 12.5, draw.rgb(228, 228, 231), &shown_path) >>> (err) { << 1 }
+
+    // Browse button
+    $b_bg := draw.rgb(28, 28, 34)
+    $b_fg := draw.rgb(244, 244, 245)
+    $b_edge := draw.rgb(56, 56, 66)
+    if !editable || s.has_browse_req {
+        b_bg = draw.rgb(22, 22, 27)
+        b_fg = draw.rgb(113, 113, 122)
+        b_edge = draw.rgb(42, 42, 51)
+    } else if s.pressed == HIT_BROWSE {
+        b_bg = draw.rgb(20, 20, 25)
+    } else if s.hovered == HIT_BROWSE {
+        b_bg = draw.rgb(38, 38, 46)
+    }
+    s.draw_button($&frame, &lay.browse_btn, &"Browse...", b_bg, b_fg, b_edge)
+
+    // Status & progress card
+    if s.show_status {
+        sb := &lay.status_box
+        _ := frame.fill_round_rect(sb.x, sb.y, sb.w, sb.h, 12.0, draw.rgb(20, 20, 26)) >>> (err) { << 1 }
+        _ := frame.stroke_round_rect(sb.x + 0.5, sb.y + 0.5, sb.w - 1.0, sb.h - 1.0, 12.0, draw.rgb(39, 39, 48), 1.0) >>> (err) { << 1 }
+        _ := frame.text(sb.x + 16.0, sb.y + 14.0, 13.5, draw.rgb(244, 244, 245), &s.status_heading) >>> (err) { << 1 }
+        if s.show_progress {
+            pct_s := str(s.progress) + "%"
+            _ := frame.text(sb.x + sb.w - 16.0 - f64(pct_s.len) * 7.8, sb.y + 14.0, 12.5, draw.rgb(212, 212, 216), &pct_s) >>> (err) { << 1 }
+            bar_x := sb.x + 16.0
+            bar_y := sb.y + 42.0
+            bar_w := sb.w - 32.0
+            _ := frame.fill_round_rect(bar_x, bar_y, bar_w, 6.0, 3.0, draw.rgb(34, 34, 42)) >>> (err) { << 1 }
+            $fill_w := bar_w * f64(s.progress) / 100.0
+            if fill_w > bar_w { fill_w = bar_w }
+            if fill_w > 0.0 {
+                $bar_col := s.accent
+                if s.phase == STUB_COMPLETE { bar_col = draw.rgb(52, 211, 153) }
+                else if s.phase == STUB_FAILED { bar_col = draw.rgb(244, 63, 94) }
+                _ := frame.fill_round_rect(bar_x, bar_y, fill_w, 6.0, 3.0, bar_col) >>> (err) { << 1 }
+            }
+
+            $s1 := 0
+            $s2 := 0
+            $s3 := 0
+            if s.phase == STUB_COMPLETE {
+                s1 = 2
+                s2 = 2
+                s3 = 2
+            } else if s.phase == STUB_FAILED {
+                if s.progress >= 75 {
+                    s1 = 2
+                    s2 = 2
+                    s3 = 3
+                } else if s.progress >= 50 {
+                    s1 = 2
+                    s2 = 3
+                } else {
+                    s1 = 3
+                }
+            } else if s.progress >= 75 {
+                s1 = 2
+                s2 = 2
+                s3 = 1
+            } else if s.progress >= 50 {
+                s1 = 2
+                s2 = 1
+            } else {
+                s1 = 1
+            }
+            sy := sb.y + 58.0
+            s.draw_step($&frame, sb.x + 16.0, sy, &"Verify & extract", s1)
+            s.draw_step($&frame, sb.x + 150.0, sy, &"Install files", s2)
+            s.draw_step($&frame, sb.x + 256.0, sy, &"Integrate", s3)
+        }
+        $detail_y := sb.y + 84.0
+        if !s.show_progress { detail_y = sb.y + 44.0 }
+        $detail_col := draw.rgb(161, 161, 170)
+        if s.phase == STUB_COMPLETE { detail_col = draw.rgb(212, 212, 216) }
+        else if s.phase == STUB_FAILED || s.badge_override.len > 0 { detail_col = draw.rgb(253, 164, 175) }
+        detail_clipped := stub_clip_text(&s.status_text, 66, false)
+        _ := frame.text(sb.x + 16.0, detail_y, 12.0, detail_col, &detail_clipped) >>> (err) { << 1 }
+    }
+
+    // Footer band
+    fy := s.height - lay.footer_h
+    _ := frame.fill_rect(0.0, fy, s.width, 1.0, draw.rgb(34, 34, 41)) >>> (err) { << 1 }
+    _ := frame.fill_rect(0.0, fy + 1.0, s.width, lay.footer_h - 1.0, draw.rgb(17, 17, 22)) >>> (err) { << 1 }
+    ver_s := "v" + s.version + "  -  " + s.platform
+    _ := frame.text(28.0, fy + 26.0, 12.0, draw.rgb(139, 139, 150), &ver_s) >>> (err) { << 1 }
+
+    // Secondary button
+    $sec_bg := draw.rgb(28, 28, 34)
+    $sec_fg := draw.rgb(244, 244, 245)
+    $sec_edge := draw.rgb(56, 56, 66)
+    if s.phase == STUB_INSTALLING {
+        sec_bg = draw.rgb(22, 22, 27)
+        sec_fg = draw.rgb(113, 113, 122)
+        sec_edge = draw.rgb(42, 42, 51)
+    } else if s.pressed == HIT_SECONDARY {
+        sec_bg = draw.rgb(20, 20, 25)
+    } else if s.hovered == HIT_SECONDARY {
+        sec_bg = draw.rgb(38, 38, 46)
+    }
+    s.draw_button($&frame, &lay.secondary_btn, &secondary_txt, sec_bg, sec_fg, sec_edge)
+
+    // Primary button
+    $pri_bg := s.accent
+    lum := s.accent.r() * 299 + s.accent.g() * 587 + s.accent.b() * 114
+    $pri_fg := draw.rgb(24, 5, 10)
+    if lum < 120000 { pri_fg = draw.rgb(244, 244, 245) }
+    $pri_edge := s.accent
+    if s.phase == STUB_INSTALLING {
+        pri_bg = draw.rgb(46, 46, 56)
+        pri_fg = draw.rgb(161, 161, 170)
+        pri_edge = draw.rgb(56, 56, 66)
+    } else if s.pressed == HIT_PRIMARY {
+        pri_bg = draw.rgb(stub_clamp_byte(s.accent.r() - 18), stub_clamp_byte(s.accent.g() - 18), stub_clamp_byte(s.accent.b() - 18))
+    } else if s.hovered == HIT_PRIMARY {
+        pri_bg = draw.rgb(stub_clamp_byte(s.accent.r() + 22), stub_clamp_byte(s.accent.g() + 22), stub_clamp_byte(s.accent.b() + 22))
+    }
+    s.draw_button($&frame, &lay.primary_btn, &primary_txt, pri_bg, pri_fg, pri_edge)
+
+    frame.present() >>> (err) { << 1 }
+    << 0
+}
+
+fn (s $&StubState) ensure_expanded() {
+    expanded := stub_expanded_height()
+    s.window.command("minsize\t540\t" + str(expanded)) >>> (err) { << }
+    if s.height < f64(expanded - 24) {
+        s.height = f64(expanded)
+        s.window.command("size\t" + str(int(s.width)) + "\t" + str(expanded)) >>> (err) { << }
+    }
+}
+
+fn (s $&StubState) show_picker_error(heading string, message string) {
+    s.show_status = true
+    s.show_progress = false
+    s.badge_override = "Check path"
+    s.status_heading = heading
+    s.status_text = message
+    s.ensure_expanded()
+}
+
+fn (s $&StubState) begin_browse() {
+    if s.phase == STUB_INSTALLING || s.phase == STUB_COMPLETE || s.has_browse_req { << }
+    $opts := ui.file_dialog_options()
+    opts.title = "Select " + s.env.manifest.name + " installation directory"
+    opts.directory = stub_existing_parent(&s.target)
+    opts.multiple = false
+    req := ui.select_folders_async(&s.identity, &opts) >>> (err) {
+        _ := err
+        s.show_picker_error("Folder picker unavailable", "Could not open folder picker. Click path box to type manually.")
+        <<
+    }
+    s.browse_req = req
+    s.has_browse_req = true
+}
+
+fn stub_install_worker(env setuppkg.Envelope, target string, self_exe string, notices chan setuppkg.Notice, all_users bool, modify_env bool, do_shortcuts bool) {
+    setuppkg.install_worker(env, target, self_exe, notices, all_users, modify_env, do_shortcuts)
+}
+
+fn (s $&StubState) begin_install() {
+    if s.phase == STUB_INSTALLING || s.phase == STUB_COMPLETE { << }
+    if s.has_browse_req {
+        _ := s.browse_req.cancel()
+        s.has_browse_req = false
+    }
+    trimmed := strings.trim_space(&s.target)
+    s.target = trimmed + ""
+    if trimmed.len == 0 {
+        s.path_invalid = true
+        s.show_picker_error("Missing installation directory", "Choose a valid installation directory before starting.")
+        <<
+    }
+    abs_target := filepath.abs(&trimmed) >>> (err) {
+        s.path_invalid = true
+        s.show_picker_error("Invalid directory", err.msg())
+        <<
+    }
+    s.target = abs_target + ""
+    s.path_invalid = false
+    s.path_focused = false
+    s.badge_override = ""
+    s.phase = STUB_INSTALLING
+    s.show_status = true
+    s.show_progress = true
+    s.progress = 10
+    s.status_heading = "Installing"
+    s.status_text = "Preparing " + s.env.manifest.name + " files..."
+    s.ensure_expanded()
+    xu stub_install_worker(setuppkg.clone_envelope(&s.env), s.target + "", s.self_exe + "", s.notices, s.all_users, s.modify_env, s.do_shortcuts)
+}
+
+fn (s $&StubState) close_window() {
+    if s.done { << }
+    s.done = true
+    ui.native_accept_close() >>> (err) { << }
+}
+
+fn (s $&StubState) handle_notice(n &setuppkg.Notice) {
+    if n.finished && n.code == 2 {
+        s.close_window()
+        <<
+    }
+    s.progress = n.percent
+    s.status_text = n.status + ""
+    if n.finished {
+        if n.code == 0 {
+            s.phase = STUB_COMPLETE
+            s.status_heading = "Installation complete"
+        } else {
+            s.phase = STUB_FAILED
+            s.status_heading = "Installation failed"
+        }
+    }
+}
+
+fn (s $&StubState) handle_key(key int, mods int) {
+    if key == ui.KEY_ESCAPE {
+        if s.phase != STUB_INSTALLING { s.close_window() }
+        <<
+    }
+    if key == ui.KEY_ENTER {
+        if s.phase == STUB_COMPLETE { s.close_window() }
+        else if s.phase != STUB_INSTALLING { s.begin_install() }
+        <<
+    }
+    if !s.path_focused || s.phase == STUB_INSTALLING || s.phase == STUB_COMPLETE { << }
+    if key == ui.KEY_BACKSPACE {
+        if s.target.len > 0 {
+            s.target = s.target[0:(s.target.len - 1)]
+            s.path_invalid = false
+            s.badge_override = ""
+        }
+        <<
+    }
+    if (mods & (ui.MOD_CONTROL | ui.MOD_META | ui.MOD_ALT)) != 0 { << }
+    $ch := 0
+    shift := (mods & ui.MOD_SHIFT) != 0
+    if key >= 65 && key <= 90 {
+        if shift { ch = key }
+        else { ch = key + 32 }
+    } else if key >= 48 && key <= 57 {
+        if !shift { ch = key }
+        else if key == 45 { ch = 95 }
+    } else if key == 32 || key == 45 || key == 46 || key == 47 || key == 92 || key == 95 || key == 58 || key == 126 {
+        if key == 45 && shift { ch = 95 }
+        else if key == 59 && shift { ch = 58 }
+        else { ch = key }
+    } else if key == 59 {
+        if shift { ch = 58 }
+    } else if key == 96 && shift {
+        ch = 126
+    }
+    if ch > 0 {
+        s.target = s.target + string_from_byte(ch)
+        s.path_invalid = false
+        s.badge_override = ""
+    }
+}
+
+fn (s $&StubState) handle_event(ev &ui.Event) {
+    if ev.kind == ui.EV_CLOSE_REQUESTED {
+        if s.phase != STUB_INSTALLING { s.close_window() }
+        <<
+    }
+    if ev.kind == ui.EV_CLOSED || ev.kind == ui.EV_CANVAS_CLOSED || ev.kind == ui.EV_EXIT {
+        s.done = true
+        <<
+    }
+    if ev.kind == ui.EV_RESIZED || ev.kind == ui.EV_CANVAS_METRICS {
+        if ev.width > 0 && ev.height > 0 {
+            s.width = f64(ev.width)
+            s.height = f64(ev.height)
+        }
+        <<
+    }
+    if ev.kind == ui.EV_REQUEST && s.has_browse_req {
+        res := ui.request_of(ev) >>> (err) { << }
+        if !res.matches(&s.browse_req) { << }
+        s.has_browse_req = false
+        if res.status == ui.REQUEST_COMPLETED {
+            paths := ui.file_paths(&res) >>> (err) {
+                s.show_picker_error("Invalid folder selection", err.msg())
+                <<
+            }
+            if paths.len > 0 {
+                s.target = strings.trim_space(&paths[0])
+                s.path_invalid = false
+                s.badge_override = ""
+            }
+        } else if res.status != ui.REQUEST_CANCELLED {
+            s.show_picker_error("Folder picker unavailable", "Could not open folder picker. Click path box to type manually.")
+        }
+        <<
+    }
+    if !ui.is_input_event(ev.kind) { << }
+    inp := ui.input_of(ev) >>> (err) { << }
+    lay := stub_compute_layout(s.width, s.height)
+
+    if inp.kind == ui.EV_POINTER_MOVE {
+        hit := stub_hit_test(s, &lay, inp.x, inp.y)
+        s.hovered = hit
+        if hit == HIT_PATH { s.set_cursor(ui.CURSOR_TEXT) }
+        else if hit != HIT_NONE { s.set_cursor(ui.CURSOR_HAND) }
+        else { s.set_cursor(ui.CURSOR_DEFAULT) }
+        <<
+    }
+    if inp.kind == ui.EV_POINTER_LEAVE || inp.kind == ui.EV_POINTER_CANCEL {
+        s.hovered = HIT_NONE
+        s.pressed = HIT_NONE
+        s.set_cursor(ui.CURSOR_DEFAULT)
+        <<
+    }
+    if inp.kind == ui.EV_POINTER_DOWN && inp.button == ui.BUTTON_LEFT {
+        hit := stub_hit_test(s, &lay, inp.x, inp.y)
+        s.pressed = hit
+        s.path_focused = hit == HIT_PATH
+        <<
+    }
+    if inp.kind == ui.EV_POINTER_UP && inp.button == ui.BUTTON_LEFT {
+        hit := stub_hit_test(s, &lay, inp.x, inp.y)
+        was := s.pressed
+        s.pressed = HIT_NONE
+        if hit == was {
+            if hit == HIT_SECONDARY {
+                if s.phase != STUB_INSTALLING { s.close_window() }
+            } else if hit == HIT_PRIMARY {
+                if s.phase == STUB_COMPLETE { s.close_window() }
+                else if s.phase != STUB_INSTALLING { s.begin_install() }
+            } else if hit == HIT_BROWSE {
+                s.begin_browse()
+            } else if hit == HIT_CURRENT {
+                if s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE {
+                    s.all_users = false
+                    s.target = setuppkg.default_prefix(&s.env.manifest, false)
+                    s.path_invalid = false
+                    s.badge_override = ""
+                }
+            } else if hit == HIT_EVERY {
+                if s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE {
+                    s.all_users = true
+                    s.target = setuppkg.default_prefix(&s.env.manifest, true)
+                    s.path_invalid = false
+                    s.badge_override = ""
+                }
+            }
+        }
+        <<
+    }
+    if inp.kind == ui.EV_KEY_DOWN {
+        s.handle_key(inp.key, inp.modifiers)
+    }
+}
+
+fn stub_wait(events chan ui.Event, notices chan setuppkg.Notice) StubWait {
+    empty_ev := ui.Event{kind: ui.EV_NONE, window_id: 0, menu_id: "", width: 0, height: 0}
+    empty_n := setuppkg.Notice{percent: 0, status: "", finished: false, code: 0}
+    select {
+        notice := <-notices {
+            << StubWait{kind: 2, event: empty_ev, notice: notice}
+        }
+        event := <-events {
+            << StubWait{kind: 1, event: event, notice: empty_n}
+        }
+    }
+    << StubWait{kind: 0, event: empty_ev, notice: empty_n}
+}
+
+fn stub_try_load_icon(ctx &draw.Context, png &string, out $&[]draw.Image) {
+    if png.len == 0 { << }
+    decoded := ctx.image_encoded(png) >>> (err) { << }
+    if decoded.width > 0 && decoded.height > 0 {
+        out.push(decoded)
+    }
+}
+
+fn stub_scene(events chan ui.Event, env &setuppkg.Envelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
+    $ready := ui.Event{kind: ui.EV_NONE, window_id: 0, menu_id: "", width: 0, height: 0}
+    while ready.kind != ui.EV_CANVAS_READY {
+        ready = <-events
+        if ready.kind == ui.EV_WINDOW_FAILED { >> errors.new("setup window failed to initialize") }
+        if ready.kind == ui.EV_EXIT || ready.kind == ui.EV_CLOSED { << 0 }
+    }
+    identity := ui.canvas_of(&ready) >>>
+    ctx := draw.context_of(&ready) >>>
+    base_h := stub_base_height()
+    $window := ui.Window{
+        id: identity.window_id,
+        generation: identity.generation,
+        title: "",
+        width: 580,
+        height: base_h,
+        content_kind: ui.CONTENT_DRAW,
+        content_backend_id: identity.canvas_id,
+        closed: 0
+    }
+    window.content_command("input_enabled\t1") >>>
+    window.content_command("pan_enabled\t0") >>>
+
+    $icon_imgs := []draw.Image{}
+    stub_try_load_icon(&ctx, &env.icon_png, $&icon_imgs)
+
+    rgb := setuppkg.parse_hex_color(&env.manifest.accent)
+    accent := draw.rgb(rgb[0], rgb[1], rgb[2])
+    $state := StubState{
+        env: setuppkg.clone_envelope(env),
+        accent: accent,
+        target: target_dir,
+        self_exe: self_exe,
+        version: env.manifest.version + "",
+        platform: setuppkg.detect_host_platform(),
+        all_users: all_users,
+        auto_start: auto_start,
+        modify_env: modify_env,
+        do_shortcuts: do_shortcuts,
+        phase: STUB_READY,
+        show_status: false,
+        show_progress: false,
+        progress: 0,
+        status_heading: "Ready",
+        status_text: env.manifest.name + " will be installed in the directory above.",
+        badge_override: "",
+        path_focused: false,
+        path_invalid: false,
+        hovered: HIT_NONE,
+        pressed: HIT_NONE,
+        cursor: ui.CURSOR_DEFAULT,
+        width: 580.0,
+        height: f64(base_h),
+        done: false,
+        icon_imgs: icon_imgs,
+        has_browse_req: false,
+        browse_req: ui.Request{id: 0, window_id: 0, canvas_id: 0, generation: 0, kind: 0},
+        notices: chan setuppkg.Notice{cap: 64},
+        window: window,
+        identity: identity
+    }
+
+    if state.auto_start {
+        state.begin_install()
+    }
+    _ := state.render(&ctx)
+
+    while !state.done {
+        w := stub_wait(events, state.notices)
+        if w.kind == 2 {
+            state.handle_notice(&w.notice)
+        } else if w.kind == 1 {
+            state.handle_event(&w.event)
+            $burst := 0
+            while !state.done && burst < 64 {
+                pending := ui.poll_chan(events)
+                if pending.kind == ui.EV_NONE { <- }
+                state.handle_event(&pending)
+                burst += 1
+            }
+        }
+        $more := true
+        while more && !state.done {
+            select {
+                notice := <-state.notices {
+                    state.handle_notice(&notice)
+                }
+                else {
+                    more = false
+                }
+            }
+        }
+        if !state.done {
+            _ := state.render(&ctx)
+        }
+    }
+
+    if state.has_browse_req {
+        _ := state.browse_req.cancel()
+        state.has_browse_req = false
+    }
+    if state.icon_imgs.len > 0 {
+        _ := state.icon_imgs[0].dispose()
+        state.icon_imgs = []draw.Image{}
+    }
+    << 0
+}
+
+fn stub_scene_worker(events chan ui.Event, env setuppkg.Envelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool, results chan int) {
+    stub_scene(events, &env, target_dir, self_exe, all_users, auto_start, modify_env, do_shortcuts) >>> (err) {
+        eprintln("xu-setup: " + err.msg())
+        results <- 1
+        ui.native_accept_close() >>> (ignored) { << }
+        <<
+    }
+    results <- 0
+}
+
+fn launch_stub_gui(env &setuppkg.Envelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
+    $app := ui.new_app()
+    height := stub_base_height()
+    win_title := env.manifest.name + " Setup"
+    $window := app.open_content_window(ui.WindowOpts{title: win_title, width: 580, height: height}, ui.CONTENT_DRAW) >>> (err) {
+        eprintln("xu-setup: Could not open the setup wizard: " + err.msg())
+        << 1
+    }
+    window.command("minsize\t540\t" + str(height)) >>> (err) { << 1 }
+    results := chan int{cap: 1}
+    xu stub_scene_worker(app.event_ch, setuppkg.clone_envelope(env), target_dir, self_exe, all_users, auto_start, modify_env, do_shortcuts, results)
+    code := app.run() >>> (err) {
+        eprintln("xu-setup: " + err.msg())
+        << 1
+    }
+    if code != 0 { << code }
+    << <-results
+}

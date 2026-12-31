@@ -25,6 +25,7 @@ import argparse
 import os
 import platform
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -295,6 +296,16 @@ def resolve_macos_cfg(args: argparse.Namespace) -> tuple[pathlib.Path, dict, pat
     return xu_src, cfg, www
 
 
+SETUP_PROJECT_DIRS = (
+    (ROOT / "src" / "cmd" / "setup").resolve(),
+    (ROOT / "src" / "cmd" / "setup-stub").resolve(),
+)
+
+
+def is_setup_project_src(xu_src: pathlib.Path | None) -> bool:
+    return xu_src is not None and xu_src.resolve().parent in SETUP_PROJECT_DIRS
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", choices=sorted(APPS), default="open")
@@ -328,11 +339,19 @@ def main() -> None:
     ap.add_argument("--package-payload", type=pathlib.Path, help="XUPACK02 universal package envelope to embed in a signed Mach-O section")
     ap.add_argument("--webview", action="store_true", help="force WebKit host plugin")
     ap.add_argument("--no-webview", action="store_true", help="force shell-only host (no WebKit)")
+    ap.add_argument(
+        "--opt-size",
+        action="store_true",
+        help="optimize for binary size (--size-aggressive, -Osize/-Os, dead_strip, strip -x)",
+    )
     args = ap.parse_args()
     arch = args.arch or host_arch()
     triple = apple_triple(arch)
     xu_target = ARCH_XU[arch]
     xu_src, cfg, www = resolve_macos_cfg(args)
+    opt_size = args.opt_size or is_setup_project_src(xu_src)
+    swift_opt = "-Osize" if opt_size else "-O"
+    c_opt = "-Os" if opt_size else "-O2"
     out = args.output or pathlib.Path(cfg["out_default"])
     if www is not None and not www.is_absolute():
         www = ROOT / www
@@ -342,18 +361,18 @@ def main() -> None:
         td = pathlib.Path(td0)
         xuobj = td / "app.xuobj"
         xu_o = td / "app.o"
-        run_product_compiler(
-            xu,
-            [
-                "build",
-                str(xu_src.parent if xu_src.name == "main.xu" and (xu_src.parent / "xu.xun").is_file() else xu_src),
-                "--target",
-                xu_target,
-                "--emit-obj",
-                "-o",
-                str(xuobj),
-            ],
-        )
+        build_args = [
+            "build",
+            str(xu_src.parent if xu_src.name == "main.xu" and (xu_src.parent / "xu.xun").is_file() else xu_src),
+            "--target",
+            xu_target,
+            "--emit-obj",
+            "-o",
+            str(xuobj),
+        ]
+        if opt_size:
+            build_args.append("--size-aggressive")
+        run_product_compiler(xu, build_args)
         subprocess.check_call(
             [sys.executable, str(XUOBJ_TO_O), str(xuobj), str(xu_o)],
             cwd=str(ROOT),
@@ -371,7 +390,7 @@ def main() -> None:
             triple,
             "-parse-as-library",
             "-c",
-            "-O",
+            swift_opt,
             "-D",
             "XU_UI_STATIC",
             "-module-name",
@@ -394,7 +413,7 @@ def main() -> None:
                     triple,
                     "-parse-as-library",
                     "-c",
-                    "-O",
+                    swift_opt,
                     "-D",
                     "XU_UI_STATIC",
                     "-module-name",
@@ -411,8 +430,8 @@ def main() -> None:
         pack_assets_o = td / "xu_pack_assets.o"
         pack_assets_weak_o = td / "xu_pack_assets_weak.o"
         mem_o = td / "xu_ui_mem.o"
-        clang_c = ["clang", "-target", triple, "-c", "-O2", "-Isrc/ui/host"]
-        clang_cxx = ["clang++", "-std=c++17", "-target", triple, "-c", "-O2", "-Isrc/ui/host"]
+        clang_c = ["clang", "-target", triple, "-c", c_opt, "-Isrc/ui/host"]
+        clang_cxx = ["clang++", "-std=c++17", "-target", triple, "-c", c_opt, "-Isrc/ui/host"]
         for src, dst in (
             (ROOT / "src/ui/host/xu_pack_assets.c", pack_assets_o),
             (ROOT / "src/ui/host/xu_pack_assets_weak.c", pack_assets_weak_o),
@@ -485,7 +504,7 @@ def main() -> None:
             "swiftc",
             "-target",
             triple,
-            "-O",
+            swift_opt,
             "-o",
             str(out),
             str(shim_o),
@@ -501,6 +520,8 @@ def main() -> None:
         link.extend(["-Xlinker", "-force_load", "-Xlinker", str(host_a)])
         # Prefer host's strong _xu_ui_host_run over Xu weak stub.
         link.extend(["-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup"])
+        if opt_size:
+            link.extend(["-Xlinker", "-dead_strip"])
         if args.offline_payload is not None:
             link.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__XU_SDK",
                          "-Xlinker", "__archive", "-Xlinker", str(args.offline_payload.resolve(strict=True))])
@@ -508,6 +529,11 @@ def main() -> None:
             link.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__XU_PKG",
                          "-Xlinker", "__package", "-Xlinker", str(args.package_payload.resolve(strict=True))])
         subprocess.check_call(link, cwd=str(ROOT))
+        if opt_size:
+            if shutil.which("strip"):
+                subprocess.check_call(["strip", "-x", str(out)])
+            if shutil.which("codesign"):
+                subprocess.check_call(["codesign", "--force", "--sign", "-", str(out)])
 
     print("ship:", out, out.stat().st_size, "bytes", f"arch={arch}", f"target={xu_target}")
     print("run:", out)

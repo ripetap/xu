@@ -1,5 +1,6 @@
 @main
 
+#internal/setuppkg
 #ui
 #ui/draw
 #ui/layout
@@ -33,7 +34,7 @@ struct SetupBrand {
     add_to_path bool
     shortcuts bool
     app_bundle string
-    env PkgEnvelope
+    env setuppkg.Envelope
     modify_env bool
     do_shortcuts bool
 }
@@ -51,83 +52,14 @@ fn default_sdk_brand() SetupBrand {
         add_to_path: true,
         shortcuts: false,
         app_bundle: "",
-        env: empty_pkg_envelope(),
+        env: setuppkg.empty_envelope(),
         modify_env: true,
         do_shortcuts: false
     }
 }
 
-fn pkg_clone_manifest(m &PkgManifest) PkgManifest {
-    $files := []PkgFileEntry{}
-    for i in 0:m.files.len {
-        files.push(PkgFileEntry{src: m.files[i].src + "", dst: m.files[i].dst + "", exec: m.files[i].exec})
-    }
-    $bins := []string{}
-    for i in 0:m.bins.len { bins.push(m.bins[i] + "") }
-    $env_list := []PkgEnvEntry{}
-    for i in 0:m.env.len {
-        env_list.push(PkgEnvEntry{key: m.env[i].key + "", val: m.env[i].val + ""})
-    }
-    << PkgManifest{
-        name: m.name + "",
-        id: m.id + "",
-        version: m.version + "",
-        publisher: m.publisher + "",
-        description: m.description + "",
-        homepage: m.homepage + "",
-        license_file: m.license_file + "",
-        license_text: m.license_text + "",
-        icon_file: m.icon_file + "",
-        accent: m.accent + "",
-        target: m.target + "",
-        format: m.format + "",
-        compression: m.compression + "",
-        compression_level: m.compression_level,
-        source: m.source + "",
-        files: files,
-        app_bundle: m.app_bundle + "",
-        bins: bins,
-        path_dir: m.path_dir + "",
-        path_dir_set: m.path_dir_set,
-        add_to_path: m.add_to_path,
-        shortcuts: m.shortcuts,
-        desktop_shortcut: m.desktop_shortcut,
-        terminal: m.terminal,
-        app_category: m.app_category + "",
-        env: env_list,
-        prefix_macos: m.prefix_macos + "",
-        prefix_linux: m.prefix_linux + "",
-        prefix_windows_user: m.prefix_windows_user + "",
-        prefix_windows_system: m.prefix_windows_system + "",
-        payload_sha256: m.payload_sha256 + "",
-        payload_raw_size: m.payload_raw_size,
-        payload_compressed_size: m.payload_compressed_size,
-        file_count: m.file_count,
-        created_by: m.created_by + ""
-    }
-}
-
-fn pkg_clone_envelope(e &PkgEnvelope) PkgEnvelope {
-    << PkgEnvelope{
-        found: e.found,
-        kind: e.kind + "",
-        manifest: pkg_clone_manifest(&e.manifest),
-        manifest_raw: e.manifest_raw + "",
-        icon_png: e.icon_png + "",
-        payload_path: e.payload_path + "",
-        payload_offset: e.payload_offset,
-        payload_len: e.payload_len,
-        icon_offset: e.icon_offset,
-        icon_len: e.icon_len,
-        manifest_offset: e.manifest_offset,
-        manifest_len: e.manifest_len,
-        stub_len: e.stub_len,
-        section_base: e.section_base
-    }
-}
-
-fn pkg_brand_from_envelope(env &PkgEnvelope, modify_env bool, do_shortcuts bool) SetupBrand {
-    rgb := pkg_parse_hex_color(&env.manifest.accent)
+fn pkg_brand_from_envelope(env &setuppkg.Envelope, modify_env bool, do_shortcuts bool) SetupBrand {
+    rgb := setuppkg.parse_hex_color(&env.manifest.accent)
     $desc := env.manifest.description + ""
     if desc.len == 0 { desc = env.manifest.name + " v" + env.manifest.version }
     << SetupBrand{
@@ -142,7 +74,7 @@ fn pkg_brand_from_envelope(env &PkgEnvelope, modify_env bool, do_shortcuts bool)
         add_to_path: env.manifest.add_to_path,
         shortcuts: env.manifest.shortcuts,
         app_bundle: env.manifest.app_bundle + "",
-        env: pkg_clone_envelope(env),
+        env: setuppkg.clone_envelope(env),
         modify_env: modify_env,
         do_shortcuts: do_shortcuts
     }
@@ -228,13 +160,13 @@ struct SetupModel {
     self_exe string
     version string
     brand SetupBrand
-    notices chan SetupNotice
+    notices chan setuppkg.Notice
 }
 
 struct SetupStep {
     kind int
     event ui.Event
-    notice SetupNotice
+    notice setuppkg.Notice
 }
 
 fn setup_mono_family() string {
@@ -458,7 +390,7 @@ fn setup_existing_parent(raw &string) string {
         cur = filepath.abs(&cur) >>> (err) { << "" }
     }
     while cur.len > 0 {
-        if is_dir(&cur) { << cur }
+        if setuppkg.is_dir(&cur) { << cur }
         parent := filepath.dir(&cur)
         if parent.len == 0 || parent == cur { <- }
         cur = parent + ""
@@ -575,7 +507,7 @@ fn (m $&SetupModel) apply_stage_states(screen $&widgets.Screen, percent int, fin
 
 fn (m $&SetupModel) sync_ready_copy(screen $&widgets.Screen, target &string, update_actions bool) int {
     $installed := false
-    if m.brand.is_app { installed = setup_has_installed_app(target, &m.brand.app_id) }
+    if m.brand.is_app { installed = setuppkg.has_installed_app(target, &m.brand.app_id) }
     else { installed = setup_has_sdk(target) }
     $title := "Install " + m.brand.name
     $subtitle := m.brand.description + ""
@@ -684,7 +616,7 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
     screen.add_child(brand_row, logo_id) >>>
 
     $installed := false
-    if brand.is_app { installed = setup_has_installed_app(&launch.target, &brand.app_id) }
+    if brand.is_app { installed = setuppkg.has_installed_app(&launch.target, &brand.app_id) }
     else { installed = setup_has_sdk(&launch.target) }
     $title := "Install " + brand.name
     $subtitle := brand.description + ""
@@ -871,7 +803,7 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
     screen.set_container_alignment(footer_band, layout.MAIN_SPACE_BETWEEN, layout.CROSS_CENTER) >>>
     screen.add_child(root, footer_band) >>>
 
-    version_label_id := screen.label("v" + launch.version + "  -  " + detect_host_platform(), 12.0, true) >>>
+    version_label_id := screen.label("v" + launch.version + "  -  " + setuppkg.detect_host_platform(), 12.0, true) >>>
     footer_meta_style := setup_label_style(&styles, 12.0, 400, draw.rgb(139,139,150))
     screen.set_control_style(version_label_id, &footer_meta_style) >>>
     screen.add_child(footer_band, version_label_id) >>>
@@ -890,7 +822,7 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
     esc_binding := widgets.shortcut_binding(SETUP_CMD_CANCEL, ui.KEY_ESCAPE, 0)
     screen.bind_shortcut(&esc_binding) >>>
 
-    notices := chan SetupNotice{cap: 64}
+    notices := chan setuppkg.Notice{cap: 64}
     << SetupModel{
         current_id: current_id,
         every_id: every_id,
@@ -1023,7 +955,7 @@ fn (m $&SetupModel) handle_request(screen $&widgets.Screen, event &ui.Event) boo
 fn (m $&SetupModel) scope(screen $&widgets.Screen, all_users bool) int {
     if m.state == SETUP_INSTALLING || m.state == SETUP_COMPLETE { << 0 }
     $target := ""
-    if m.brand.is_app { target = pkg_default_prefix(&m.brand.env.manifest, all_users) }
+    if m.brand.is_app { target = setuppkg.default_prefix(&m.brand.env.manifest, all_users) }
     else { target = setup_scope_root(all_users) >>> }
     m.all_users = all_users
     screen.set_toggle_value(m.current_id, !all_users) >>>
@@ -1069,17 +1001,17 @@ fn (m $&SetupModel) start(screen $&widgets.Screen) int {
     screen.set_text(m.status_label_id, "Installing") >>>
     $prep_msg := "Preparing SDK files..."
     if m.brand.is_app { prep_msg = "Preparing " + m.brand.name + " files..." }
-    preparing := SetupNotice{percent: 10,status: prep_msg,finished: false,code: 0}
+    preparing := setuppkg.Notice{percent: 10, status: prep_msg, finished: false, code: 0}
     m.notice(screen, &preparing) >>>
     if m.brand.is_app {
-        xu setup_pkg_install_worker(pkg_clone_envelope(&m.brand.env), m.target + "", m.self_exe + "", m.notices, m.all_users, m.brand.modify_env, m.brand.do_shortcuts)
+        xu setup_pkg_install_worker(setuppkg.clone_envelope(&m.brand.env), m.target + "", m.self_exe + "", m.notices, m.all_users, m.brand.modify_env, m.brand.do_shortcuts)
     } else {
         xu setup_install_worker(m.target + "", m.self_exe + "", m.version + "", m.notices, m.all_users)
     }
     << 0
 }
 
-fn (m $&SetupModel) notice(screen $&widgets.Screen, notice &SetupNotice) int {
+fn (m $&SetupModel) notice(screen $&widgets.Screen, notice &setuppkg.Notice) int {
     screen.set_number_value(m.progress_id, f64(notice.percent) / 100.0) >>>
     screen.set_value(m.details_id, notice.status + "") >>>
     screen.set_text(m.percent_label_id, str(notice.percent) + "%") >>>
@@ -1179,9 +1111,9 @@ fn setup_dispatcher(model &SetupModel, screen &widgets.Screen) widgets.ActionDis
     << dispatcher
 }
 
-fn setup_wait_step(events chan ui.Event, notices chan SetupNotice, deadline time.Instant) SetupStep {
+fn setup_wait_step(events chan ui.Event, notices chan setuppkg.Notice, deadline time.Instant) SetupStep {
     empty_ev := ui.Event{kind: ui.EV_NONE,window_id: 0,menu_id: "",width: 0,height: 0}
-    empty_notice := SetupNotice{percent: 0,status: "",finished: false,code: 0}
+    empty_notice := setuppkg.Notice{percent: 0,status: "",finished: false,code: 0}
     if deadline.is_zero() {
         select {
             notice := <-notices {
@@ -1215,7 +1147,7 @@ fn setup_wait_step(events chan ui.Event, notices chan SetupNotice, deadline time
     << SetupStep{kind: 0,event: empty_ev,notice: empty_notice}
 }
 
-fn setup_process_notice(screen $&widgets.Screen, model $&SetupModel, notice &SetupNotice) int {
+fn setup_process_notice(screen $&widgets.Screen, model $&SetupModel, notice &setuppkg.Notice) int {
     if notice.finished && notice.code == 2 {
         screen.close() >>>
         << 0
@@ -1331,7 +1263,7 @@ fn launch_gui_installer(target_dir string, platform string, self_exe string, req
     }
 }
 
-fn launch_pkg_gui_installer(env &PkgEnvelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
+fn launch_pkg_gui_installer(env &setuppkg.Envelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
     brand := pkg_brand_from_envelope(env, modify_env, do_shortcuts)
     << setup_launch_widgets(SetupLaunch{target: target_dir,self_exe: self_exe,version: env.manifest.version + "",all_users: all_users,auto_start: auto_start,brand: brand}) >>> (err) {
         eprintln("xu-setup: Could not open the setup wizard: " + err.msg())

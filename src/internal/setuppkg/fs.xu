@@ -1,0 +1,348 @@
+@internal/setuppkg
+
+#errors
+#internal/toolpath
+#os
+#os/exec
+#path/filepath
+#strings
+#time
+
+pub struct ArchiveSlice {
+    pub start int
+    pub length int
+}
+
+pub struct Notice {
+    pub percent int
+    pub status string
+    pub finished bool
+    pub code int
+}
+
+pub struct Reporter {
+    pub notices chan Notice
+    pub enabled bool
+}
+
+pub fn (r &Reporter) send(percent int, status string) {
+    if !r.enabled { << }
+    r.notices <- Notice{percent: percent, status: status, finished: false, code: 0}
+}
+
+pub fn setup_arch() string {
+    if const @target_arch == "loong64" {
+        << "loongarch64"
+    }
+    << @target_arch
+}
+
+pub fn detect_host_platform() string {
+    os_code := xu_target_os()
+    $os_name := "unknown"
+    if os_code == 0 { os_name = "macos" }
+    else if os_code == 1 { os_name = "linux" }
+    else if os_code == 2 { os_name = "windows" }
+    << os_name + "-" + setup_arch()
+}
+
+pub fn path_exists(p &string) bool {
+    os_stat(p + "") >>> (err) {
+        << false
+    }
+    << true
+}
+
+pub fn is_dir(p &string) bool {
+    info := os_stat(p + "") >>> (err) {
+        << false
+    }
+    << info.is_dir
+}
+
+pub fn mkdir_all(dir &string) bool {
+    os.mkdir_all(dir + "") >>> (err) { << false }
+    << true
+}
+
+pub fn chmod_quiet(path &string, mode int) {
+    os.chmod(path + "", mode) >>> (err) { << }
+}
+
+pub fn remove_all_quiet(dir &string) {
+    os.remove_all(dir + "") >>> (err) { << }
+}
+
+pub fn remove_file_quiet(path &string) {
+    os.remove(path + "") >>> (err) { << }
+}
+
+pub fn write_file_ok(path &string, content &string) bool {
+    write_file(path + "", content + "") >>> (err) { << false }
+    << true
+}
+
+pub fn read_file_quiet(path &string) string {
+    << read_file(path + "") >>> (err) { << "" }
+}
+
+pub fn close_fd(fd int) {
+    os_fd_close(fd) >>> (err) { << }
+}
+
+pub fn split_lines(s string) []string {
+    $lines := []string{}
+    $start := 0
+    for i in 0:s.len {
+        if s[i] == 10 {
+            $end := i
+            if end > start && s[end - 1] == 13 {
+                end = end - 1
+            }
+            lines.push(s[start:end])
+            start = i + 1
+        }
+    }
+    if start < s.len {
+        lines.push(s[start:s.len])
+    }
+    << lines
+}
+
+pub fn trim(s string) string {
+    $start := 0
+    while start < s.len {
+        b := s[start]
+        if b == 32 || b == 9 || b == 10 || b == 13 { start = start + 1 }
+        else { <- }
+    }
+    $end := s.len
+    while end > start {
+        b := s[end - 1]
+        if b == 32 || b == 9 || b == 10 || b == 13 { end = end - 1 }
+        else { <- }
+    }
+    << s[start:end]
+}
+
+pub fn has_prefix_val(s &string, p string) bool {
+    if s.len < p.len { << false }
+    << s[0:p.len] == p
+}
+
+pub fn run_cmd_quiet(cmd &exec.Cmd) bool {
+    cmd.output() >>> (err) {
+        eprintln("xu-setup: " + cmd.path + ": " + err.msg())
+        << false
+    }
+    << true
+}
+
+pub fn try_run_cmd_status(cmd &exec.Cmd) string {
+    _ := cmd.combined_output() >>> (err) { << err.msg() }
+    << ""
+}
+
+pub fn try_cmd_combined(cmd &exec.Cmd, ok_out $&bool) string {
+    res := cmd.combined_output() >>> (err) {
+        *ok_out = false
+        << ""
+    }
+    *ok_out = true
+    << res
+}
+
+pub fn path_within(parent string, candidate string) bool {
+    $p := filepath.clean(&parent)
+    $c := filepath.clean(&candidate)
+    if xu_target_os() == 2 {
+        p = strings.to_lower(&p)
+        c = strings.to_lower(&c)
+    }
+    if c == p { << true }
+    if c.len <= p.len || !has_prefix_val(&c, p + "") { << false }
+    << os.is_path_separator(c[p.len])
+}
+
+pub fn win_path_norm_seg(s string) string {
+    $t := trim(s)
+    if t.len >= 2 && t[0] == 34 && t[t.len - 1] == 34 {
+        t = t[1:t.len - 1]
+    }
+    while t.len > 3 && (t[t.len - 1] == 92 || t[t.len - 1] == 47) {
+        t = t[0:t.len - 1]
+    }
+    << strings.to_lower(&t)
+}
+
+pub fn win_path_contains_dir(path_val &string, dir &string) bool {
+    target := win_path_norm_seg(dir + "")
+    parts := strings.split(path_val, ";")
+    for i in 0:parts.len {
+        if win_path_norm_seg(parts[i] + "") == target {
+            << true
+        }
+    }
+    << false
+}
+
+pub fn shell_dquote_escape(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        c := s[i] & 255
+        if c == 34 || c == 92 || c == 36 || c == 96 {
+            out = out + "\\" + s[i:i + 1]
+        } else {
+            out = out + s[i:i + 1]
+        }
+    }
+    << out
+}
+
+pub fn upsert_snippet_block(content &string, start_marker string, end_marker string, block string) string {
+    s_idx := strings.index_of(content, start_marker + "")
+    if s_idx >= 0 {
+        rest := content[s_idx:content.len]
+        e_rel := strings.index_of(&rest, end_marker + "")
+        if e_rel >= 0 {
+            $end_pos := s_idx + e_rel + end_marker.len
+            if end_pos < content.len && content[end_pos] == 10 {
+                end_pos = end_pos + 1
+            }
+            $start_pos := s_idx
+            if start_pos > 0 && content[start_pos - 1] == 10 {
+                start_pos = start_pos - 1
+            }
+            << content[0:start_pos] + block + content[end_pos:content.len]
+        }
+    }
+    << *content + block
+}
+
+pub fn remove_snippet_block(content &string, start_marker string, end_marker string) string {
+    s_idx := strings.index_of(content, start_marker + "")
+    if s_idx < 0 { << *content + "" }
+    rest := content[s_idx:content.len]
+    e_rel := strings.index_of(&rest, end_marker + "")
+    if e_rel < 0 { << *content + "" }
+    $end_pos := s_idx + e_rel + end_marker.len
+    if end_pos < content.len && content[end_pos] == 10 {
+        end_pos = end_pos + 1
+    }
+    $start_pos := s_idx
+    if start_pos > 0 && content[start_pos - 1] == 10 {
+        start_pos = start_pos - 1
+    }
+    << content[0:start_pos] + content[end_pos:content.len]
+}
+
+pub fn macho_uint(data &string, offset int, width int) int {
+    $value := 0
+    for i in 0:width {
+        value = value | ((data[offset + i] & 255) << (8 * i))
+    }
+    << value
+}
+
+pub fn trailing_xupack01(fd int, file_sz int) ArchiveSlice {
+    os_fd_seek(fd, file_sz - 24, 0) >>> (err) { << ArchiveSlice{start: 0, length: -1} }
+    tail := os_fd_read(fd, 24) >>> (err) { << ArchiveSlice{start: 0, length: -1} }
+    if tail.len != 24 { << ArchiveSlice{start: 0, length: -1} }
+    if tail[16:24] != "XUPACK01" { << ArchiveSlice{start: 0, length: 0} }
+
+    len_str := trim(tail[0:16])
+    $length := 0
+    for i in 0:len_str.len {
+        digit := len_str[i]
+        if digit < 48 || digit > 57 { << ArchiveSlice{start: 0, length: -1} }
+        length = length * 10 + digit - 48
+    }
+    if length <= 0 || length > file_sz - 24 { << ArchiveSlice{start: 0, length: -1} }
+    << ArchiveSlice{start: file_sz - 24 - length, length: length}
+}
+
+pub fn format_bytes(n int) string {
+    if n < 1024 { << str(n) + " B" }
+    if n < 1048576 {
+        kb10 := (n * 10 + 512) / 1024
+        << str(kb10 / 10) + "." + str(kb10 % 10) + " KB"
+    }
+    mb10 := (n * 10 + 524288) / 1048576
+    << str(mb10 / 10) + "." + str(mb10 % 10) + " MB"
+}
+
+pub fn format_ratio(raw int, compressed int) string {
+    if raw <= 0 { << format_bytes(compressed) }
+    saved_x10 := ((raw - compressed) * 1000) / raw
+    if saved_x10 >= 0 {
+        << format_bytes(raw) + " -> " + format_bytes(compressed) + " (saved " + str(saved_x10 / 10) + "." + str(saved_x10 % 10) + "%)"
+    }
+    grew_x10 := 0 - saved_x10
+    << format_bytes(raw) + " -> " + format_bytes(compressed) + " (+" + str(grew_x10 / 10) + "." + str(grew_x10 % 10) + "%)"
+}
+
+pub fn resolve_self_exe(argv0 string) string {
+    looked := exec.look_path(argv0 + "") >>> (err) { << argv0 + "" }
+    actual := toolpath.real_path(&looked) >>> (err) { << looked + "" }
+    << actual
+}
+
+fn move_directory(source &string, destination &string) int {
+    if xu_target_os() == 2 {
+        $attempt := 0
+        while attempt < 8 {
+            os.rename(source + "", destination + "") >>> (err) {
+                attempt = attempt + 1
+                if attempt >= 8 { >> errors.new("cannot move directory " + *source + ": " + err.msg()) }
+                time.sleep(100000000)
+                ->
+            }
+            << 0
+        }
+        << 0
+    }
+    info := os.stat(source + "") >>>
+    mode := info.mode & 511
+    changed := (mode & 448) != 448
+    if changed {
+        os.chmod(source + "", mode | 448) >>> (permission_error) {
+            os.rename(source + "", destination + "") >>> (rename_error) {
+                >> errors.new("cannot move directory " + *source + ": " + rename_error.msg())
+            }
+            << 0
+        }
+    }
+    os.rename(source + "", destination + "") >>> (err) {
+        if changed {
+            os.chmod(source + "", mode) >>> (cleanup) { >> errors.new(err.msg() + "; restore directory mode: " + cleanup.msg()) }
+        }
+        >> errors.new("cannot move directory " + *source + ": " + err.msg())
+    }
+    if changed {
+        os.chmod(destination + "", mode) >>> (err) {
+            os.rename(destination + "", source + "") >>> (restore_error) {
+                >> errors.new(err.msg() + "; directory retained at " + *destination + ": " + restore_error.msg())
+            }
+            os.chmod(source + "", mode) >>> (cleanup) { >> errors.new(err.msg() + "; restore directory mode: " + cleanup.msg()) }
+            >> err
+        }
+    }
+    << 0
+}
+
+pub fn commit_install(stage &string, target &string, backup &string) int {
+    if !os.is_dir(stage + "") { >> errors.new("installation stage is missing") }
+    if path_exists(backup) { >> errors.new("backup path already exists") }
+    had_target := path_exists(target)
+    if had_target { move_directory(target, backup) >>> }
+    move_directory(stage, target) >>> (err) {
+        if had_target {
+            move_directory(backup, target) >>> (restore_error) {
+                >> errors.new("replacement failed: " + err.msg() + "; restore failed: " + restore_error.msg() +
+                              "; original retained at " + *backup)
+            }
+        }
+        >> errors.new("replacement failed; original installation preserved: " + err.msg())
+    }
+    << 0
+}

@@ -1,0 +1,189 @@
+@internal/setuppkg
+
+#archive/tar
+#archive/zip
+#compress/gzip
+#compress/zstd
+#crypto/sha256
+#errors
+#os
+#path/filepath
+
+pub const MAX_ARCHIVE_BYTES = 536870912
+pub const MAX_ENTRIES = 100000
+
+pub fn safe_extract_path(dest &string, raw_name &string) string {
+    $name := raw_name + ""
+    while name.len > 0 && (name[name.len - 1] & 255) == 47 {
+        name = name[0:name.len - 1]
+    }
+    if name.len == 0 || name == "." { << "" }
+    if !is_safe_rel_path(&name) {
+        >> errors.new("unsafe archive path: " + *raw_name)
+    }
+    clean := filepath.clean(&name)
+    << dest + "/" + clean
+}
+
+pub fn extract_tar_bytes(plain &string, dest_dir &string) []string {
+    $reader := tar.new_reader(plain)
+    $total_bytes := 0
+    $paths := []string{}
+    for count in 0:MAX_ENTRIES {
+        entry := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << paths }
+            >> err
+        }
+        rel := clean_rel_path(&entry.name)
+        if rel.len == 0 || rel == "." { -> }
+        if entry.typeflag == tar.TYPE_DIR {
+            full := safe_extract_path(dest_dir, &rel) >>>
+            if full.len == 0 { -> }
+            os.mkdir_all(full + "") >>>
+            if xu_target_os() != 2 {
+                $dm := entry.mode & 511
+                if dm == 0 { dm = 493 }
+                os.chmod(full, dm | 448) >>>
+            }
+            paths.push(rel)
+        } else if entry.typeflag == tar.TYPE_SYMLINK {
+            if !is_safe_symlink_target(&rel, &entry.linkname) {
+                >> errors.new("unsafe symlink in archive: " + rel + " -> " + entry.linkname)
+            }
+            full := safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            remove_file_quiet(&full)
+            os.symlink(entry.linkname + "", full) >>>
+            paths.push(rel)
+        } else if entry.typeflag == 0 || entry.typeflag == tar.TYPE_REG {
+            if entry.body.len < 0 || entry.body.len > MAX_ARCHIVE_BYTES - total_bytes {
+                >> errors.new("archive exceeds decompressed byte limit")
+            }
+            total_bytes += entry.body.len
+            full := safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            os.write(full + "", entry.body + "") >>>
+            if xu_target_os() != 2 {
+                $fm := entry.mode & 511
+                if fm == 0 { fm = 420 }
+                os.chmod(full, fm) >>>
+            }
+            paths.push(rel)
+        } else {
+            >> errors.new("unsupported tar entry type in archive: " + rel)
+        }
+    }
+    >> errors.new("too many entries in archive")
+}
+
+pub fn extract_zip_bytes(data &string, dest_dir &string) []string {
+    zip.comment(data) >>>
+    $reader := zip.new_reader(data)
+    $total_bytes := 0
+    $paths := []string{}
+    for count in 0:MAX_ENTRIES {
+        entry := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << paths }
+            >> err
+        }
+        rel := clean_rel_path(&entry.name)
+        if rel.len == 0 || rel == "." { -> }
+        ftype := entry.mode & 61440
+        if ftype == 40960 {
+            target := entry.body + ""
+            if !is_safe_symlink_target(&rel, &target) {
+                >> errors.new("unsafe symlink in ZIP archive: " + rel + " -> " + target)
+            }
+            full := safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            remove_file_quiet(&full)
+            os.symlink(target, full) >>>
+            paths.push(rel)
+        } else if entry.is_dir() || ftype == 16384 {
+            full := safe_extract_path(dest_dir, &rel) >>>
+            if full.len == 0 { -> }
+            os.mkdir_all(full) >>>
+            paths.push(rel)
+        } else if ftype == 0 || ftype == 32768 {
+            if entry.body.len < 0 || entry.body.len > MAX_ARCHIVE_BYTES - total_bytes {
+                >> errors.new("archive exceeds decompressed byte limit")
+            }
+            total_bytes += entry.body.len
+            full := safe_extract_path(dest_dir, &rel) >>>
+            os.mkdir_all(filepath.dir(&full)) >>>
+            os.write(full + "", entry.body + "") >>>
+            if xu_target_os() != 2 {
+                $fm := entry.mode & 511
+                if fm == 0 { fm = 420 }
+                os.chmod(full, fm) >>>
+            }
+            paths.push(rel)
+        } else {
+            >> errors.new("unsupported ZIP entry type: " + rel)
+        }
+    }
+    >> errors.new("too many entries in ZIP archive")
+}
+
+pub fn decompress_to_tar(data &string, compression &string) string {
+    algo := normalize_compression(compression) >>>
+    if algo == "zstd" {
+        << zstd.decompress_limit(data, MAX_ARCHIVE_BYTES, zstd.DEFAULT_MAX_WINDOW) >>>
+    }
+    if algo == "gzip" {
+        << gzip.decompress_limit(data, MAX_ARCHIVE_BYTES) >>>
+    }
+    if algo == "none" {
+        << data + ""
+    }
+    >> errors.new("expected tar-based compression, got zip")
+}
+
+pub fn verify_and_extract(data &string, compression &string, dest_dir &string, expected_sha256 &string) []string {
+    if expected_sha256.len > 0 {
+        actual := sha256.sum256(data + "")
+        if actual != *expected_sha256 {
+            >> errors.new("payload SHA-256 mismatch (expected " + *expected_sha256 + ", got " + actual + ")")
+        }
+    }
+    algo := normalize_compression(compression) >>>
+    if algo == "zip" {
+        << extract_zip_bytes(data, dest_dir) >>>
+    }
+    plain := decompress_to_tar(data, &algo) >>>
+    << extract_tar_bytes(&plain, dest_dir) >>>
+}
+
+pub fn verify_payload_bytes(data &string, compression &string, expected_sha256 &string) int {
+    if expected_sha256.len > 0 {
+        actual := sha256.sum256(data + "")
+        if actual != *expected_sha256 {
+            >> errors.new("payload SHA-256 mismatch (expected " + *expected_sha256 + ", got " + actual + ")")
+        }
+    }
+    algo := normalize_compression(compression) >>>
+    if algo == "zip" {
+        zip.comment(data) >>>
+        $reader := zip.new_reader(data)
+        $count := 0
+        for i in 0:MAX_ENTRIES {
+            _ := reader.next() >>> (err) {
+                if err.msg() == "EOF" { << count }
+                >> err
+            }
+            count += 1
+        }
+        >> errors.new("too many entries in ZIP archive")
+    }
+    plain := decompress_to_tar(data, &algo) >>>
+    $reader := tar.new_reader(&plain)
+    $count := 0
+    for i in 0:MAX_ENTRIES {
+        _ := reader.next() >>> (err) {
+            if err.msg() == "EOF" { << count }
+            >> err
+        }
+        count += 1
+    }
+    >> errors.new("too many entries in tar archive")
+}

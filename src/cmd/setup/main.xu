@@ -6,123 +6,8 @@
 #errors
 #strings
 #internal/sdk
+#internal/setuppkg
 #internal/toolpath
-
-fn str_clone(s &string) string {
-    << s + ""
-}
-
-fn path_exists(p &string) bool {
-    os_stat(p + "") >>> (err) {
-        << false
-    }
-    << true
-}
-
-fn is_dir(p &string) bool {
-    info := os_stat(p + "") >>> (err) {
-        << false
-    }
-    << info.is_dir
-}
-
-fn setup_mkdir(dir &string) bool {
-    os.mkdir_all(dir + "") >>> (err) { << false }
-    << true
-}
-
-fn setup_chmod(path &string, mode int) {
-    os.chmod(path + "", mode) >>> (err) { << }
-}
-
-fn setup_remove_all(dir &string) {
-    os.remove_all(dir + "") >>> (err) { << }
-}
-
-fn setup_remove_file(path &string) {
-    os.remove(path + "") >>> (err) { << }
-}
-
-fn setup_write_file(path &string, content &string) bool {
-    write_file(path + "", content + "") >>> (err) { << false }
-    << true
-}
-
-fn setup_cmd_output(cmd &exec.Cmd) string {
-    << cmd.combined_output() >>> (err) { << "" }
-}
-
-fn setup_split_lines(s string) []string {
-    $lines := []string{}
-    $start := 0
-    for i in 0:s.len {
-        if s[i] == 10 {
-            $end := i
-            if end > start && s[end - 1] == 13 {
-                end = end - 1
-            }
-            lines.push(s[start:end])
-            start = i + 1
-        }
-    }
-    if start < s.len {
-        lines.push(s[start:s.len])
-    }
-    << lines
-}
-
-fn setup_trim(s string) string {
-    $start := 0
-    while start < s.len {
-        b := s[start]
-        if b == 32 || b == 9 || b == 10 || b == 13 { start = start + 1 }
-        else { <- }
-    }
-    $end := s.len
-    while end > start {
-        b := s[end - 1]
-        if b == 32 || b == 9 || b == 10 || b == 13 { end = end - 1 }
-        else { <- }
-    }
-    << s[start:end]
-}
-
-fn val_has_prefix(s &string, p string) bool {
-    if s.len < p.len { << false }
-    << s[0:p.len] == p
-}
-
-fn setup_read_file(path &string) string {
-    << read_file(path + "") >>> (err) { << "" }
-}
-
-fn val_contains(s &string, sub &string) bool {
-    if sub.len == 0 { << true }
-    if s.len < sub.len { << false }
-    sub_val := sub + ""
-    for i in 0:s.len - sub.len + 1 {
-        if s[i:i + sub.len] == sub_val {
-            << true
-        }
-    }
-    << false
-}
-
-fn str_contains_lit(s &string, sub string) bool {
-    s2 := sub + ""
-    << val_contains(s, &s2)
-}
-
-fn detect_host_platform() string {
-    os_code := xu_target_os()
-    $os_name := "unknown"
-    if os_code == 0 { os_name = "macos" }
-    else if os_code == 1 { os_name = "linux" }
-    else if os_code == 2 { os_name = "windows" }
-
-    arch_name := setup_arch()
-    << os_name + "-" + arch_name
-}
 
 fn print_banner() {
     println("  __  __")
@@ -131,106 +16,6 @@ fn print_banner() {
     println("   /  \\   | |_| |  https://xulang.org")
     println("  /_/\\_\\   \\__,_|")
     println("============================================================")
-}
-
-fn run_cmd_quiet(cmd &exec.Cmd) bool {
-    // reg.exe prints a localized acknowledgement for each successful write.
-    cmd.output() >>> (err) {
-        eprintln("xu-setup: " + cmd.path + ": " + err.msg())
-        << false
-    }
-    << true
-}
-
-fn download_release(url &string, dest &string) bool {
-    << setup_download(url, dest) >>> (err) {
-        eprintln("xu-setup: download failed: " + err.msg())
-        << false
-    }
-}
-
-fn extract_archive(archive &string, dest_dir &string, is_windows bool) bool {
-    data := os.read(archive + "") >>> (err) {
-        eprintln("xu-setup: cannot read archive: " + err.msg())
-        << false
-    }
-    sdk.extract(&data, dest_dir, is_windows) >>> (err) {
-        eprintln("xu-setup: extract failed: " + err.msg())
-        << false
-    }
-    << true
-}
-
-fn win_path_norm_seg(s string) string {
-    $t := setup_trim(s)
-    if t.len >= 2 && t[0] == 34 && t[t.len - 1] == 34 {
-        t = t[1:t.len - 1]
-    }
-    while t.len > 3 && (t[t.len - 1] == 92 || t[t.len - 1] == 47) {
-        t = t[0:t.len - 1]
-    }
-    << strings.to_lower(&t)
-}
-
-fn win_path_contains_dir(path_val &string, dir &string) bool {
-    target := win_path_norm_seg(dir + "")
-    parts := strings.split(path_val, ";")
-    for i in 0:parts.len {
-        if win_path_norm_seg(parts[i] + "") == target {
-            << true
-        }
-    }
-    << false
-}
-
-fn shell_dquote_escape(s &string) string {
-    $out := ""
-    for i in 0:s.len {
-        c := s[i] & 255
-        if c == 34 || c == 92 || c == 36 || c == 96 {
-            out = out + "\\" + s[i:i + 1]
-        } else {
-            out = out + s[i:i + 1]
-        }
-    }
-    << out
-}
-
-fn upsert_snippet_block(content &string, start_marker string, end_marker string, block string) string {
-    s_idx := strings.index_of(content, start_marker + "")
-    if s_idx >= 0 {
-        rest := content[s_idx:content.len]
-        e_rel := strings.index_of(&rest, end_marker + "")
-        if e_rel >= 0 {
-            $end_pos := s_idx + e_rel + end_marker.len
-            if end_pos < content.len && content[end_pos] == 10 {
-                end_pos = end_pos + 1
-            }
-            $start_pos := s_idx
-            if start_pos > 0 && content[start_pos - 1] == 10 {
-                start_pos = start_pos - 1
-            }
-            << content[0:start_pos] + block + content[end_pos:content.len]
-        }
-    }
-    << *content + block
-}
-
-fn remove_snippet_block(content &string, start_marker string, end_marker string) string {
-    s_idx := strings.index_of(content, start_marker + "")
-    if s_idx < 0 { << *content + "" }
-    rest := content[s_idx:content.len]
-    e_rel := strings.index_of(&rest, end_marker + "")
-    if e_rel < 0 { << *content + "" }
-    $end_pos := s_idx + e_rel + end_marker.len
-    if end_pos < content.len && content[end_pos] == 10 {
-        end_pos = end_pos + 1
-    }
-    $start_pos := s_idx
-    if start_pos > 0 && content[start_pos - 1] == 10 {
-        start_pos = start_pos - 1
-    }
-    << content[0:start_pos] + content[end_pos:content.len]
 }
 
 fn configure_windows_env(prefix &string, all_users bool) bool {
@@ -242,12 +27,12 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
 
     // 1. Set XU_ROOT
     $cmd_root := exec.command("reg", "add", key + "", "/v", "XU_ROOT", "/t", "REG_SZ", "/d", prefix + "", "/f")
-    if !run_cmd_quiet(&cmd_root) { << false }
+    if !setuppkg.run_cmd_quiet(&cmd_root) { << false }
 
     // 2. Set XU_STDLIB_ROOT
     std_dir := prefix + "\\src"
     $cmd_std := exec.command("reg", "add", key + "", "/v", "XU_STDLIB_ROOT", "/t", "REG_SZ", "/d", std_dir + "", "/f")
-    if !run_cmd_quiet(&cmd_std) { << false }
+    if !setuppkg.run_cmd_quiet(&cmd_std) { << false }
 
     // 3. Safely read and update Path — NEVER overwrite Path if reg query fails unexpectedly.
     $cmd_query := exec.command("reg", "query", key + "", "/v", "Path")
@@ -261,11 +46,11 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
     $current_path := ""
     $parsed_path := false
     if query_ok {
-        lines := setup_split_lines(out)
+        lines := setuppkg.split_lines(out)
         for i in 0:lines.len {
-            line := setup_trim(lines[i])
+            line := setuppkg.trim(lines[i])
             lower := strings.to_lower(&line)
-            if val_has_prefix(&lower, "path") {
+            if setuppkg.has_prefix_val(&lower, "path") {
                 $cut := 0 - 1
                 for j in 4:line.len - 3 {
                     if line[j:j + 3] == "REG" {
@@ -296,19 +81,19 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
         // query_err checked; if command itself couldn't run, bail safely
     }
 
-    if !win_path_contains_dir(&current_path, &bin_dir) {
+    if !setuppkg.win_path_contains_dir(&current_path, &bin_dir) {
         $new_path := bin_dir + ""
         if current_path.len > 0 {
             new_path = bin_dir + ";" + current_path
         }
         $cmd_add_path := exec.command("reg", "add", key + "", "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", new_path, "/f")
-        if !run_cmd_quiet(&cmd_add_path) { << false }
+        if !setuppkg.run_cmd_quiet(&cmd_add_path) { << false }
     }
 
     // 4. Create env.cmd for easy CMD activation
     cmd_helper := "@echo off\r\nset \"XU_ROOT=" + prefix + "\"\r\nset \"XU_STDLIB_ROOT=" + prefix + "\\src\"\r\nset \"PATH=" + bin_dir + ";%PATH%\"\r\necho Xu development environment activated.\r\n"
     cmd_path := prefix + "/env.cmd"
-    if !setup_write_file(&cmd_path, &cmd_helper) { << false }
+    if !setuppkg.write_file_ok(&cmd_path, &cmd_helper) { << false }
 
     << true
 }
@@ -318,7 +103,7 @@ fn configure_unix_env(prefix &string) bool {
     home := os.home_dir()
     if home.len == 0 { << false }
 
-    esc_prefix := shell_dquote_escape(prefix)
+    esc_prefix := setuppkg.shell_dquote_escape(prefix)
     dlr := string_from_byte(36)
     dlr_path := dlr + "PATH"
     snippet_start := "# >>> xu development environment >>>"
@@ -329,11 +114,11 @@ fn configure_unix_env(prefix &string) bool {
     $updated := 0
     for i in 0:candidates.len {
         rc := candidates[i]
-        if path_exists(&rc) {
-            content := setup_read_file(&rc)
-            new_content := upsert_snippet_block(&content, snippet_start, snippet_end, block)
+        if setuppkg.path_exists(&rc) {
+            content := setuppkg.read_file_quiet(&rc)
+            new_content := setuppkg.upsert_snippet_block(&content, snippet_start, snippet_end, block)
             if new_content != content {
-                setup_write_file(&rc, &new_content)
+                setuppkg.write_file_ok(&rc, &new_content)
             }
             updated = updated + 1
         }
@@ -343,18 +128,18 @@ fn configure_unix_env(prefix &string) bool {
         $fallback_rc := home + "/.profile"
         if strings.contains(&shell, "zsh") { fallback_rc = home + "/.zshrc" }
         else if strings.contains(&shell, "bash") { fallback_rc = home + "/.bashrc" }
-        content := setup_read_file(&fallback_rc)
-        new_content := upsert_snippet_block(&content, snippet_start, snippet_end, block)
-        setup_write_file(&fallback_rc, &new_content)
+        content := setuppkg.read_file_quiet(&fallback_rc)
+        new_content := setuppkg.upsert_snippet_block(&content, snippet_start, snippet_end, block)
+        setuppkg.write_file_ok(&fallback_rc, &new_content)
     }
 
     fish_cfg := home + "/.config/fish/config.fish"
-    if path_exists(&fish_cfg) {
-        fcontent := setup_read_file(&fish_cfg)
+    if setuppkg.path_exists(&fish_cfg) {
+        fcontent := setuppkg.read_file_quiet(&fish_cfg)
         fblock := "\n" + snippet_start + "\nset -gx XU_ROOT \"" + esc_prefix + "\"\nset -gx XU_STDLIB_ROOT \"" + esc_prefix + "/src\"\nfish_add_path \"" + esc_prefix + "/bin\"\n" + snippet_end + "\n"
-        f_new := upsert_snippet_block(&fcontent, snippet_start, snippet_end, fblock)
+        f_new := setuppkg.upsert_snippet_block(&fcontent, snippet_start, snippet_end, fblock)
         if f_new != fcontent {
-            setup_write_file(&fish_cfg, &f_new)
+            setuppkg.write_file_ok(&fish_cfg, &f_new)
         }
     }
 
@@ -369,11 +154,11 @@ fn clean_unix_env() {
     $files := [home + "/.zshrc", home + "/.bashrc", home + "/.bash_profile", home + "/.profile", home + "/.config/fish/config.fish"]
     for i in 0:files.len {
         rc := files[i]
-        if path_exists(&rc) {
-            content := setup_read_file(&rc)
-            cleaned := remove_snippet_block(&content, snippet_start, snippet_end)
+        if setuppkg.path_exists(&rc) {
+            content := setuppkg.read_file_quiet(&rc)
+            cleaned := setuppkg.remove_snippet_block(&content, snippet_start, snippet_end)
             if cleaned != content {
-                setup_write_file(&rc, &cleaned)
+                setuppkg.write_file_ok(&rc, &cleaned)
             }
         }
     }
@@ -384,7 +169,7 @@ fn locate_sdk_root(self_exe &string) string {
     for depth in 0:6 {
         source := current + "/src"
         metadata := current + "/bundle.json"
-        if is_dir(&source) && path_exists(&metadata) { << current }
+        if setuppkg.is_dir(&source) && setuppkg.path_exists(&metadata) { << current }
         parent := filepath.dir(&current)
         if parent == current { <- }
         current = parent
@@ -392,86 +177,39 @@ fn locate_sdk_root(self_exe &string) string {
     << ""
 }
 
-fn setup_path_within(parent string, candidate string) bool {
-    $p := filepath.clean(&parent)
-    $c := filepath.clean(&candidate)
-    if xu_target_os() == 2 {
-        p = strings.to_lower(&p)
-        c = strings.to_lower(&c)
-    }
-    if c == p { << true }
-    if c.len <= p.len || !val_has_prefix(&c, p + "") { << false }
-    << os.is_path_separator(c[p.len])
-}
-
-fn setup_close_fd(fd int) {
-    os_fd_close(fd) >>> (err) { << }
-}
-
-struct SetupArchive {
-    start int
-    length int
-}
-
-// Read the little-endian Mach-O load command fields used by the SDK section.
-fn setup_macho_uint(data &string, offset int, width int) int {
-    $value := 0
-    for i in 0:width {
-        value = value | ((data[offset + i] & 255) << (8 * i))
-    }
-    << value
-}
-
 // Offline macOS packages place the archive inside a signed file section.
-fn setup_macho_archive(fd int, file_size int) SetupArchive {
-    os_fd_seek(fd, 0, 0) >>> (err) { << SetupArchive{start: 0, length: 0} }
-    header := os_fd_read(fd, 32) >>> (err) { << SetupArchive{start: 0, length: 0} }
-    if header.len != 32 || setup_macho_uint(&header, 0, 4) != 0xfeedfacf { << SetupArchive{start: 0, length: 0} }
-    command_count := setup_macho_uint(&header, 16, 4)
-    command_end := 32 + setup_macho_uint(&header, 20, 4)
-    if command_end > file_size || command_count > (command_end - 32) / 8 { << SetupArchive{start: 0, length: -1} }
+fn setup_macho_archive(fd int, file_size int) setuppkg.ArchiveSlice {
+    os_fd_seek(fd, 0, 0) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: 0} }
+    header := os_fd_read(fd, 32) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: 0} }
+    if header.len != 32 || setuppkg.macho_uint(&header, 0, 4) != 0xfeedfacf { << setuppkg.ArchiveSlice{start: 0, length: 0} }
+    command_count := setuppkg.macho_uint(&header, 16, 4)
+    command_end := 32 + setuppkg.macho_uint(&header, 20, 4)
+    if command_end > file_size || command_count > (command_end - 32) / 8 { << setuppkg.ArchiveSlice{start: 0, length: -1} }
     $offset := 32
     for i in 0:command_count {
-        if offset > command_end - 8 { << SetupArchive{start: 0, length: -1} }
-        os_fd_seek(fd, offset, 0) >>> (err) { << SetupArchive{start: 0, length: -1} }
-        command := os_fd_read(fd, 8) >>> (err) { << SetupArchive{start: 0, length: -1} }
-        if command.len != 8 { << SetupArchive{start: 0, length: -1} }
-        kind := setup_macho_uint(&command, 0, 4)
-        size := setup_macho_uint(&command, 4, 4)
-        if size < 8 || size > command_end - offset { << SetupArchive{start: 0, length: -1} }
+        if offset > command_end - 8 { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+        os_fd_seek(fd, offset, 0) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+        command := os_fd_read(fd, 8) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+        if command.len != 8 { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+        kind := setuppkg.macho_uint(&command, 0, 4)
+        size := setuppkg.macho_uint(&command, 4, 4)
+        if size < 8 || size > command_end - offset { << setuppkg.ArchiveSlice{start: 0, length: -1} }
         if kind == 0x19 && size >= 72 {
-            segment := os_fd_read(fd, 64) >>> (err) { << SetupArchive{start: 0, length: -1} }
-            if segment.len != 64 { << SetupArchive{start: 0, length: -1} }
+            segment := os_fd_read(fd, 64) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+            if segment.len != 64 { << setuppkg.ArchiveSlice{start: 0, length: -1} }
             if segment[0:8] == "__XU_SDK" && segment[8] == 0 {
-                if setup_macho_uint(&segment, 56, 4) != 1 || size < 152 { << SetupArchive{start: 0, length: -1} }
-                section := os_fd_read(fd, 80) >>> (err) { << SetupArchive{start: 0, length: -1} }
-                if section.len != 80 || (section[0:9] != "__archive" || section[9] != 0) { << SetupArchive{start: 0, length: -1} }
-                length := setup_macho_uint(&section, 40, 8)
-                start := setup_macho_uint(&section, 48, 4)
-                if length <= 0 || start < command_end || length > file_size - start { << SetupArchive{start: 0, length: -1} }
-                << SetupArchive{start: start, length: length}
+                if setuppkg.macho_uint(&segment, 56, 4) != 1 || size < 152 { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+                section := os_fd_read(fd, 80) >>> (err) { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+                if section.len != 80 || (section[0:9] != "__archive" || section[9] != 0) { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+                length := setuppkg.macho_uint(&section, 40, 8)
+                start := setuppkg.macho_uint(&section, 48, 4)
+                if length <= 0 || start < command_end || length > file_size - start { << setuppkg.ArchiveSlice{start: 0, length: -1} }
+                << setuppkg.ArchiveSlice{start: start, length: length}
             }
         }
         offset += size
     }
-    << SetupArchive{start: 0, length: 0}
-}
-
-fn setup_trailing_archive(fd int, file_sz int) SetupArchive {
-    os_fd_seek(fd, file_sz - 24, 0) >>> (err) { << SetupArchive{start: 0, length: -1} }
-    tail := os_fd_read(fd, 24) >>> (err) { << SetupArchive{start: 0, length: -1} }
-    if tail.len != 24 { << SetupArchive{start: 0, length: -1} }
-    if tail[16:24] != "XUPACK01" { << SetupArchive{start: 0, length: 0} }
-
-    len_str := setup_trim(tail[0:16])
-    $length := 0
-    for i in 0:len_str.len {
-        digit := len_str[i]
-        if digit < 48 || digit > 57 { << SetupArchive{start: 0, length: -1} }
-        length = length * 10 + digit - 48
-    }
-    if length <= 0 || length > file_sz - 24 { << SetupArchive{start: 0, length: -1} }
-    << SetupArchive{start: file_sz - 24 - length, length: length}
+    << setuppkg.ArchiveSlice{start: 0, length: 0}
 }
 
 // 0 = no embedded archive; 1 = extracted; -1 = corrupt or unreadable payload.
@@ -482,30 +220,30 @@ fn extract_embedded_payload(self_exe string, temp_stage string) int {
 
     fd := os_open(self_exe + "", os.O_RDONLY) >>> (err) { << 0 - 1 }
 
-    $archive := SetupArchive{start: 0, length: 0}
+    $archive := setuppkg.ArchiveSlice{start: 0, length: 0}
     if xu_target_os() == 0 { archive = setup_macho_archive(fd, file_sz) }
     if archive.length < 0 {
-        setup_close_fd(fd)
+        setuppkg.close_fd(fd)
         << 0 - 1
     }
     $zip_start := archive.start
     $zip_len := archive.length
     if zip_len == 0 {
-        legacy := setup_trailing_archive(fd, file_sz)
+        legacy := setuppkg.trailing_xupack01(fd, file_sz)
         if legacy.length <= 0 {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             << legacy.length
         }
         zip_start = legacy.start
         zip_len = legacy.length
     }
     os_fd_seek(fd, zip_start, 0) >>> (err) {
-        setup_close_fd(fd)
+        setuppkg.close_fd(fd)
         << 0 - 1
     }
 
-    if !setup_mkdir(&temp_stage) {
-        setup_close_fd(fd)
+    if !setuppkg.mkdir_all(&temp_stage) {
+        setuppkg.close_fd(fd)
         << 0 - 1
     }
     $out_archive := temp_stage + "/embedded_payload.tar.gz"
@@ -514,7 +252,7 @@ fn extract_embedded_payload(self_exe string, temp_stage string) int {
     }
 
     out_fd := os_open(out_archive + "", os.O_CREATE) >>> (err) {
-        setup_close_fd(fd)
+        setuppkg.close_fd(fd)
         << 0 - 1
     }
 
@@ -540,17 +278,17 @@ fn extract_embedded_payload(self_exe string, temp_stage string) int {
         if written != chunk.len { <- }
         remaining = remaining - chunk.len
     }
-    setup_close_fd(out_fd)
-    setup_close_fd(fd)
+    setuppkg.close_fd(out_fd)
+    setuppkg.close_fd(fd)
 
     if remaining != 0 {
-        setup_remove_file(&out_archive)
+        setuppkg.remove_file_quiet(&out_archive)
         << 0 - 1
     }
 
     is_win := xu_target_os() == 2
     extract_ok := extract_archive(&out_archive, &temp_stage, is_win)
-    setup_remove_file(&out_archive)
+    setuppkg.remove_file_quiet(&out_archive)
     if !extract_ok { << 0 - 1 }
     << 1
 }
@@ -563,6 +301,18 @@ fn extract_embedded_payload(self_exe string, temp_stage string) int {
 
 // Prefer the SDK that PATH already selects. A loose compiler outside an SDK
 // layout does not make its parent a safe installation destination.
+fn extract_archive(archive &string, dest_dir &string, is_windows bool) bool {
+    data := os.read(archive + "") >>> (err) {
+        eprintln("xu-setup: cannot read archive: " + err.msg())
+        << false
+    }
+    sdk.extract(&data, dest_dir, is_windows) >>> (err) {
+        eprintln("xu-setup: extract failed: " + err.msg())
+        << false
+    }
+    << true
+}
+
 fn setup_install_root(prefix &string) string {
     if prefix.len > 0 { << filepath.abs(prefix) >>> }
     selected := exec.look_path("xu") >>> (err) { << setup_default_root() >>> }
@@ -573,7 +323,7 @@ fn setup_install_root(prefix &string) string {
         root := filepath.dir(&bin)
         source := root + "/src"
         git := root + "/.git"
-        if is_dir(&source) && !path_exists(&git) { << root }
+        if setuppkg.is_dir(&source) && !setuppkg.path_exists(&git) { << root }
     }
     << setup_default_root() >>>
 }
@@ -588,7 +338,7 @@ fn setup_has_sdk(root &string) bool {
     $compiler := root + "/bin/xu"
     if xu_target_os() == 2 { compiler = compiler + ".exe" }
     source := root + "/src"
-    << path_exists(&compiler) && is_dir(&source)
+    << setuppkg.path_exists(&compiler) && setuppkg.is_dir(&source)
 }
 
 fn setup_system_root() string {
@@ -601,7 +351,7 @@ fn setup_system_root() string {
 fn setup_system_install(root &string) bool {
     standard := setup_system_root()
     parent := filepath.dir(&standard)
-    << setup_path_within(parent, root + "")
+    << setuppkg.path_within(parent, root + "")
 }
 
 fn setup_scope_root(all_users bool) string {
@@ -615,14 +365,14 @@ fn setup_scope_root(all_users bool) string {
 // CLI and GUI share the same installer; only GUI publishes status notices.
 
 fn execute_install_step(target_dir string, self_exe string, req_version string, progress $&int, status $&string) int {
-    << execute_install_reported(target_dir, self_exe, req_version, SetupReporter{notices: chan SetupNotice{cap: 1},enabled: false}, progress, status, false, true)
+    << execute_install_reported(target_dir, self_exe, req_version, SetupReporter{notices: chan setuppkg.Notice{cap: 1},enabled: false}, progress, status, false, true)
 }
 
 fn execute_install_reported(target_dir string, self_exe string, req_version string, report SetupReporter, progress $&int, status $&string, all_users bool, modify_env bool) int {
     is_windows := xu_target_os() == 2
-    platform := detect_host_platform()
+    platform := setuppkg.detect_host_platform()
     git := target_dir + "/.git"
-    if path_exists(&git) {
+    if setuppkg.path_exists(&git) {
         *status = "Cannot install into a source repository. Choose another directory."
         << 1
     }
@@ -644,7 +394,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
     embedded := extract_embedded_payload(self_exe + "", temp_stage + "")
     if embedded < 0 {
         *status = "Could not read or extract the embedded SDK."
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
         << 1
     }
     has_embedded := embedded == 1
@@ -654,21 +404,21 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
 
     $source_sdk := locate_sdk_root(&self_exe)
     source_manifest := source_sdk + "/bundle.json"
-    if source_sdk.len > 0 && !path_exists(&source_manifest) { source_sdk = "" }
+    if source_sdk.len > 0 && !setuppkg.path_exists(&source_manifest) { source_sdk = "" }
     // Reinstalling from an installed tool must fetch a clean payload rather
     // than using the installation being replaced as its own source.
     if source_sdk.len > 0 {
         source_actual := sdk.real_path(&source_sdk) >>> (err) {
             *status = err.msg()
-            setup_remove_all(&temp_stage)
+            setuppkg.remove_all_quiet(&temp_stage)
             << 1
         }
         target_actual := sdk.real_path(&target_dir) >>> (err) {
             *status = err.msg()
-            setup_remove_all(&temp_stage)
+            setuppkg.remove_all_quiet(&temp_stage)
             << 1
         }
-        if setup_path_within(source_actual + "", target_actual + "") || setup_path_within(target_actual, source_actual) {
+        if setuppkg.path_within(source_actual + "", target_actual + "") || setuppkg.path_within(target_actual, source_actual) {
             source_sdk = ""
         }
     }
@@ -687,12 +437,12 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
         archive_name := "xu-" + tag + "-" + platform + ext
         url := "https://github.com/ripetap/xu/releases/download/" + tag + "/" + archive_name
 
-        setup_mkdir(&temp_stage)
+        setuppkg.mkdir_all(&temp_stage)
         archive_dest := temp_stage + "/" + archive_name
 
         if !download_release_reported(&url, &archive_dest, report) {
             *status = "SDK download failed. Check your network connection."
-            setup_remove_all(&temp_stage)
+            setuppkg.remove_all_quiet(&temp_stage)
             << 1
         }
         sums_url := "https://github.com/ripetap/xu/releases/download/" + tag + "/SHA256SUMS"
@@ -700,12 +450,12 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
         if sums_text.len > 0 {
             archive_bytes := os.read(archive_dest + "") >>> (err) {
                 *status = "Could not read downloaded archive for verification: " + err.msg()
-                setup_remove_all(&temp_stage)
+                setuppkg.remove_all_quiet(&temp_stage)
                 << 1
             }
             sdk.verify_sha256_sums(&sums_text, &archive_name, &archive_bytes) >>> (err) {
                 *status = "SDK download integrity check failed: " + err.msg()
-                setup_remove_all(&temp_stage)
+                setuppkg.remove_all_quiet(&temp_stage)
                 << 1
             }
         }
@@ -714,7 +464,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
         report.send(45, status + "")
         if !extract_archive(&archive_dest, &temp_stage, is_windows) {
             *status = "Could not extract the SDK archive."
-            setup_remove_all(&temp_stage)
+            setuppkg.remove_all_quiet(&temp_stage)
             << 1
         }
     }
@@ -725,17 +475,17 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
     $deploy_src := ""
     if has_embedded {
         deploy_src = temp_stage + "/xu-v" + req_version
-        if !is_dir(&deploy_src) {
+        if !setuppkg.is_dir(&deploy_src) {
             deploy_src = temp_stage + "/xu"
-            if !is_dir(&deploy_src) { deploy_src = temp_stage + "" }
+            if !setuppkg.is_dir(&deploy_src) { deploy_src = temp_stage + "" }
         }
     } else if source_sdk.len > 0 {
         deploy_src = source_sdk + ""
     } else {
         deploy_src = temp_stage + "/xu-v" + req_version
-        if !is_dir(&deploy_src) {
+        if !setuppkg.is_dir(&deploy_src) {
             deploy_src = temp_stage + "/xu"
-            if !is_dir(&deploy_src) { deploy_src = temp_stage + "" }
+            if !setuppkg.is_dir(&deploy_src) { deploy_src = temp_stage + "" }
         }
     }
 
@@ -745,28 +495,28 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
     bin_src := deploy_src + "/bin"
     platform_bin := bin_src + "/platform/" + platform
     $compiler_src := bin_src + "/xu" + exe_suffix
-    if is_dir(&platform_bin) { compiler_src = platform_bin + "/xu" + exe_suffix }
+    if setuppkg.is_dir(&platform_bin) { compiler_src = platform_bin + "/xu" + exe_suffix }
     stdlib_src := deploy_src + "/src"
-    if !path_exists(&compiler_src) || !is_dir(&stdlib_src) {
+    if !setuppkg.path_exists(&compiler_src) || !setuppkg.is_dir(&stdlib_src) {
         *status = "The SDK is missing the compiler or standard library for this platform."
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
         << 1
     }
     bundle_target_path := deploy_src + "/TARGET"
-    bundle_target := setup_trim(setup_read_file(&bundle_target_path))
+    bundle_target := setuppkg.trim(setuppkg.read_file_quiet(&bundle_target_path))
     if bundle_target.len > 0 && bundle_target != platform && bundle_target != "devkit-all" {
         *status = "SDK platform mismatch: " + bundle_target + " / " + platform
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
         << 1
     }
-    if setup_path_within(deploy_src + "", target_dir + "") || setup_path_within(target_dir + "", deploy_src + "") {
+    if setuppkg.path_within(deploy_src + "", target_dir + "") || setuppkg.path_within(target_dir + "", deploy_src + "") {
         *status = "The SDK source and installation directory overlap."
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
         << 1
     }
     backup := sdk.install_sdk(&deploy_src, &target_dir, &req_version, &platform) >>> (err) {
         *status = "SDK installation failed: " + err.msg()
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
         << 1
     }
     if backup.len > 0 { println("[INFO] Previous SDK backup: " + backup) }
@@ -777,7 +527,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
     if modify_env && is_windows {
         if !configure_windows_env(&target_dir, all_users) {
             *status = "Could not configure Windows environment variables."
-            setup_remove_all(&temp_stage)
+            setuppkg.remove_all_quiet(&temp_stage)
             << 1
         }
     } else if modify_env {
@@ -785,7 +535,7 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
     }
 
     if temp_stage.len > 0 {
-        setup_remove_all(&temp_stage)
+        setuppkg.remove_all_quiet(&temp_stage)
     }
 
     *progress = 100
@@ -795,12 +545,6 @@ fn execute_install_reported(target_dir string, self_exe string, req_version stri
 
 fn setup_try_get_text(raw_url string) string {
     << sdk.get(raw_url, 15000000000) >>> (err) { << "" }
-}
-
-fn setup_resolve_self_exe(argv0 string) string {
-    looked := exec.look_path(argv0 + "") >>> (err) { << argv0 + "" }
-    actual := sdk.real_path(&looked) >>> (err) { << looked + "" }
-    << actual
 }
 
 fn print_setup_help() {
@@ -989,14 +733,14 @@ fn main() int {
         << 1
     }
     is_windows := xu_target_os() == 2
-    platform := detect_host_platform()
+    platform := setuppkg.detect_host_platform()
 
-    $self_exe := setup_resolve_self_exe(argv[0] + "")
+    $self_exe := setuppkg.resolve_self_exe(argv[0] + "")
     self_exe = filepath.abs(&self_exe) >>> (err) { << 1 }
 
     // Universal App Installer Mode (XUPACK02 or macOS .app companion Resources).
     // Handled before Xu SDK scope validation so macOS/Linux .pkg postinstall can pass --all-users.
-    pkg_env := pkg_detect_self(&self_exe)
+    pkg_env := setuppkg.detect_self(&self_exe)
     if pkg_env.found {
         $pkg_target := ""
         if custom_prefix.len > 0 {
@@ -1005,17 +749,17 @@ fn main() int {
                 << 1
             }
         } else {
-            pkg_target = pkg_default_prefix(&pkg_env.manifest, all_users)
+            pkg_target = setuppkg.default_prefix(&pkg_env.manifest, all_users)
             pkg_target = filepath.abs(&pkg_target) >>> (err) {
                 eprintln("xu-setup: " + err.msg())
                 << 1
             }
         }
         if do_uninstall {
-            << execute_pkg_uninstall(&pkg_env, pkg_target, modify_env, do_shortcuts, dry_run)
+            << setuppkg.execute_uninstall(&pkg_env, pkg_target, modify_env, do_shortcuts, dry_run)
         }
         if dry_run {
-            print_pkg_dry_run(&pkg_env, &pkg_target, modify_env, do_shortcuts, all_users)
+            setuppkg.print_dry_run(&pkg_env, &pkg_target, modify_env, do_shortcuts, all_users)
             << 0
         }
         if (force_gui || argv.len <= 1) && !force_cli && !is_silent {
@@ -1030,7 +774,7 @@ fn main() int {
         println("============================================================")
         $pkg_progress := 0
         $pkg_status := ""
-        prc := execute_pkg_install_reported(&pkg_env, self_exe + "", pkg_target + "", SetupReporter{notices: chan SetupNotice{cap: 1},enabled: false}, $&pkg_progress, $&pkg_status, all_users, modify_env, do_shortcuts)
+        prc := setuppkg.execute_install_reported(&pkg_env, self_exe + "", pkg_target + "", setuppkg.Reporter{notices: chan setuppkg.Notice{cap: 1},enabled: false}, $&pkg_progress, $&pkg_status, all_users, modify_env, do_shortcuts)
         if prc != 0 {
             eprintln("xu-setup: " + pkg_status)
             << prc
@@ -1060,7 +804,7 @@ fn main() int {
 
     if do_uninstall {
         git := target_dir + "/.git"
-        if path_exists(&git) {
+        if setuppkg.path_exists(&git) {
             eprintln("xu-setup: refusing to uninstall a Git checkout: " + target_dir)
             << 1
         }
@@ -1121,7 +865,7 @@ fn main() int {
 
     $cli_progress := 0
     $cli_status := ""
-    rc := execute_install_reported(target_dir + "", self_exe + "", req_version + "", SetupReporter{notices: chan SetupNotice{cap: 1},enabled: false}, $&cli_progress, $&cli_status, all_users, modify_env)
+    rc := execute_install_reported(target_dir + "", self_exe + "", req_version + "", SetupReporter{notices: chan setuppkg.Notice{cap: 1},enabled: false}, $&cli_progress, $&cli_status, all_users, modify_env)
 
     if rc != 0 {
         eprintln("xu-setup: " + cli_status)

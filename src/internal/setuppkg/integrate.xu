@@ -1,4 +1,4 @@
-@main
+@internal/setuppkg
 
 #encoding/xun
 #errors
@@ -7,27 +7,27 @@
 #path/filepath
 #strings
 
-const LEDGER_FILENAME = ".xu-installed.xun"
+pub const LEDGER_FILENAME = ".xu-installed.xun"
 
-struct InstalledLedger {
-    found bool
-    id string
-    name string
-    version string
-    publisher string
-    target string
-    prefix string
-    all_users bool
-    path_dir string
-    path_added bool
-    app_bundle_dst string
-    env_keys []string
-    shortcut_files []string
-    arp_key string
-    managed_files []string
+pub struct InstalledLedger {
+    pub found bool
+    pub id string
+    pub name string
+    pub version string
+    pub publisher string
+    pub target string
+    pub prefix string
+    pub all_users bool
+    pub path_dir string
+    pub path_added bool
+    pub app_bundle_dst string
+    pub env_keys []string
+    pub shortcut_files []string
+    pub arp_key string
+    pub managed_files []string
 }
 
-fn empty_installed_ledger() InstalledLedger {
+pub fn empty_installed_ledger() InstalledLedger {
     << InstalledLedger{
         found: false,
         id: "",
@@ -47,7 +47,7 @@ fn empty_installed_ledger() InstalledLedger {
     }
 }
 
-fn encode_installed_ledger(l &InstalledLedger) string {
+pub fn encode_installed_ledger(l &InstalledLedger) string {
     $doc := xun.new_doc()
     root := doc.add_dict(-1, "")
     doc.set_root(root)
@@ -77,7 +77,7 @@ fn encode_installed_ledger(l &InstalledLedger) string {
     << xun.encode(&doc)
 }
 
-fn read_installed_ledger(prefix &string) InstalledLedger {
+pub fn read_installed_ledger(prefix &string) InstalledLedger {
     $l := empty_installed_ledger()
     path := prefix + "/" + LEDGER_FILENAME
     if !path_exists(&path) { << l }
@@ -126,25 +126,25 @@ fn read_installed_ledger(prefix &string) InstalledLedger {
     << l
 }
 
-fn write_installed_ledger(prefix &string, l &InstalledLedger) int {
+pub fn write_installed_ledger(prefix &string, l &InstalledLedger) int {
     body := encode_installed_ledger(l)
     os.write(prefix + "/" + LEDGER_FILENAME, body) >>>
     << 0
 }
 
-fn setup_has_installed_app(prefix &string, app_id &string) bool {
+pub fn has_installed_app(prefix &string, app_id &string) bool {
     l := read_installed_ledger(prefix)
     if !l.found { << false }
     if app_id.len == 0 { << true }
     << l.id == *app_id
 }
 
-fn pkg_expand_env_val(raw &string, prefix &string) string {
+pub fn expand_env_val(raw &string, prefix &string) string {
     dlr := string_from_byte(36)
     << strings.replace_all(raw, dlr + "{PREFIX}", prefix + "")
 }
 
-fn pkg_safe_env_key(k &string) bool {
+pub fn safe_env_key(k &string) bool {
     if k.len == 0 { << false }
     for i in 0:k.len {
         c := k[i] & 255
@@ -154,8 +154,8 @@ fn pkg_safe_env_key(k &string) bool {
     << true
 }
 
-fn pkg_resolve_path_entry(prefix &string, m &PkgManifest) string {
-    rel := pkg_effective_path_dir(m)
+pub fn resolve_path_entry(prefix &string, m &Manifest) string {
+    rel := effective_path_dir(m)
     if rel.len == 0 { << prefix + "" }
     cand := filepath.join([prefix + "", rel])
     if is_dir(&cand) || m.path_dir_set || m.bins.len > 0 {
@@ -164,15 +164,15 @@ fn pkg_resolve_path_entry(prefix &string, m &PkgManifest) string {
     << ""
 }
 
-fn pkg_snippet_markers(app_id &string) []string {
-    safe := pkg_safe_filename_id(app_id)
+pub fn snippet_markers(app_id &string) []string {
+    safe := safe_filename_id(app_id)
     << ["# >>> xu-setup:" + safe + " >>>", "# <<< xu-setup:" + safe + " <<<"]
 }
 
-fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedger) bool {
+pub fn configure_unix_env(prefix &string, m &Manifest, ledger $&InstalledLedger) bool {
     home := os.home_dir()
     if home.len == 0 { << false }
-    markers := pkg_snippet_markers(&m.id)
+    markers := snippet_markers(&m.id)
     dlr := string_from_byte(36)
     dlr_path := dlr + "PATH"
 
@@ -182,8 +182,8 @@ fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedg
 
     for i in 0:m.env.len {
         k := m.env[i].key + ""
-        if !pkg_safe_env_key(&k) { -> }
-        v := pkg_expand_env_val(&m.env[i].val, prefix)
+        if !safe_env_key(&k) { -> }
+        v := expand_env_val(&m.env[i].val, prefix)
         ev := shell_dquote_escape(&v)
         sh_block.push_str("export " + k + "=\"" + ev + "\"\n")
         fish_block.push_str("set -gx " + k + " \"" + ev + "\"\n")
@@ -192,12 +192,12 @@ fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedg
     }
 
     if m.add_to_path {
-        p_entry := pkg_resolve_path_entry(prefix, m)
+        p_entry := resolve_path_entry(prefix, m)
         if p_entry.len > 0 {
             ep := shell_dquote_escape(&p_entry)
             sh_block.push_str("case \":" + dlr_path + ":\" in\n    *\":" + ep + ":\"*) ;;\n    *) export PATH=\"" + ep + ":" + dlr_path + "\" ;;\nesac\n")
             fish_block.push_str("fish_add_path \"" + ep + "\"\n")
-            ledger.path_dir = pkg_effective_path_dir(m)
+            ledger.path_dir = effective_path_dir(m)
             ledger.path_added = true
             wrote_any = true
         }
@@ -211,10 +211,10 @@ fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedg
     for i in 0:candidates.len {
         rc := candidates[i]
         if path_exists(&rc) {
-            content := setup_read_file(&rc)
+            content := read_file_quiet(&rc)
             new_content := upsert_snippet_block(&content, markers[0], markers[1], sh_block)
             if new_content != content {
-                setup_write_file(&rc, &new_content)
+                write_file_ok(&rc, &new_content)
             }
             updated += 1
         }
@@ -224,40 +224,40 @@ fn configure_app_unix_env(prefix &string, m &PkgManifest, ledger $&InstalledLedg
         $fallback_rc := home + "/.profile"
         if strings.contains(&shell, "zsh") { fallback_rc = home + "/.zshrc" }
         else if strings.contains(&shell, "bash") { fallback_rc = home + "/.bashrc" }
-        content := setup_read_file(&fallback_rc)
+        content := read_file_quiet(&fallback_rc)
         new_content := upsert_snippet_block(&content, markers[0], markers[1], sh_block)
-        setup_write_file(&fallback_rc, &new_content)
+        write_file_ok(&fallback_rc, &new_content)
     }
 
     fish_cfg := home + "/.config/fish/config.fish"
     if path_exists(&fish_cfg) {
-        fcontent := setup_read_file(&fish_cfg)
+        fcontent := read_file_quiet(&fish_cfg)
         f_new := upsert_snippet_block(&fcontent, markers[0], markers[1], fish_block)
         if f_new != fcontent {
-            setup_write_file(&fish_cfg, &f_new)
+            write_file_ok(&fish_cfg, &f_new)
         }
     }
     << true
 }
 
-fn clean_app_unix_env(app_id &string) {
+pub fn clean_unix_env(app_id &string) {
     home := os.home_dir()
     if home.len == 0 { << }
-    markers := pkg_snippet_markers(app_id)
+    markers := snippet_markers(app_id)
     $files := [home + "/.zshrc", home + "/.bashrc", home + "/.bash_profile", home + "/.profile", home + "/.config/fish/config.fish"]
     for i in 0:files.len {
         rc := files[i]
         if path_exists(&rc) {
-            content := setup_read_file(&rc)
+            content := read_file_quiet(&rc)
             cleaned := remove_snippet_block(&content, markers[0], markers[1])
             if cleaned != content {
-                setup_write_file(&rc, &cleaned)
+                write_file_ok(&rc, &cleaned)
             }
         }
     }
 }
 
-fn render_linux_desktop_entry(m &PkgManifest, exec_path &string, icon_path &string) string {
+pub fn render_linux_desktop_entry(m &Manifest, exec_path &string, icon_path &string) string {
     $out := "[Desktop Entry]\n"
     out.push_str("Type=Application\n")
     out.push_str("Version=1.0\n")
@@ -276,12 +276,12 @@ fn render_linux_desktop_entry(m &PkgManifest, exec_path &string, icon_path &stri
     << out
 }
 
-fn pkg_primary_binary(prefix &string, m &PkgManifest) string {
+pub fn primary_binary(prefix &string, m &Manifest) string {
     if m.bins.len > 0 {
         cand := filepath.join([prefix + "", m.bins[0]])
         if path_exists(&cand) { << cand }
     }
-    slug := pkg_slugify(&m.name)
+    slug := slugify(&m.name)
     $exe := ""
     if xu_target_os() == 2 { exe = ".exe" }
     c1 := filepath.join([prefix + "", "bin", slug + exe])
@@ -291,7 +291,7 @@ fn pkg_primary_binary(prefix &string, m &PkgManifest) string {
     << ""
 }
 
-fn pkg_integrate_macos_app(prefix &string, m &PkgManifest, all_users bool, ledger $&InstalledLedger) {
+pub fn integrate_macos_app(prefix &string, m &Manifest, all_users bool, ledger $&InstalledLedger) {
     if m.app_bundle.len == 0 { << }
     src_bundle := filepath.join([prefix + "", m.app_bundle])
     if !is_dir(&src_bundle) { << }
@@ -301,21 +301,19 @@ fn pkg_integrate_macos_app(prefix &string, m &PkgManifest, all_users bool, ledge
     if !all_users {
         home := os.home_dir()
         if home.len > 0 {
-            // Prefer ~/Applications for non-root user installs so it never prompts or fails on permissions.
             app_dir = filepath.join([home, "Applications"])
         }
     }
-    if !setup_mkdir(&app_dir) {
+    if !mkdir_all(&app_dir) {
         if all_users {
             eprintln("[warn] could not create " + app_dir)
-            <<
         }
         <<
     }
     dst_bundle := filepath.join([app_dir, bundle_name])
-    setup_remove_all(&dst_bundle)
+    remove_all_quiet(&dst_bundle)
     $cp_cmd := exec.command("cp", "-R", src_bundle, dst_bundle + "")
-    cp_err := pkg_try_run_cmd_status(&cp_cmd)
+    cp_err := try_run_cmd_status(&cp_cmd)
     if cp_err.len > 0 {
         eprintln("[warn] failed to install app bundle to " + dst_bundle + ": " + cp_err)
         <<
@@ -326,10 +324,10 @@ fn pkg_integrate_macos_app(prefix &string, m &PkgManifest, all_users bool, ledge
     }
 }
 
-fn pkg_integrate_linux_desktop(prefix &string, m &PkgManifest, icon_png &string, all_users bool, ledger $&InstalledLedger) {
-    exec_path := pkg_primary_binary(prefix, m)
+pub fn integrate_linux_desktop(prefix &string, m &Manifest, icon_png &string, all_users bool, ledger $&InstalledLedger) {
+    exec_path := primary_binary(prefix, m)
     if exec_path.len == 0 { << }
-    safe_id := pkg_safe_filename_id(&m.id)
+    safe_id := safe_filename_id(&m.id)
     $data_root := "/usr/local/share"
     if !all_users {
         xdg := os.getenv("XDG_DATA_HOME")
@@ -343,26 +341,26 @@ fn pkg_integrate_linux_desktop(prefix &string, m &PkgManifest, icon_png &string,
     $icon_ref := ""
     if icon_png.len > 0 {
         icon_dir := data_root + "/icons/hicolor/256x256/apps"
-        if setup_mkdir(&icon_dir) {
+        if mkdir_all(&icon_dir) {
             icon_dst := icon_dir + "/" + safe_id + ".png"
-            if setup_write_file(&icon_dst, icon_png) {
+            if write_file_ok(&icon_dst, icon_png) {
                 icon_ref = icon_dst
                 ledger.shortcut_files.push(icon_dst)
             }
         }
     }
     apps_dir := data_root + "/applications"
-    if setup_mkdir(&apps_dir) {
+    if mkdir_all(&apps_dir) {
         desk_path := apps_dir + "/" + safe_id + ".desktop"
         entry := render_linux_desktop_entry(m, &exec_path, &icon_ref)
-        if setup_write_file(&desk_path, &entry) {
+        if write_file_ok(&desk_path, &entry) {
             ledger.shortcut_files.push(desk_path)
             println("[integrate] Created " + desk_path)
         }
     }
 }
 
-fn render_windows_uninstall_cmd(prefix &string, arp_key &string, shortcut_files &[]string, env_keys &[]string, path_entry &string) string {
+pub fn render_windows_uninstall_cmd(prefix &string, arp_key &string, shortcut_files &[]string, env_keys &[]string, path_entry &string) string {
     $cmd := "@echo off\r\n"
     cmd.push_str("setlocal EnableDelayedExpansion\r\n")
     if arp_key.len > 0 {
@@ -389,16 +387,16 @@ fn render_windows_uninstall_cmd(prefix &string, arp_key &string, shortcut_files 
     << cmd
 }
 
-fn pkg_win_remove_path_dir(key &string, dir &string) {
+pub fn win_remove_path_dir(key &string, dir &string) {
     $cmd_q := exec.command("reg", "query", key + "", "/v", "Path")
     out := cmd_q.combined_output() >>> (err) { << }
-    lines := setup_split_lines(out)
+    lines := split_lines(out)
     $current_path := ""
     $parsed := false
     for i in 0:lines.len {
-        line := setup_trim(lines[i])
+        line := trim(lines[i])
         lower := strings.to_lower(&line)
-        if val_has_prefix(&lower, "path") {
+        if has_prefix_val(&lower, "path") {
             $cut := -1
             for j in 4:line.len - 3 {
                 if line[j:j + 3] == "REG" {
@@ -435,9 +433,9 @@ fn pkg_win_remove_path_dir(key &string, dir &string) {
     _ := run_cmd_quiet(&cmd_set)
 }
 
-fn pkg_win_create_shortcut(lnk_path &string, target_exe &string, work_dir &string, desc &string) bool {
+pub fn win_create_shortcut(lnk_path &string, target_exe &string, work_dir &string, desc &string) bool {
     parent := filepath.dir(lnk_path)
-    setup_mkdir(&parent)
+    mkdir_all(&parent)
     dlr := string_from_byte(36)
     $ps := dlr + "ws = New-Object -ComObject WScript.Shell; "
     ps.push_str(dlr + "s = " + dlr + "ws.CreateShortcut('" + strings.replace_all(lnk_path, "'", "''") + "'); ")
@@ -451,16 +449,7 @@ fn pkg_win_create_shortcut(lnk_path &string, target_exe &string, work_dir &strin
     << run_cmd_quiet(&cmd)
 }
 
-fn pkg_try_cmd_combined(cmd &exec.Cmd, ok_out $&bool) string {
-    res := cmd.combined_output() >>> (err) {
-        *ok_out = false
-        << ""
-    }
-    *ok_out = true
-    << res
-}
-
-fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
+pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
     $env_key := "HKCU\\Environment"
     $arp_root := "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
     if all_users {
@@ -471,26 +460,26 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
     if modify_env {
         for i in 0:m.env.len {
             k := m.env[i].key + ""
-            if !pkg_safe_env_key(&k) { -> }
-            v := pkg_expand_env_val(&m.env[i].val, prefix)
+            if !safe_env_key(&k) { -> }
+            v := expand_env_val(&m.env[i].val, prefix)
             $cmd_env := exec.command("reg", "add", env_key, "/v", k + "", "/t", "REG_SZ", "/d", v, "/f")
             if !run_cmd_quiet(&cmd_env) { << false }
             ledger.env_keys.push(k)
         }
         if m.add_to_path {
-            p_entry := pkg_resolve_path_entry(prefix, m)
+            p_entry := resolve_path_entry(prefix, m)
             if p_entry.len > 0 {
                 $cmd_q := exec.command("reg", "query", env_key, "/v", "Path")
                 $query_ok := false
-                out := pkg_try_cmd_combined(&cmd_q, $&query_ok)
+                out := try_cmd_combined(&cmd_q, $&query_ok)
                 $cur_path := ""
                 $parsed := false
                 if query_ok {
-                    lines := setup_split_lines(out)
+                    lines := split_lines(out)
                     for i in 0:lines.len {
-                        line := setup_trim(lines[i])
+                        line := trim(lines[i])
                         lower := strings.to_lower(&line)
-                        if val_has_prefix(&lower, "path") {
+                        if has_prefix_val(&lower, "path") {
                             $cut := -1
                             for j in 4:line.len - 3 {
                                 if line[j:j + 3] == "REG" {
@@ -519,14 +508,14 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
                     if !run_cmd_quiet(&cmd_ap) { << false }
                 }
                 path_entry = p_entry
-                ledger.path_dir = pkg_effective_path_dir(m)
+                ledger.path_dir = effective_path_dir(m)
                 ledger.path_added = true
             }
         }
     }
 
     if do_shortcuts && m.shortcuts {
-        primary := pkg_primary_binary(prefix, m)
+        primary := primary_binary(prefix, m)
         if primary.len > 0 {
             $programs_dir := ""
             if all_users {
@@ -538,7 +527,7 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
             }
             if programs_dir.len > 0 {
                 lnk := programs_dir + "\\" + m.name + ".lnk"
-                if pkg_win_create_shortcut(&lnk, &primary, prefix, &m.description) {
+                if win_create_shortcut(&lnk, &primary, prefix, &m.description) {
                     ledger.shortcut_files.push(lnk)
                 }
             }
@@ -553,7 +542,7 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
                 }
                 if desk_dir.len > 0 {
                     dlnk := desk_dir + "\\" + m.name + ".lnk"
-                    if pkg_win_create_shortcut(&dlnk, &primary, prefix, &m.description) {
+                    if win_create_shortcut(&dlnk, &primary, prefix, &m.description) {
                         ledger.shortcut_files.push(dlnk)
                     }
                 }
@@ -561,11 +550,11 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
         }
     }
 
-    safe_id := pkg_safe_filename_id(&m.id)
+    safe_id := safe_filename_id(&m.id)
     arp_key := arp_root + "\\" + safe_id
     uninst_cmd_path := prefix + "\\uninstall.cmd"
     uninst_body := render_windows_uninstall_cmd(prefix, &arp_key, &ledger.shortcut_files, &ledger.env_keys, &path_entry)
-    setup_write_file(&uninst_cmd_path, &uninst_body)
+    write_file_ok(&uninst_cmd_path, &uninst_body)
 
     uninst_str := "cmd.exe /c \"" + uninst_cmd_path + "\""
     est_kb := (m.payload_raw_size + 1023) / 1024
@@ -593,7 +582,6 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
     _ := run_cmd_quiet(&c9)
     ledger.arp_key = arp_key
 
-    // Broadcast WM_SETTINGCHANGE so new terminals pick up updated PATH immediately.
     if modify_env {
         dlr := string_from_byte(36)
         $bc := exec.command("powershell", "-NoProfile", "-Command", "Add-Type -Namespace W -Name N -MemberDefinition '[DllImport(\"user32.dll\",CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr h,int m,IntPtr w,string l,int f,int t,out IntPtr r);'; [IntPtr]" + dlr + "r=0; [W.N]::SendMessageTimeout([IntPtr]0xffff,0x001A,[IntPtr]0,'Environment',2,3000,[ref]" + dlr + "r) | Out-Null")
@@ -602,17 +590,17 @@ fn pkg_integrate_windows(prefix &string, m &PkgManifest, all_users bool, modify_
     << true
 }
 
-fn pkg_cleanup_integration(ledger &InstalledLedger, modify_env bool, do_shortcuts bool) {
+pub fn cleanup_integration(ledger &InstalledLedger, modify_env bool, do_shortcuts bool) {
     os_code := xu_target_os()
     if do_shortcuts {
         if ledger.app_bundle_dst.len > 0 && is_dir(&ledger.app_bundle_dst) {
-            setup_remove_all(&ledger.app_bundle_dst)
+            remove_all_quiet(&ledger.app_bundle_dst)
             println("[uninstall] Removed " + ledger.app_bundle_dst)
         }
         for i in 0:ledger.shortcut_files.len {
             sf := ledger.shortcut_files[i] + ""
             if path_exists(&sf) {
-                setup_remove_file(&sf)
+                remove_file_quiet(&sf)
                 println("[uninstall] Removed " + sf)
             }
         }
@@ -634,10 +622,10 @@ fn pkg_cleanup_integration(ledger &InstalledLedger, modify_env bool, do_shortcut
             if ledger.path_added {
                 $pdir := ledger.prefix + ""
                 if ledger.path_dir.len > 0 { pdir = filepath.join([ledger.prefix + "", ledger.path_dir]) }
-                pkg_win_remove_path_dir(&env_key, &pdir)
+                win_remove_path_dir(&env_key, &pdir)
             }
         }
     } else if modify_env && ledger.id.len > 0 {
-        clean_app_unix_env(&ledger.id)
+        clean_unix_env(&ledger.id)
     }
 }

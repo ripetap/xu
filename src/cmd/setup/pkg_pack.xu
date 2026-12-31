@@ -1,7 +1,7 @@
 @main
 
 #errors
-#internal/sdk
+#internal/setuppkg
 #internal/toolpath
 #os
 #os/exec
@@ -56,25 +56,25 @@ fn pkg_write_stream_file_copy(src_path &string, dst_fd int, max_bytes int) int {
         $to_read := 65536
         if remaining < to_read { to_read = remaining }
         chunk := os_fd_read(in_fd, to_read) >>> (err) {
-            setup_close_fd(in_fd)
+            setuppkg.close_fd(in_fd)
             >> err
         }
         if chunk.len == 0 { <- }
         $written := 0
         while written < chunk.len {
             n := os_fd_write(dst_fd, chunk[written:chunk.len]) >>> (err) {
-                setup_close_fd(in_fd)
+                setuppkg.close_fd(in_fd)
                 >> err
             }
             if n <= 0 {
-                setup_close_fd(in_fd)
+                setuppkg.close_fd(in_fd)
                 >> errors.new("short write copying stub bytes")
             }
             written += n
         }
         remaining -= chunk.len
     }
-    setup_close_fd(in_fd)
+    setuppkg.close_fd(in_fd)
     if remaining != 0 { >> errors.new("unexpected EOF copying stub bytes") }
     << 0
 }
@@ -95,7 +95,7 @@ fn pkg_write_fd_all(fd int, data &string) int {
 // return only the clean stub prefix length so re-packing never double-embeds.
 fn pkg_clean_stub_len(stub_path &string) int {
     info := os_stat(stub_path + "") >>>
-    env := pkg_inspect_file(stub_path)
+    env := setuppkg.inspect_file(stub_path)
     if env.found && env.kind == "trailer-v2" && env.stub_len > 0 {
         << env.stub_len
     }
@@ -111,7 +111,7 @@ fn pkg_find_sdk_root(self_exe &string) string {
     $cur := filepath.dir(self_exe)
     for i in 0:8 {
         src_check := cur + "/src/cmd/setup/main.xu"
-        if path_exists(&src_check) { << cur }
+        if setuppkg.path_exists(&src_check) { << cur }
         parent := filepath.dir(&cur)
         if parent.len == 0 || parent == cur { <- }
         cur = parent
@@ -119,18 +119,18 @@ fn pkg_find_sdk_root(self_exe &string) string {
     env_root := os.getenv("XU_ROOT")
     if env_root.len > 0 {
         src_check := env_root + "/src/cmd/setup/main.xu"
-        if path_exists(&src_check) { << env_root }
+        if setuppkg.path_exists(&src_check) { << env_root }
     }
     << ""
 }
 
 fn pkg_find_xu_compiler(self_exe &string) string {
     sib := toolpath.sibling(&"xu") >>> (err) { << "" }
-    if sib.len > 0 && path_exists(&sib) { << sib }
+    if sib.len > 0 && setuppkg.path_exists(&sib) { << sib }
     bin_dir := filepath.dir(self_exe)
     $local_xu := bin_dir + "/xu"
     if xu_target_os() == 2 { local_xu = local_xu + ".exe" }
-    if path_exists(&local_xu) { << local_xu }
+    if setuppkg.path_exists(&local_xu) { << local_xu }
     looked := exec.look_path("xu") >>> (err) { << "" }
     << looked
 }
@@ -141,7 +141,7 @@ fn pkg_tool_exists(name string) bool {
 }
 
 fn pkg_stub_valid_bool(stub_path &string, target &string) bool {
-    _ := pkg_validate_stub_binary(stub_path, target) >>> (err) { << false }
+    _ := setuppkg.validate_stub_binary(stub_path, target) >>> (err) { << false }
     << true
 }
 
@@ -167,77 +167,21 @@ fn pkg_stub_cache_base() string {
     << ""
 }
 
-fn pkg_resolve_stub(self_exe &string, target &string, explicit_stub &string) string {
-    if explicit_stub.len > 0 {
-        abs := filepath.abs(explicit_stub) >>>
-        pkg_validate_stub_binary(&abs, target) >>>
-        << abs
-    }
-    host := detect_host_platform()
-    if *target == host {
-        pkg_validate_stub_binary(self_exe, target) >>>
-        << self_exe + ""
-    }
-
-    sdk_root := pkg_find_sdk_root(self_exe)
-    $exe_suffix := ""
-    if strings.has_prefix(target, "windows-") { exe_suffix = ".exe" }
-    stub_name := "xu-setup" + exe_suffix
-
-    if sdk_root.len > 0 {
-        bundled := sdk_root + "/bin/platform/" + *target + "/" + stub_name
-        if path_exists(&bundled) {
-            pkg_validate_stub_binary(&bundled, target) >>>
-            << bundled
-        }
-    }
-
-    cache_base := pkg_stub_cache_base()
-    $cache_stub := ""
-    if cache_base.len > 0 {
-        cache_dir := filepath.join([cache_base, toolpath.toolchain_version(), target + ""])
-        cache_stub = cache_dir + "/" + stub_name
-        if path_exists(&cache_stub) {
-            if pkg_stub_valid_bool(&cache_stub, target) { << cache_stub }
-            setup_remove_file(&cache_stub)
-        }
-    }
-
-    // Auto-build cross-target stub on demand using sibling xu compiler.
-    xu_bin := pkg_find_xu_compiler(self_exe)
-    if xu_bin.len == 0 || sdk_root.len == 0 {
-        >> errors.new("cannot resolve stub binary for target '" + *target + "'; pass --stub PATH or install full Xu SDK")
-    }
-    setup_src := sdk_root + "/src/cmd/setup"
-    if !is_dir(&setup_src) {
-        >> errors.new("Xu SDK missing src/cmd/setup sources; pass --stub PATH for target '" + *target + "'")
-    }
-    $out_stub := cache_stub + ""
-    if out_stub.len > 0 {
-        cache_parent := filepath.dir(&out_stub)
-        if !pkg_try_mkdir(&cache_parent) {
-            out_stub = ""
-        }
-    }
-    if out_stub.len == 0 {
-        tmp_dir := os.mkdir_temp(os.temp_dir(), "xu-setup-stub-") >>>
-        out_stub = tmp_dir + "/" + stub_name
-    }
-
-    println("[stub] Building " + *target + " setup stub...")
+fn pkg_build_stub_from_dir(sdk_root &string, xu_bin &string, src_dir &string, target &string, out_stub &string) int {
+    println("[stub] Building " + *target + " setup stub from " + filepath.base(src_dir) + "...")
     $built_gui := false
     if *target == "windows-x64" {
         win_script := sdk_root + "/scripts/pack_windows_ui_oneexe.py"
         has_mingw := pkg_tool_exists("x86_64-w64-mingw32-g++") || (xu_target_os() == 2 && pkg_tool_exists("g++"))
-        if path_exists(&win_script) && has_mingw && pkg_tool_exists("python3") {
-            $py_cmd := exec.command("python3", win_script, "--src", setup_src + "/main.xu", "--no-webview", "--no-publish", "--xu", xu_bin, "-o", out_stub)
-            py_cmd.add_env("XU_ROOT=" + sdk_root)
-            py_cmd.add_env("XU_STDLIB_ROOT=" + sdk_root + "/src")
+        if setuppkg.path_exists(&win_script) && has_mingw && pkg_tool_exists("python3") {
+            $py_cmd := exec.command("python3", win_script, "--src", *src_dir + "/main.xu", "--no-webview", "--no-publish", "--opt-size", "--xu", xu_bin + "", "-o", out_stub + "")
+            py_cmd.add_env("XU_ROOT=" + *sdk_root)
+            py_cmd.add_env("XU_STDLIB_ROOT=" + *sdk_root + "/src")
             py_cmd.add_env("XUPATH=")
             py_err := pkg_try_run_cmd_status(&py_cmd)
             if py_err.len > 0 {
                 eprintln("[stub] warning: Windows GUI stub build failed (" + py_err + "); falling back to console stub")
-            } else if path_exists(&out_stub) {
+            } else if setuppkg.path_exists(out_stub) {
                 built_gui = true
             } else {
                 eprintln("[stub] warning: Windows GUI stub output missing; falling back to console stub")
@@ -246,79 +190,187 @@ fn pkg_resolve_stub(self_exe &string, target &string, explicit_stub &string) str
     } else if strings.has_prefix(target, "macos-") && xu_target_os() == 0 {
         mac_script := sdk_root + "/scripts/pack_macos_ui_oneexe.py"
         arch := (*target)[6:target.len]
-        if path_exists(&mac_script) && pkg_tool_exists("python3") {
-            $py_cmd := exec.command("python3", mac_script, "--src", setup_src + "/main.xu", "--arch", arch, "--no-webview", "--xu", xu_bin, "-o", out_stub)
-            py_cmd.add_env("XU_ROOT=" + sdk_root)
-            py_cmd.add_env("XU_STDLIB_ROOT=" + sdk_root + "/src")
+        if setuppkg.path_exists(&mac_script) && pkg_tool_exists("python3") {
+            $py_cmd := exec.command("python3", mac_script, "--src", *src_dir + "/main.xu", "--arch", arch, "--no-webview", "--opt-size", "--xu", xu_bin + "", "-o", out_stub + "")
+            py_cmd.add_env("XU_ROOT=" + *sdk_root)
+            py_cmd.add_env("XU_STDLIB_ROOT=" + *sdk_root + "/src")
             py_cmd.add_env("XUPATH=")
             py_err := pkg_try_run_cmd_status(&py_cmd)
             if py_err.len > 0 {
                 eprintln("[stub] warning: macOS GUI stub build failed (" + py_err + "); falling back to console stub")
-            } else if path_exists(&out_stub) {
+            } else if setuppkg.path_exists(out_stub) {
                 built_gui = true
             }
         }
     }
 
     if !built_gui {
-        $bcmd := exec.command(xu_bin, "build", setup_src, "--target", target + "", "--no-desktop", "-o", out_stub)
-        bcmd.add_env("XU_ROOT=" + sdk_root)
-        bcmd.add_env("XU_STDLIB_ROOT=" + sdk_root + "/src")
+        $bcmd := exec.command(xu_bin + "", "build", src_dir + "", "--target", target + "", "--no-desktop", "--size-aggressive", "-o", out_stub + "")
+        bcmd.add_env("XU_ROOT=" + *sdk_root)
+        bcmd.add_env("XU_STDLIB_ROOT=" + *sdk_root + "/src")
         bcmd.add_env("XUPATH=")
         bout := bcmd.combined_output() >>> (err) {
             >> errors.new("failed to build stub for " + *target + ": " + err.msg())
         }
-        if !path_exists(&out_stub) {
+        if !setuppkg.path_exists(out_stub) {
             >> errors.new("stub compiler produced no output for " + *target + ": " + bout)
         }
     }
-    pkg_validate_stub_binary(&out_stub, target) >>>
+    setuppkg.validate_stub_binary(out_stub, target) >>>
     if !strings.has_prefix(target, "windows-") {
-        setup_chmod(&out_stub, 493)
+        setuppkg.chmod_quiet(out_stub, 493)
     }
+    << 0
+}
+
+fn pkg_resolve_stub(self_exe &string, target &string, explicit_stub &string) string {
+    if explicit_stub.len > 0 {
+        abs := filepath.abs(explicit_stub) >>>
+        setuppkg.validate_stub_binary(&abs, target) >>>
+        << abs
+    }
+    host := setuppkg.detect_host_platform()
+    sdk_root := pkg_find_sdk_root(self_exe)
+    $exe_suffix := ""
+    if strings.has_prefix(target, "windows-") { exe_suffix = ".exe" }
+    slim_name := "xu-setup-stub" + exe_suffix
+    legacy_name := "xu-setup" + exe_suffix
+
+    // Prefer dedicated lightweight offline stub (xu-setup-stub) across all targets.
+    if *target == host {
+        sib_stub := filepath.dir(self_exe) + "/" + slim_name
+        if setuppkg.path_exists(&sib_stub) && pkg_stub_valid_bool(&sib_stub, target) {
+            << sib_stub
+        }
+        if sdk_root.len > 0 {
+            bin_stub := sdk_root + "/bin/" + slim_name
+            if setuppkg.path_exists(&bin_stub) && pkg_stub_valid_bool(&bin_stub, target) {
+                << bin_stub
+            }
+        }
+    }
+    if sdk_root.len > 0 {
+        bundled_slim := sdk_root + "/bin/platform/" + *target + "/" + slim_name
+        if setuppkg.path_exists(&bundled_slim) {
+            setuppkg.validate_stub_binary(&bundled_slim, target) >>>
+            << bundled_slim
+        }
+    }
+
+    cache_base := pkg_stub_cache_base()
+    $cache_slim := ""
+    if cache_base.len > 0 {
+        cache_dir := filepath.join([cache_base, toolpath.toolchain_version(), target + ""])
+        cache_slim = cache_dir + "/" + slim_name
+        if setuppkg.path_exists(&cache_slim) {
+            if pkg_stub_valid_bool(&cache_slim, target) { << cache_slim }
+            setuppkg.remove_file_quiet(&cache_slim)
+        }
+    }
+
+    xu_bin := pkg_find_xu_compiler(self_exe)
+    if sdk_root.len > 0 && xu_bin.len > 0 {
+        slim_src := sdk_root + "/src/cmd/setup-stub"
+        if setuppkg.is_dir(&slim_src) {
+            $out_stub := cache_slim + ""
+            if out_stub.len > 0 {
+                cache_parent := filepath.dir(&out_stub)
+                if !pkg_try_mkdir(&cache_parent) {
+                    out_stub = ""
+                }
+            }
+            if out_stub.len == 0 {
+                tmp_dir := os.mkdir_temp(os.temp_dir(), "xu-setup-stub-") >>>
+                out_stub = tmp_dir + "/" + slim_name
+            }
+            pkg_build_stub_from_dir(&sdk_root, &xu_bin, &slim_src, target, &out_stub) >>>
+            << out_stub
+        }
+    }
+
+    // Fallback when src/cmd/setup-stub is unavailable (e.g. standalone xu-setup).
+    if *target == host {
+        setuppkg.validate_stub_binary(self_exe, target) >>>
+        << self_exe + ""
+    }
+    if sdk_root.len > 0 {
+        bundled := sdk_root + "/bin/platform/" + *target + "/" + legacy_name
+        if setuppkg.path_exists(&bundled) {
+            setuppkg.validate_stub_binary(&bundled, target) >>>
+            << bundled
+        }
+    }
+    $cache_legacy := ""
+    if cache_base.len > 0 {
+        cache_dir := filepath.join([cache_base, toolpath.toolchain_version(), target + ""])
+        cache_legacy = cache_dir + "/" + legacy_name
+        if setuppkg.path_exists(&cache_legacy) {
+            if pkg_stub_valid_bool(&cache_legacy, target) { << cache_legacy }
+            setuppkg.remove_file_quiet(&cache_legacy)
+        }
+    }
+    if xu_bin.len == 0 || sdk_root.len == 0 {
+        >> errors.new("cannot resolve stub binary for target '" + *target + "'; pass --stub PATH or install full Xu SDK")
+    }
+    setup_src := sdk_root + "/src/cmd/setup"
+    if !setuppkg.is_dir(&setup_src) {
+        >> errors.new("Xu SDK missing src/cmd/setup sources; pass --stub PATH for target '" + *target + "'")
+    }
+    $out_stub := cache_legacy + ""
+    if out_stub.len > 0 {
+        cache_parent := filepath.dir(&out_stub)
+        if !pkg_try_mkdir(&cache_parent) {
+            out_stub = ""
+        }
+    }
+    if out_stub.len == 0 {
+        tmp_dir := os.mkdir_temp(os.temp_dir(), "xu-setup-stub-") >>>
+        out_stub = tmp_dir + "/" + legacy_name
+    }
+    pkg_build_stub_from_dir(&sdk_root, &xu_bin, &setup_src, target, &out_stub) >>>
     << out_stub
 }
 
 fn pkg_write_single_file_trailer(stub_path &string, payload &string, icon &string, manifest_xun &string, out_path &string, is_win bool) int {
     stub_len := pkg_clean_stub_len(stub_path) >>>
-    trailer := pkg_format_trailer(payload.len, icon.len, manifest_xun.len) >>>
+    trailer := setuppkg.format_trailer(payload.len, icon.len, manifest_xun.len) >>>
     parent := filepath.dir(out_path)
     if parent.len > 0 { os.mkdir_all(parent) >>> }
     tmp_path := out_path + ".tmp-" + str(os.getpid())
-    setup_remove_file(&tmp_path)
+    setuppkg.remove_file_quiet(&tmp_path)
     out_fd := os_open(tmp_path + "", os.O_CREATE) >>>
     pkg_write_stream_file_copy(stub_path, out_fd, stub_len) >>> (err) {
-        setup_close_fd(out_fd)
-        setup_remove_file(&tmp_path)
+        setuppkg.close_fd(out_fd)
+        setuppkg.remove_file_quiet(&tmp_path)
         >> err
     }
     pkg_write_fd_all(out_fd, payload) >>> (err) {
-        setup_close_fd(out_fd)
-        setup_remove_file(&tmp_path)
+        setuppkg.close_fd(out_fd)
+        setuppkg.remove_file_quiet(&tmp_path)
         >> err
     }
     if icon.len > 0 {
         pkg_write_fd_all(out_fd, icon) >>> (err) {
-            setup_close_fd(out_fd)
-            setup_remove_file(&tmp_path)
+            setuppkg.close_fd(out_fd)
+            setuppkg.remove_file_quiet(&tmp_path)
             >> err
         }
     }
     pkg_write_fd_all(out_fd, manifest_xun) >>> (err) {
-        setup_close_fd(out_fd)
-        setup_remove_file(&tmp_path)
+        setuppkg.close_fd(out_fd)
+        setuppkg.remove_file_quiet(&tmp_path)
         >> err
     }
     pkg_write_fd_all(out_fd, &trailer) >>> (err) {
-        setup_close_fd(out_fd)
-        setup_remove_file(&tmp_path)
+        setuppkg.close_fd(out_fd)
+        setuppkg.remove_file_quiet(&tmp_path)
         >> err
     }
-    setup_close_fd(out_fd)
+    setuppkg.close_fd(out_fd)
     if !is_win { os.chmod(tmp_path + "", 493) >>> }
-    setup_remove_file(out_path)
+    setuppkg.remove_file_quiet(out_path)
     os.rename(tmp_path + "", out_path + "") >>> (err) {
-        setup_remove_file(&tmp_path)
+        setuppkg.remove_file_quiet(&tmp_path)
         >> err
     }
     << 0
@@ -343,12 +395,12 @@ fn pkg_build_icns(icon_path &string, out_icns &string, temp_dir &string) bool {
     }
     $ic := exec.command("iconutil", "-c", "icns", iconset, "-o", out_icns + "")
     _ := ic.combined_output() >>> (err) { << false }
-    << path_exists(out_icns)
+    << setuppkg.path_exists(out_icns)
 }
 
-fn pkg_render_installer_plist(m &PkgManifest, exec_name &string, has_icns bool) string {
+fn pkg_render_installer_plist(m &setuppkg.Manifest, exec_name &string, has_icns bool) string {
     display := m.name + " Setup"
-    bid := pkg_safe_filename_id(&m.id) + ".setup"
+    bid := setuppkg.safe_filename_id(&m.id) + ".setup"
     $p := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     p.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
     p.push_str("<plist version=\"1.0\">\n<dict>\n")
@@ -371,25 +423,25 @@ fn pkg_render_installer_plist(m &PkgManifest, exec_name &string, has_icns bool) 
     << p
 }
 
-fn pkg_write_macos_app(stub_path &string, m &PkgManifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_app &string, temp_dir &string) int {
+fn pkg_write_macos_app(stub_path &string, m &setuppkg.Manifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_app &string, temp_dir &string) int {
     stub_len := pkg_clean_stub_len(stub_path) >>>
     parent := filepath.dir(out_app)
     if parent.len > 0 { os.mkdir_all(parent) >>> }
-    setup_remove_all(out_app)
+    setuppkg.remove_all_quiet(out_app)
 
     macos_dir := out_app + "/Contents/MacOS"
     res_dir := out_app + "/Contents/Resources"
     os.mkdir_all(macos_dir + "") >>>
     os.mkdir_all(res_dir + "") >>>
 
-    exec_name := pkg_slugify(&m.name) + "-setup"
+    exec_name := setuppkg.slugify(&m.name) + "-setup"
     exe_dst := macos_dir + "/" + exec_name
     out_fd := os_open(exe_dst + "", os.O_CREATE) >>>
     pkg_write_stream_file_copy(stub_path, out_fd, stub_len) >>> (err) {
-        setup_close_fd(out_fd)
+        setuppkg.close_fd(out_fd)
         >> err
     }
-    setup_close_fd(out_fd)
+    setuppkg.close_fd(out_fd)
     os.chmod(exe_dst + "", 493) >>>
 
     os.write(res_dir + "/xupack.xun", manifest_xun + "") >>>
@@ -423,7 +475,7 @@ fn pkg_write_macos_app(stub_path &string, m &PkgManifest, payload &string, icon_
     << 0
 }
 
-fn pkg_write_macos_pkg(stub_path &string, m &PkgManifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_pkg &string, temp_dir &string) int {
+fn pkg_write_macos_pkg(stub_path &string, m &setuppkg.Manifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_pkg &string, temp_dir &string) int {
     if !pkg_tool_exists("pkgbuild") {
         >> errors.new("pkgbuild not found (macOS .pkg format requires a macOS host)")
     }
@@ -434,14 +486,14 @@ fn pkg_write_macos_pkg(stub_path &string, m &PkgManifest, payload &string, icon_
     inner_app := scripts_dir + "/Setup.app"
     pkg_write_macos_app(stub_path, m, payload, icon_bytes, icon_src_path, manifest_xun, &inner_app, temp_dir) >>>
 
-    exec_name := pkg_slugify(&m.name) + "-setup"
-    slug := pkg_slugify(&m.name)
+    exec_name := setuppkg.slugify(&m.name) + "-setup"
+    slug := setuppkg.slugify(&m.name)
     default_sys := "/usr/local/" + slug
     $sys_prefix := default_sys + ""
     if m.prefix_macos.len > 0 && strings.has_prefix(&m.prefix_macos, "/") {
         sys_prefix = m.prefix_macos + ""
     }
-    path_dir := pkg_effective_path_dir(m)
+    path_dir := setuppkg.effective_path_dir(m)
     $path_entry := sys_prefix + ""
     if path_dir.len > 0 { path_entry = sys_prefix + "/" + path_dir }
 
@@ -463,20 +515,20 @@ fn pkg_write_macos_pkg(stub_path &string, m &PkgManifest, payload &string, icon_
 
     parent := filepath.dir(out_pkg)
     if parent.len > 0 { os.mkdir_all(parent) >>> }
-    setup_remove_file(out_pkg)
+    setuppkg.remove_file_quiet(out_pkg)
 
-    bid := pkg_safe_filename_id(&m.id)
+    bid := setuppkg.safe_filename_id(&m.id)
     $pb := exec.command("pkgbuild", "--nopayload", "--scripts", scripts_dir, "--identifier", bid, "--version", m.version + "", out_pkg + "")
     pb_out := pb.combined_output() >>> (err) {
         >> errors.new("pkgbuild failed: " + err.msg())
     }
-    if !path_exists(out_pkg) {
+    if !setuppkg.path_exists(out_pkg) {
         >> errors.new("pkgbuild produced no output: " + pb_out)
     }
     << 0
 }
 
-fn pkg_write_macos_dmg(stub_path &string, m &PkgManifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_dmg &string, temp_dir &string, items &[]PkgStagedItem) int {
+fn pkg_write_macos_dmg(stub_path &string, m &setuppkg.Manifest, payload &string, icon_bytes &string, icon_src_path &string, manifest_xun &string, out_dmg &string, temp_dir &string, items &[]PkgStagedItem) int {
     if !pkg_tool_exists("hdiutil") {
         >> errors.new("hdiutil not found (macOS .dmg format requires a macOS host)")
     }
@@ -498,14 +550,14 @@ fn pkg_write_macos_dmg(stub_path &string, m &PkgManifest, payload &string, icon_
                 <-
             }
         }
-        if src_bundle.len > 0 && is_dir(&src_bundle) {
+        if src_bundle.len > 0 && setuppkg.is_dir(&src_bundle) {
             dst_bundle := dmg_src + "/" + bundle_base
             $cp_cmd := exec.command("cp", "-R", src_bundle, dst_bundle + "")
             cp_err := pkg_try_run_cmd_status(&cp_cmd)
             if cp_err.len > 0 {
                 eprintln("[warn] could not include drag-install bundle in DMG: " + cp_err)
             }
-            if is_dir(&dst_bundle) {
+            if setuppkg.is_dir(&dst_bundle) {
                 pkg_try_symlink("/Applications", dmg_src + "/Applications")
             }
         }
@@ -513,14 +565,14 @@ fn pkg_write_macos_dmg(stub_path &string, m &PkgManifest, payload &string, icon_
 
     parent := filepath.dir(out_dmg)
     if parent.len > 0 { os.mkdir_all(parent) >>> }
-    setup_remove_file(out_dmg)
+    setuppkg.remove_file_quiet(out_dmg)
 
     volname := m.name + " " + m.version
     $hd := exec.command("hdiutil", "create", "-volname", volname, "-srcfolder", dmg_src, "-ov", "-format", "UDZO", out_dmg + "")
     hd_out := hd.combined_output() >>> (err) {
         >> errors.new("hdiutil create failed: " + err.msg())
     }
-    if !path_exists(out_dmg) {
+    if !setuppkg.path_exists(out_dmg) {
         >> errors.new("hdiutil produced no DMG output: " + hd_out)
     }
     << 0
@@ -530,41 +582,44 @@ fn pkg_write_macos_single_bin(self_exe &string, stub_path &string, target &strin
     sdk_root := pkg_find_sdk_root(self_exe)
     mac_script := sdk_root + "/scripts/pack_macos_ui_oneexe.py"
     xu_bin := pkg_find_xu_compiler(self_exe)
-    if explicit_stub.len == 0 && xu_target_os() == 0 && sdk_root.len > 0 && xu_bin.len > 0 && path_exists(&mac_script) && pkg_tool_exists("python3") {
+    if explicit_stub.len == 0 && xu_target_os() == 0 && sdk_root.len > 0 && xu_bin.len > 0 && setuppkg.path_exists(&mac_script) && pkg_tool_exists("python3") {
         env_file := temp_dir + "/pkg_envelope.bin"
-        trailer := pkg_format_trailer(payload.len, icon_bytes.len, manifest_xun.len) >>>
+        trailer := setuppkg.format_trailer(payload.len, icon_bytes.len, manifest_xun.len) >>>
         fd := os_open(env_file, os.O_CREATE) >>>
         pkg_write_fd_all(fd, payload) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             >> err
         }
         if icon_bytes.len > 0 { pkg_write_fd_all(fd, icon_bytes) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             >> err
         } }
         pkg_write_fd_all(fd, manifest_xun) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             >> err
         }
         pkg_write_fd_all(fd, &trailer) >>> (err) {
-            setup_close_fd(fd)
+            setuppkg.close_fd(fd)
             >> err
         }
-        setup_close_fd(fd)
+        setuppkg.close_fd(fd)
 
         arch := (*target)[6:target.len]
         parent := filepath.dir(out_path)
         if parent.len > 0 { os.mkdir_all(parent) >>> }
-        setup_remove_file(out_path)
-        setup_main := sdk_root + "/src/cmd/setup/main.xu"
-        $cmd := exec.command("python3", mac_script, "--src", setup_main, "--arch", arch, "--no-webview", "--package-payload", env_file, "--xu", xu_bin, "-o", out_path + "")
+        setuppkg.remove_file_quiet(out_path)
+        $setup_main := sdk_root + "/src/cmd/setup-stub/main.xu"
+        if !setuppkg.path_exists(&setup_main) {
+            setup_main = sdk_root + "/src/cmd/setup/main.xu"
+        }
+        $cmd := exec.command("python3", mac_script, "--src", setup_main, "--arch", arch, "--no-webview", "--opt-size", "--package-payload", env_file, "--xu", xu_bin, "-o", out_path + "")
         cmd.add_env("XU_ROOT=" + sdk_root)
         cmd.add_env("XU_STDLIB_ROOT=" + sdk_root + "/src")
         cmd.add_env("XUPATH=")
         out := cmd.combined_output() >>> (err) {
             >> errors.new("macOS signed single-file build failed: " + err.msg())
         }
-        if !path_exists(out_path) {
+        if !setuppkg.path_exists(out_path) {
             >> errors.new("pack_macos_ui_oneexe produced no output: " + out)
         }
         if pkg_tool_exists("codesign") {
@@ -577,8 +632,8 @@ fn pkg_write_macos_single_bin(self_exe &string, stub_path &string, target &strin
     << pkg_write_single_file_trailer(stub_path, payload, icon_bytes, manifest_xun, out_path, false) >>>
 }
 
-fn pkg_default_output_path(m &PkgManifest, target &string, fmt &string, base_dir &string) string {
-    slug := pkg_slugify(&m.name)
+fn pkg_default_output_path(m &setuppkg.Manifest, target &string, fmt &string, base_dir &string) string {
+    slug := setuppkg.slugify(&m.name)
     if *fmt == "app" {
         << filepath.join([base_dir + "", m.name + "-" + m.version + "-" + *target + "-Setup.app"])
     }
@@ -631,12 +686,12 @@ fn print_pack_help() {
     println("  -h, --help                Show this help")
 }
 
-fn pkg_split_env_pair(raw &string) PkgEnvEntry {
+fn pkg_split_env_pair(raw &string) setuppkg.EnvEntry {
     eq := strings.index_of(raw, "=")
     if eq <= 0 { >> errors.new("invalid --env value '" + *raw + "' (expected KEY=VAL)") }
     k := raw[0:eq]
     v := raw[eq + 1:raw.len]
-    << PkgEnvEntry{key: k, val: v}
+    << setuppkg.EnvEntry{key: k, val: v}
 }
 
 fn run_setup_pack(args []string) int {
@@ -671,7 +726,7 @@ fn run_setup_pack(args []string) int {
     $terminal_set := false
     $terminal := false
     $category := ""
-    $extra_env := []PkgEnvEntry{}
+    $extra_env := []setuppkg.EnvEntry{}
     $default_prefix := ""
 
     $i := 0
@@ -947,7 +1002,7 @@ fn run_setup_pack(args []string) int {
     }
 
     // Load manifest if positional points to a .xun file or directory containing setup.xun.
-    $m := empty_pkg_manifest()
+    $m := setuppkg.empty_manifest()
     $base_dir := os.getwd()
     $loaded_manifest := false
     if pos.len > 0 {
@@ -955,14 +1010,14 @@ fn run_setup_pack(args []string) int {
             eprintln("xu-setup pack: " + err.msg())
             << 1
         }
-        if is_dir(&abs_pos) {
+        if setuppkg.is_dir(&abs_pos) {
             cand := abs_pos + "/setup.xun"
-            if path_exists(&cand) {
+            if setuppkg.path_exists(&cand) {
                 raw := os.read(cand + "") >>> (err) {
                     eprintln("xu-setup pack: " + err.msg())
                     << 1
                 }
-                m = parse_pkg_manifest(&raw) >>> (err) {
+                m = setuppkg.parse_manifest(&raw) >>> (err) {
                     eprintln("xu-setup pack: " + err.msg())
                     << 1
                 }
@@ -977,14 +1032,14 @@ fn run_setup_pack(args []string) int {
                 eprintln("xu-setup pack: " + err.msg())
                 << 1
             }
-            m = parse_pkg_manifest(&raw) >>> (err) {
+            m = setuppkg.parse_manifest(&raw) >>> (err) {
                 eprintln("xu-setup pack: " + err.msg())
                 << 1
             }
             base_dir = filepath.dir(&abs_pos)
             loaded_manifest = true
         }
-    } else if path_exists(&"setup.xun") {
+    } else if setuppkg.path_exists(&"setup.xun") {
         cand := filepath.abs(&"setup.xun") >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
             << 1
@@ -993,7 +1048,7 @@ fn run_setup_pack(args []string) int {
             eprintln("xu-setup pack: " + err.msg())
             << 1
         }
-        m = parse_pkg_manifest(&raw) >>> (err) {
+        m = setuppkg.parse_manifest(&raw) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
             << 1
         }
@@ -1012,11 +1067,11 @@ fn run_setup_pack(args []string) int {
     if icon.len > 0 { m.icon_file = icon }
     if license.len > 0 { m.license_file = license }
     if accent.len > 0 { m.accent = accent }
-    if app_bundle.len > 0 { m.app_bundle = pkg_clean_rel_path(&app_bundle) }
+    if app_bundle.len > 0 { m.app_bundle = setuppkg.clean_rel_path(&app_bundle) }
     if extra_bins.len > 0 {
         m.bins = []string{}
         for bi in 0:extra_bins.len {
-            m.bins.push(pkg_clean_rel_path(&extra_bins[bi]))
+            m.bins.push(setuppkg.clean_rel_path(&extra_bins[bi]))
         }
     }
     if path_dir_set {
@@ -1036,7 +1091,7 @@ fn run_setup_pack(args []string) int {
     }
 
     if target.len > 0 { m.target = target }
-    if m.target.len == 0 { m.target = detect_host_platform() }
+    if m.target.len == 0 { m.target = setuppkg.detect_host_platform() }
     if !pkg_is_valid_target(&m.target) {
         eprintln("xu-setup pack: unsupported target '" + m.target + "'")
         << 1
@@ -1054,13 +1109,13 @@ fn run_setup_pack(args []string) int {
     }
 
     if compression.len > 0 {
-        m.compression = pkg_normalize_compression(&compression) >>> (err) {
+        m.compression = setuppkg.normalize_compression(&compression) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
             << 1
         }
-        if !level_set { m.compression_level = pkg_default_level(&m.compression) }
+        if !level_set { m.compression_level = setuppkg.default_level(&m.compression) }
     } else {
-        m.compression = pkg_normalize_compression(&m.compression) >>> (err) {
+        m.compression = setuppkg.normalize_compression(&m.compression) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
             << 1
         }
@@ -1071,8 +1126,8 @@ fn run_setup_pack(args []string) int {
         if m.source.len > 0 { m.name = filepath.base(&m.source) }
         else { m.name = filepath.base(&base_dir) }
     }
-    if m.id.len == 0 { m.id = "org.xulang." + pkg_slugify(&m.name) }
-    if !pkg_is_safe_id(&m.id) {
+    if m.id.len == 0 { m.id = "org.xulang." + setuppkg.slugify(&m.name) }
+    if !setuppkg.is_safe_id(&m.id) {
         eprintln("xu-setup pack: invalid app id '" + m.id + "' (use ASCII letters, digits, '.', '-', '_')")
         << 1
     }
@@ -1098,8 +1153,8 @@ fn run_setup_pack(args []string) int {
     if m.license_file.len > 0 && m.license_text.len == 0 {
         $cand := m.license_file + ""
         if !filepath.is_abs(&cand) { cand = filepath.join([base_dir + "", cand]) }
-        if path_exists(&cand) {
-            m.license_text = pkg_try_read_bytes(&cand)
+        if setuppkg.path_exists(&cand) {
+            m.license_text = setuppkg.try_read_bytes(&cand)
         }
     }
 
@@ -1135,10 +1190,10 @@ fn run_setup_pack(args []string) int {
     m.file_count = archive.file_count
     m.created_by = "xu-setup " + toolpath.toolchain_version()
 
-    manifest_xun := encode_pkg_manifest(&m)
+    manifest_xun := setuppkg.encode_manifest(&m)
 
     argv0 := os.argv()[0]
-    $self_exe := setup_resolve_self_exe(argv0 + "")
+    $self_exe := setuppkg.resolve_self_exe(argv0 + "")
     self_exe = filepath.abs(&self_exe) >>> (err) {
         eprintln("xu-setup pack: " + err.msg())
         << 1
@@ -1156,40 +1211,40 @@ fn run_setup_pack(args []string) int {
     if m.format == "app" {
         pkg_write_macos_app(&stub_path, &m, &archive.bytes, &icon_bytes, &icon_abs, &manifest_xun, &final_out, &temp_dir) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
-            setup_remove_all(&temp_dir)
+            setuppkg.remove_all_quiet(&temp_dir)
             << 1
         }
     } else if m.format == "pkg" {
         pkg_write_macos_pkg(&stub_path, &m, &archive.bytes, &icon_bytes, &icon_abs, &manifest_xun, &final_out, &temp_dir) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
-            setup_remove_all(&temp_dir)
+            setuppkg.remove_all_quiet(&temp_dir)
             << 1
         }
     } else if m.format == "dmg" {
         pkg_write_macos_dmg(&stub_path, &m, &archive.bytes, &icon_bytes, &icon_abs, &manifest_xun, &final_out, &temp_dir, &items) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
-            setup_remove_all(&temp_dir)
+            setuppkg.remove_all_quiet(&temp_dir)
             << 1
         }
     } else if strings.has_prefix(&m.target, "macos-") {
         pkg_write_macos_single_bin(&self_exe, &stub_path, &m.target, &explicit_stub, &archive.bytes, &icon_bytes, &manifest_xun, &final_out, &temp_dir) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
-            setup_remove_all(&temp_dir)
+            setuppkg.remove_all_quiet(&temp_dir)
             << 1
         }
     } else {
         is_win := strings.has_prefix(&m.target, "windows-")
         pkg_write_single_file_trailer(&stub_path, &archive.bytes, &icon_bytes, &manifest_xun, &final_out, is_win) >>> (err) {
             eprintln("xu-setup pack: " + err.msg())
-            setup_remove_all(&temp_dir)
+            setuppkg.remove_all_quiet(&temp_dir)
             << 1
         }
     }
 
-    setup_remove_all(&temp_dir)
+    setuppkg.remove_all_quiet(&temp_dir)
 
     $out_size := 0
-    if !is_dir(&final_out) {
+    if !setuppkg.is_dir(&final_out) {
         out_size = pkg_try_file_size(&final_out)
     }
 
@@ -1197,11 +1252,11 @@ fn run_setup_pack(args []string) int {
     println("  Installer created: " + final_out)
     println("  App:         " + m.name + " v" + m.version + " (" + m.id + ")")
     println("  Target:      " + m.target + "  Format: " + m.format)
-    println("  Compression: " + m.compression + " level " + str(m.compression_level) + "  " + pkg_format_ratio(archive.raw_size, archive.compressed_size))
+    println("  Compression: " + m.compression + " level " + str(m.compression_level) + "  " + setuppkg.format_ratio(archive.raw_size, archive.compressed_size))
     println("  Files:       " + str(archive.file_count))
     println("  SHA-256:     " + archive.sha256)
     if out_size > 0 {
-        println("  Output size: " + pkg_format_bytes(out_size))
+        println("  Output size: " + setuppkg.format_bytes(out_size))
     }
     if loaded_manifest {
         println("  Manifest:    loaded from setup.xun")
