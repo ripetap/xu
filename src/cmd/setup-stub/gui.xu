@@ -925,6 +925,10 @@ fn stub_scene_worker(events chan ui.Event, env setuppkg.Envelope, target_dir str
 
 fn launch_stub_gui(env &setuppkg.Envelope, target_dir string, self_exe string, all_users bool, auto_start bool, modify_env bool, do_shortcuts bool) int {
     $app := ui.new_app()
+    _ := ui.native_set_menu_visible(0) >>> (err) {
+        _ := err
+        << 0
+    }
     height := stub_base_height()
     win_title := env.manifest.name + " Setup"
     $window := app.open_content_window(ui.WindowOpts{title: win_title, width: 580, height: height}, ui.CONTENT_DRAW) >>> (err) {

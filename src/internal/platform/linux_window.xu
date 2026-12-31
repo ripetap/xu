@@ -958,6 +958,11 @@ pub fn be_window_set_hit_test(id int, margins &HitTestMargins) int {
     << 0
 }
 
+pub fn be_window_begin_drag(id int) int {
+    _ := id
+    << 0
+}
+
 pub fn be_window_set_live_resize(id int, cb c_ptr, userdata c_ptr) int {
     w := linux_find_win(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }

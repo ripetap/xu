@@ -114,7 +114,153 @@ fn win_errno_of(e int) int {
     << 1000 + e
 }
 
-// open(2) on CreateFileA; flags use the Linux numbering (O_WRONLY 1,
+// UTF-8 <-> UTF-16LE helpers for Windows Unicode (...W) APIs.
+fn win_utf16_put(buf int, idx int, u int) {
+    rt_store(buf + idx * 2, 1, u & 255)
+    rt_store(buf + idx * 2 + 1, 1, (u >> 8) & 255)
+}
+
+fn win_utf16_get(buf int, idx int) int {
+    << (rt_load(buf + idx * 2, 1) & 255) | ((rt_load(buf + idx * 2 + 1, 1) & 255) << 8)
+}
+
+fn win_utf8_to_utf16(src int, n int) int {
+    buf := alloc((n + 1) * 2)
+    $i := 0
+    $o := 0
+    while i < n {
+        b0 := rt_load(src + i, 1) & 255
+        if b0 < 128 {
+            win_utf16_put(buf, o, b0)
+            o += 1
+            i += 1
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+            b1 := rt_load(src + i + 1, 1) & 255
+            if (b1 & 0xC0) == 0x80 {
+                cp := ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+                if cp >= 0x80 {
+                    win_utf16_put(buf, o, cp)
+                    o += 1
+                    i += 2
+                    ->
+                }
+            }
+            win_utf16_put(buf, o, 0xFFFD)
+            o += 1
+            i += 1
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+            b1 := rt_load(src + i + 1, 1) & 255
+            b2 := rt_load(src + i + 2, 1) & 255
+            if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+                cp := ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+                if cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF) {
+                    win_utf16_put(buf, o, cp)
+                    o += 1
+                    i += 3
+                    ->
+                }
+            }
+            win_utf16_put(buf, o, 0xFFFD)
+            o += 1
+            i += 1
+        } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+            b1 := rt_load(src + i + 1, 1) & 255
+            b2 := rt_load(src + i + 2, 1) & 255
+            b3 := rt_load(src + i + 3, 1) & 255
+            if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+                cp := ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                if cp >= 0x10000 && cp <= 0x10FFFF {
+                    u := cp - 0x10000
+                    win_utf16_put(buf, o, 0xD800 + (u >> 10))
+                    win_utf16_put(buf, o + 1, 0xDC00 + (u & 0x3FF))
+                    o += 2
+                    i += 4
+                    ->
+                }
+            }
+            win_utf16_put(buf, o, 0xFFFD)
+            o += 1
+            i += 1
+        } else {
+            win_utf16_put(buf, o, 0xFFFD)
+            o += 1
+            i += 1
+        }
+    }
+    win_utf16_put(buf, o, 0)
+    << buf
+}
+
+fn win_cstr_to_utf16(cstr int) int {
+    << win_utf8_to_utf16(cstr, host_strlen(cstr))
+}
+
+fn win_desc_to_utf16(desc int) int {
+    << win_utf8_to_utf16(desc_ptr(desc), desc_len(desc))
+}
+
+fn win_utf16_len(wptr int) int {
+    if wptr == 0 { << 0 }
+    $i := 0
+    while win_utf16_get(wptr, i) != 0 {
+        i += 1
+    }
+    << i
+}
+
+fn win_utf16_to_utf8_buf(wptr int, wlen int, out_len $&int) int {
+    buf := alloc(wlen * 3 + 4)
+    $i := 0
+    $o := 0
+    while i < wlen {
+        $cp := win_utf16_get(wptr, i)
+        i += 1
+        if cp >= 0xD800 && cp <= 0xDBFF && i < wlen {
+            lo := win_utf16_get(wptr, i)
+            if lo >= 0xDC00 && lo <= 0xDFFF {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                i += 1
+            } else {
+                cp = 0xFFFD
+            }
+        } else if cp >= 0xDC00 && cp <= 0xDFFF {
+            cp = 0xFFFD
+        }
+        if cp < 0x80 {
+            rt_store(buf + o, 1, cp)
+            o += 1
+        } else if cp < 0x800 {
+            rt_store(buf + o, 1, 0xC0 | (cp >> 6))
+            rt_store(buf + o + 1, 1, 0x80 | (cp & 0x3F))
+            o += 2
+        } else if cp < 0x10000 {
+            rt_store(buf + o, 1, 0xE0 | (cp >> 12))
+            rt_store(buf + o + 1, 1, 0x80 | ((cp >> 6) & 0x3F))
+            rt_store(buf + o + 2, 1, 0x80 | (cp & 0x3F))
+            o += 3
+        } else {
+            rt_store(buf + o, 1, 0xF0 | (cp >> 18))
+            rt_store(buf + o + 1, 1, 0x80 | ((cp >> 12) & 0x3F))
+            rt_store(buf + o + 2, 1, 0x80 | ((cp >> 6) & 0x3F))
+            rt_store(buf + o + 3, 1, 0x80 | (cp & 0x3F))
+            o += 4
+        }
+    }
+    rt_store(buf + o, 1, 0)
+    *out_len = o
+    << buf
+}
+
+fn win_utf16_append_utf8(out int, wptr int, wlen int) {
+    $blen := 0
+    buf := win_utf16_to_utf8_buf(wptr, wlen, $&blen)
+    if blen > 0 {
+        host_append(out, buf, blen)
+    }
+    free(buf)
+}
+
+// open(2) on CreateFileW (fallback CreateFileA); flags use the Linux numbering (O_WRONLY 1,
 // O_RDWR 2, O_CREAT 64, O_EXCL 128, O_TRUNC 512, O_APPEND 1024).
 fn win_open(path int, flags int) int {
     acc := flags & 3
@@ -140,16 +286,24 @@ fn win_open(path int, flags int) int {
     } else if trunc {
         disp = 5
     }
-    args := alloc(96)
-    rt_store(args, 8, path)
-    rt_store(args + 8, 8, access)
-    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-    rt_store(args + 16, 8, 7)
-    rt_store(args + 32, 8, disp)
-    // FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS (directories)
-    rt_store(args + 40, 8, 0x80 | 0x02000000)
-    h := win_callv(W_CREATE_FILE, args)
-    free(args)
+    f := win_fn(WF_CREATE_FILE_W, "kernel32.dll", "CreateFileW")
+    $h := WIN_INVALID_HANDLE
+    if f != 0 {
+        wpath := win_cstr_to_utf16(path)
+        h = win_callp11(f, wpath, access, 7, 0, disp, 0x80 | 0x02000000, 0, 0, 0, 0, 0)
+        free(wpath)
+    } else {
+        args := alloc(96)
+        rt_store(args, 8, path)
+        rt_store(args + 8, 8, access)
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        rt_store(args + 16, 8, 7)
+        rt_store(args + 32, 8, disp)
+        // FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS (directories)
+        rt_store(args + 40, 8, 0x80 | 0x02000000)
+        h = win_callv(W_CREATE_FILE, args)
+        free(args)
+    }
     if h == WIN_INVALID_HANDLE {
         << win_fail()
     }
@@ -157,20 +311,25 @@ fn win_open(path int, flags int) int {
 }
 
 pub fn host_win_dir_writable(dir &string) bool {
-    name := host_cstr(rt_addr(dir))
-    args := alloc(96)
-    rt_store(args, 8, name)
-    // FILE_ADD_FILE (0x2) verifies directory write ACL without creating a file.
-    rt_store(args + 8, 8, 2)
-    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-    rt_store(args + 16, 8, 7)
-    // OPEN_EXISTING = 3
-    rt_store(args + 32, 8, 3)
-    // FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-    rt_store(args + 40, 8, 0x02000000)
-    h := win_callv(W_CREATE_FILE, args)
-    free(args)
-    free(name)
+    f := win_fn(WF_CREATE_FILE_W, "kernel32.dll", "CreateFileW")
+    $h := WIN_INVALID_HANDLE
+    if f != 0 {
+        wname := win_desc_to_utf16(rt_addr(dir))
+        // FILE_ADD_FILE (0x2), FILE_SHARE_RWD (7), OPEN_EXISTING (3), FILE_FLAG_BACKUP_SEMANTICS
+        h = win_callp11(f, wname, 2, 7, 0, 3, 0x02000000, 0, 0, 0, 0, 0)
+        free(wname)
+    } else {
+        name := host_cstr(rt_addr(dir))
+        args := alloc(96)
+        rt_store(args, 8, name)
+        rt_store(args + 8, 8, 2)
+        rt_store(args + 16, 8, 7)
+        rt_store(args + 32, 8, 3)
+        rt_store(args + 40, 8, 0x02000000)
+        h = win_callv(W_CREATE_FILE, args)
+        free(args)
+        free(name)
+    }
     if h == WIN_INVALID_HANDLE {
         << false
     }
@@ -231,28 +390,68 @@ fn win_init_args() {
     } else if gword(G_ARGV) != 0 {
         <<
     }
-    env := win_call(W_GET_ENVIRONMENT_STRINGS, 0, 0, 0, 0, 0, 0)
-    $cnt := 0
-    $p := env
-    while env != 0 && rt_load(p, 1) != 0 {
-        cnt += 1
-        p += host_strlen(p) + 1
-    }
-    envp := alloc((cnt + 1) * 8)
-    $k := 0
-    p = env
-    while env != 0 && rt_load(p, 1) != 0 {
-        // Entries like "=C:=C:\dir" are per-drive directories, not variables.
-        if rt_load(p, 1) != 61 {
-            rt_store(envp + k * 8, 8, p)
-            k += 1
+    f_genv := win_fn(WF_GET_ENV_STRINGS_W, "kernel32.dll", "GetEnvironmentStringsW")
+    f_fenv := win_fn(WF_FREE_ENV_STRINGS_W, "kernel32.dll", "FreeEnvironmentStringsW")
+    if f_genv != 0 {
+        wenv := win_callp(f_genv, 0, 0, 0, 0, 0, 0)
+        $cnt := 0
+        $wp := wenv
+        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
+            cnt += 1
+            wp += (win_utf16_len(wp) + 1) * 2
         }
-        p += host_strlen(p) + 1
+        envp := alloc((cnt + 1) * 8)
+        $k := 0
+        wp = wenv
+        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
+            wl := win_utf16_len(wp)
+            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
+            if win_utf16_get(wp, 0) != 61 {
+                $blen := 0
+                ebuf := win_utf16_to_utf8_buf(wp, wl, $&blen)
+                rt_store(envp + k * 8, 8, ebuf)
+                k += 1
+            }
+            wp += (wl + 1) * 2
+        }
+        set_gword(G_ENVP, envp)
+        if f_fenv != 0 && wenv != 0 {
+            _ := win_callp(f_fenv, wenv, 0, 0, 0, 0, 0)
+        }
+    } else {
+        env := win_call(W_GET_ENVIRONMENT_STRINGS, 0, 0, 0, 0, 0, 0)
+        $cnt := 0
+        $p := env
+        while env != 0 && rt_load(p, 1) != 0 {
+            cnt += 1
+            p += host_strlen(p) + 1
+        }
+        envp := alloc((cnt + 1) * 8)
+        $k := 0
+        p = env
+        while env != 0 && rt_load(p, 1) != 0 {
+            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
+            if rt_load(p, 1) != 61 {
+                rt_store(envp + k * 8, 8, p)
+                k += 1
+            }
+            p += host_strlen(p) + 1
+        }
+        set_gword(G_ENVP, envp)
     }
-    set_gword(G_ENVP, envp)
 
-    cl := win_call(W_GET_COMMAND_LINE, 0, 0, 0, 0, 0, 0)
-    n := host_strlen(cl)
+    f_gcl := win_fn(WF_GET_CMD_LINE_W, "kernel32.dll", "GetCommandLineW")
+    $cl := 0
+    $cl_tmp := 0
+    $n := 0
+    if f_gcl != 0 {
+        wcl := win_callp(f_gcl, 0, 0, 0, 0, 0, 0)
+        cl_tmp = win_utf16_to_utf8_buf(wcl, win_utf16_len(wcl), $&n)
+        cl = cl_tmp
+    } else {
+        cl = win_call(W_GET_COMMAND_LINE, 0, 0, 0, 0, 0, 0)
+        n = host_strlen(cl)
+    }
     argv := alloc((n / 2 + 2) * 8)
     buf := alloc(n + 2)
     $argc := 0
@@ -311,6 +510,9 @@ fn win_init_args() {
         }
         rt_store(buf + o, 1, 0)
         o += 1
+    }
+    if cl_tmp != 0 {
+        free(cl_tmp)
     }
     set_gword(G_ARGC, argc)
     if mt {
@@ -445,17 +647,83 @@ fn win_poll(fd int, events int, timeout_ms int) int {
     << 0
 }
 
-// FileInfo{size, is_dir, mode} at out, from GetFileAttributesExA.
+fn win_try_find_stat_w(wname int, out_data int) bool {
+    n := win_utf16_len(wname)
+    if n <= 0 { << false }
+    for i in 0:n {
+        ch := win_utf16_get(wname, i)
+        if ch == 42 || ch == 63 { << false }
+    }
+    f_ff := win_fn(WF_FIND_FIRST_FILE_W, "kernel32.dll", "FindFirstFileW")
+    if f_ff == 0 { << false }
+    fdata := alloc(608)
+    h := win_callp(f_ff, wname, fdata, 0, 0, 0, 0)
+    if h == WIN_INVALID_HANDLE {
+        free(fdata)
+        << false
+    }
+    // WIN32_FIND_DATAW and WIN32_FILE_ATTRIBUTE_DATA share identical first 36 bytes.
+    mem_copy(out_data, fdata, 36)
+    _ := win_call(W_FIND_CLOSE, h, 0, 0, 0, 0, 0)
+    free(fdata)
+    << true
+}
+
+fn win_try_find_stat_a(name int, out_data int) bool {
+    n := host_strlen(name)
+    if n <= 0 { << false }
+    for i in 0:n {
+        ch := rt_load(name + i, 1)
+        if ch == 42 || ch == 63 { << false }
+    }
+    fdata := alloc(336)
+    h := win_call(W_FIND_FIRST_FILE, name, fdata, 0, 0, 0, 0)
+    if h == WIN_INVALID_HANDLE {
+        free(fdata)
+        << false
+    }
+    mem_copy(out_data, fdata, 36)
+    _ := win_call(W_FIND_CLOSE, h, 0, 0, 0, 0, 0)
+    free(fdata)
+    << true
+}
+
+fn win_query_attr_ex(path int, data int) int {
+    f_attr := win_fn(WF_GET_FILE_ATTR_EX_W, "kernel32.dll", "GetFileAttributesExW")
+    if f_attr != 0 {
+        wname := win_desc_to_utf16(path)
+        ok := win_ok(win_callp(f_attr, wname, 0, data, 0, 0, 0))
+        $code := 0
+        if !ok {
+            gle := win_call(W_GET_LAST_ERROR, 0, 0, 0, 0, 0, 0) & 4294967295
+            if !((gle == 32 || gle == 33 || gle == 5) && win_try_find_stat_w(wname, data)) {
+                code = win_errno_code(gle)
+            }
+        }
+        free(wname)
+        << code
+    }
+    name := host_cstr(path)
+    ok := win_ok(win_call(W_GET_FILE_ATTRIBUTES_EX, name, 0, data, 0, 0, 0))
+    $code := 0
+    if !ok {
+        gle := win_call(W_GET_LAST_ERROR, 0, 0, 0, 0, 0, 0) & 4294967295
+        if !((gle == 32 || gle == 33 || gle == 5) && win_try_find_stat_a(name, data)) {
+            code = win_errno_code(gle)
+        }
+    }
+    free(name)
+    << code
+}
+
+// FileInfo{size, is_dir, mode} at out, from GetFileAttributesExW (fallback A).
 fn win_stat(out int, path int) int {
     data := alloc(40)
-    name := host_cstr(path)
-    if !win_ok(win_call(W_GET_FILE_ATTRIBUTES_EX, name, 0, data, 0, 0, 0)) {
-        code := win_errno()
-        free(name)
+    code := win_query_attr_ex(path, data)
+    if code != 0 {
         free(data)
         << host_err("stat", path, code)
     }
-    free(name)
     attr := rt_load(data, 4)
     size := (rt_load(data + 28, 4) << 32) | rt_load(data + 32, 4)
     free(data)
@@ -480,17 +748,14 @@ fn win_filetime_to_unix_ns(ft int) int {
 
 fn win_stat_ex(path int) HostStatEx {
     data := alloc(40)
-    name := host_cstr(path)
-    if !win_ok(win_call(W_GET_FILE_ATTRIBUTES_EX, name, 0, data, 0, 0, 0)) {
-        code := win_errno()
-        free(name)
+    code := win_query_attr_ex(path, data)
+    if code != 0 {
         free(data)
         << HostStatEx{
             err: host_err_string("stat", path, code),
             size: 0, is_dir: false, mode: 0, mod_time_ns: 0, atime_ns: 0, ino: 0, uid: 0, gid: 0, nlink: 0
         }
     }
-    free(name)
     attr := rt_load(data, 4)
     atime := rt_load(data + 12, 4) | (rt_load(data + 16, 4) << 32)
     mtime := rt_load(data + 20, 4) | (rt_load(data + 24, 4) << 32)
@@ -619,6 +884,16 @@ fn win_pwrite(fd int, buf int, n int, off int) int {
 }
 
 fn win_hard_link(oldp int, newp int) int {
+    fw := win_fn(WF_CREATE_HARD_LINK_W, "kernel32.dll", "CreateHardLinkW")
+    if fw != 0 {
+        wo := win_desc_to_utf16(oldp)
+        wn := win_desc_to_utf16(newp)
+        ok := win_ok(win_callp(fw, wn, wo, 0, 0, 0, 0))
+        free(wo)
+        free(wn)
+        if !ok { << win_fail() }
+        << 0
+    }
     f := win_fn(WF_CREATE_HARD_LINK, "kernel32.dll", "CreateHardLinkA")
     if f == 0 { << -38 }
     zo := host_cstr(oldp)
@@ -631,6 +906,18 @@ fn win_hard_link(oldp int, newp int) int {
 }
 
 fn win_set_env_var(name int, val int, unset bool) {
+    fw := win_fn(WF_SET_ENV_VAR_W, "kernel32.dll", "SetEnvironmentVariableW")
+    if fw != 0 {
+        wn := win_desc_to_utf16(name)
+        $wv := 0
+        if !unset {
+            wv = win_desc_to_utf16(val)
+        }
+        _ := win_callp(fw, wn, wv, 0, 0, 0, 0)
+        free(wn)
+        if wv != 0 { free(wv) }
+        <<
+    }
     f := win_fn(WF_SET_ENVIRONMENT_VARIABLE, "kernel32.dll", "SetEnvironmentVariableA")
     if f == 0 { << }
     zn := host_cstr(name)
@@ -651,6 +938,43 @@ fn win_read_dir_sep(out int, path int, sep int, err_out $&int) bool {
         pat.push_byte(92)
     }
     pat.push_byte(42)
+    f_ff := win_fn(WF_FIND_FIRST_FILE_W, "kernel32.dll", "FindFirstFileW")
+    f_fn := win_fn(WF_FIND_NEXT_FILE_W, "kernel32.dll", "FindNextFileW")
+    if f_ff != 0 && f_fn != 0 {
+        // WIN32_FIND_DATAW (592 bytes); cFileName UTF-16LE at offset 44.
+        data := alloc(608)
+        wsearch := win_desc_to_utf16(rt_addr(&pat))
+        h := win_callp(f_ff, wsearch, data, 0, 0, 0, 0)
+        free(wsearch)
+        if h == WIN_INVALID_HANDLE {
+            code := win_errno()
+            free(data)
+            *err_out = code
+            << false
+        }
+        $dsep := sep
+        while true {
+            wname := data + 44
+            wlen := win_utf16_len(wname)
+            $skip := wlen == 0
+            if wlen == 1 && win_utf16_get(wname, 0) == 46 {
+                skip = true
+            }
+            if wlen == 2 && win_utf16_get(wname, 0) == 46 && win_utf16_get(wname, 1) == 46 {
+                skip = true
+            }
+            if !skip {
+                win_utf16_append_utf8(out, wname, wlen)
+                host_append(out, rt_addr(&dsep), 1)
+            }
+            if !win_ok(win_callp(f_fn, h, data, 0, 0, 0, 0)) {
+                <-
+            }
+        }
+        win_call(W_FIND_CLOSE, h, 0, 0, 0, 0, 0)
+        free(data)
+        << true
+    }
     // WIN32_FIND_DATAA; cFileName at 44.
     data := alloc(336)
     search := host_cstr(rt_addr(&pat))
@@ -697,6 +1021,28 @@ fn win_read_dir(out int, path int) int {
 
 // Removes a file or an empty directory.
 fn win_remove(cp int) int {
+    f_del := win_fn(WF_DELETE_FILE_W, "kernel32.dll", "DeleteFileW")
+    f_rm := win_fn(WF_REMOVE_DIRECTORY_W, "kernel32.dll", "RemoveDirectoryW")
+    if f_del != 0 && f_rm != 0 {
+        wcp := win_cstr_to_utf16(cp)
+        if win_ok(win_callp(f_del, wcp, 0, 0, 0, 0, 0)) {
+            free(wcp)
+            << 0
+        }
+        e1 := win_errno()
+        if e1 == 2 {
+            free(wcp)
+            << -2
+        }
+        if win_ok(win_callp(f_rm, wcp, 0, 0, 0, 0, 0)) {
+            free(wcp)
+            << 0
+        }
+        e2 := win_errno()
+        free(wcp)
+        if e2 == 20 { << 0 - e1 }
+        << 0 - e2
+    }
     if win_ok(win_call(W_DELETE_FILE, cp, 0, 0, 0, 0, 0)) {
         << 0
     }
@@ -714,6 +1060,92 @@ fn win_remove(cp int) int {
     << 0 - e2
 }
 
+fn win_mkdir(path int) int {
+    fw := win_fn(WF_CREATE_DIRECTORY_W, "kernel32.dll", "CreateDirectoryW")
+    if fw != 0 {
+        wp := win_desc_to_utf16(path)
+        r := win_bool_result(win_callp(fw, wp, 0, 0, 0, 0, 0))
+        free(wp)
+        << r
+    }
+    zw := host_cstr(path)
+    r := win_bool_result(win_call(W_CREATE_DIRECTORY, zw, 0, 0, 0, 0, 0))
+    free(zw)
+    << r
+}
+
+fn win_rename(from int, to int) int {
+    fw := win_fn(WF_MOVE_FILE_EX_W, "kernel32.dll", "MoveFileExW")
+    if fw != 0 {
+        wf := win_desc_to_utf16(from)
+        wt := win_desc_to_utf16(to)
+        r := win_bool_result(win_callp(fw, wf, wt, 3, 0, 0, 0))
+        free(wf)
+        free(wt)
+        << r
+    }
+    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED
+    zw2 := host_cstr(from)
+    zw3 := host_cstr(to)
+    r := win_bool_result(win_call(W_MOVE_FILE_EX, zw2, zw3, 3, 0, 0, 0))
+    free(zw2)
+    free(zw3)
+    << r
+}
+
+fn win_chmod(path int, attr int) int {
+    fw := win_fn(WF_SET_FILE_ATTR_W, "kernel32.dll", "SetFileAttributesW")
+    if fw != 0 {
+        wp := win_desc_to_utf16(path)
+        r := win_bool_result(win_callp(fw, wp, attr, 0, 0, 0, 0))
+        free(wp)
+        << r
+    }
+    zw4 := host_cstr(path)
+    r := win_bool_result(win_call(W_SET_FILE_ATTRIBUTES, zw4, attr, 0, 0, 0, 0))
+    free(zw4)
+    << r
+}
+
+fn win_chdir(path int) int {
+    fw := win_fn(WF_SET_CURRENT_DIR_W, "kernel32.dll", "SetCurrentDirectoryW")
+    if fw != 0 {
+        wp := win_desc_to_utf16(path)
+        r := win_bool_result(win_callp(fw, wp, 0, 0, 0, 0, 0))
+        free(wp)
+        << r
+    }
+    zw5 := host_cstr(path)
+    r := win_bool_result(win_call(W_SET_CURRENT_DIRECTORY, zw5, 0, 0, 0, 0, 0))
+    free(zw5)
+    << r
+}
+
+fn win_symlink(link int, target int) int {
+    fw := win_fn(WF_CREATE_SYMLINK_W, "kernel32.dll", "CreateSymbolicLinkW")
+    if fw != 0 {
+        wl := win_desc_to_utf16(link)
+        wt := win_desc_to_utf16(target)
+        $r := 0
+        if (win_callp(fw, wl, wt, 2, 0, 0, 0) & 255) == 0 {
+            r = win_fail()
+        }
+        free(wl)
+        free(wt)
+        << r
+    }
+    // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE; the result is a BOOLEAN.
+    zw6 := host_cstr(link)
+    zw7 := host_cstr(target)
+    $r := 0
+    if (win_call(W_CREATE_SYMBOLIC_LINK, zw6, zw7, 2, 0, 0, 0) & 255) == 0 {
+        r = win_fail()
+    }
+    free(zw6)
+    free(zw7)
+    << r
+}
+
 fn win_bool_result(r int) int {
     if !win_ok(r) {
         << win_fail()
@@ -722,6 +1154,19 @@ fn win_bool_result(r int) int {
 }
 
 fn win_cwd(out int) {
+    fw := win_fn(WF_GET_CURRENT_DIR_W, "kernel32.dll", "GetCurrentDirectoryW")
+    if fw != 0 {
+        wbuf := alloc(8192)
+        n := win_callp(fw, 4096, wbuf, 0, 0, 0, 0) & 4294967295
+        if n > 0 && n < 4096 {
+            $blen := 0
+            u8buf := win_utf16_to_utf8_buf(wbuf, n, $&blen)
+            bytes_new(out, u8buf, blen)
+            free(u8buf)
+        }
+        free(wbuf)
+        <<
+    }
     buf := alloc(4096)
     n := win_call(W_GET_CURRENT_DIRECTORY, 4096, buf, 0, 0, 0, 0) & 4294967295
     if n > 0 && n < 4096 {
@@ -937,16 +1382,30 @@ fn win_exec(app int, cmd int, dir int, out_fd int, in_fd int, err_fd int, file i
     pi := alloc(24)
     $started := false
     if !failed && !already_canceled && !already_expired {
-        args := alloc(96)
-        rt_store(args, 8, app)
-        rt_store(args + 8, 8, cmd)
-        rt_store(args + 32, 8, inherit)
-        rt_store(args + 40, 8, cflags)
-        rt_store(args + 56, 8, dir)
-        rt_store(args + 64, 8, si)
-        rt_store(args + 72, 8, pi)
-        started = win_ok(win_callv(W_CREATE_PROCESS, args))
-        free(args)
+        f_cpw := win_fn(WF_CREATE_PROCESS_W, "kernel32.dll", "CreateProcessW")
+        if f_cpw != 0 {
+            $wapp := 0
+            $wcmd := 0
+            $wdir := 0
+            if app != 0 { wapp = win_cstr_to_utf16(app) }
+            if cmd != 0 { wcmd = win_cstr_to_utf16(cmd) }
+            if dir != 0 { wdir = win_cstr_to_utf16(dir) }
+            started = win_ok(win_callp11(f_cpw, wapp, wcmd, 0, 0, inherit, cflags, 0, wdir, si, pi, 0))
+            if wapp != 0 { free(wapp) }
+            if wcmd != 0 { free(wcmd) }
+            if wdir != 0 { free(wdir) }
+        } else {
+            args := alloc(96)
+            rt_store(args, 8, app)
+            rt_store(args + 8, 8, cmd)
+            rt_store(args + 32, 8, inherit)
+            rt_store(args + 40, 8, cflags)
+            rt_store(args + 56, 8, dir)
+            rt_store(args + 64, 8, si)
+            rt_store(args + 72, 8, pi)
+            started = win_ok(win_callv(W_CREATE_PROCESS, args))
+            free(args)
+        }
     }
     free(si)
     if fh >= 0 {
@@ -1741,23 +2200,67 @@ fn win_spawn_proc(path_d int, args_d int, dir_d int, env_d int, has_env bool, in
         }
     }
     pi := alloc(24)
-    args := alloc(96)
-    $app_p := 0
-    if app_str.len > 0 { app_p = app_z }
-    rt_store(args, 8, app_p)
-    rt_store(args + 8, 8, cmd_z)
-    rt_store(args + 32, 8, inherit)
-    rt_store(args + 40, 8, cflags)
-    rt_store(args + 48, 8, env_blk)
-    rt_store(args + 56, 8, dir_z)
-    rt_store(args + 64, 8, si)
-    rt_store(args + 72, 8, pi)
-    started := win_ok(win_callv(W_CREATE_PROCESS, args))
+    f_cpw := win_fn(WF_CREATE_PROCESS_W, "kernel32.dll", "CreateProcessW")
+    $started := false
+    if f_cpw != 0 {
+        $wapp := 0
+        if app_str.len > 0 { wapp = win_desc_to_utf16(path_d) }
+        wcmd := win_desc_to_utf16(rt_addr(&cmdline))
+        $wdir := 0
+        if dir_str.len > 0 { wdir = win_desc_to_utf16(dir_d) }
+        $wenv := 0
+        $w_cflags := cflags
+        if has_env {
+            ep := desc_ptr(env_d)
+            el := desc_len(env_d)
+            $wtot := 2
+            for i in 0:el {
+                wtot += desc_len(ep + i * 24) + 1
+            }
+            wenv = alloc(wtot * 2)
+            $woff := 0
+            for i in 0:el {
+                sd := ep + i * 24
+                we := win_desc_to_utf16(sd)
+                wl := win_utf16_len(we)
+                if wl > 0 {
+                    mem_copy(wenv + woff * 2, we, wl * 2)
+                    woff += wl
+                }
+                win_utf16_put(wenv, woff, 0)
+                woff += 1
+                free(we)
+            }
+            win_utf16_put(wenv, woff, 0)
+            if woff == 0 {
+                win_utf16_put(wenv, 1, 0)
+            }
+            w_cflags = w_cflags | 1024
+        }
+        started = win_ok(win_callp11(f_cpw, wapp, wcmd, 0, 0, inherit, w_cflags, wenv, wdir, si, pi, 0))
+        if wapp != 0 { free(wapp) }
+        free(wcmd)
+        if wdir != 0 { free(wdir) }
+        if wenv != 0 { free(wenv) }
+    } else {
+        args := alloc(96)
+        $app_p := 0
+        if app_str.len > 0 { app_p = app_z }
+        rt_store(args, 8, app_p)
+        rt_store(args + 8, 8, cmd_z)
+        rt_store(args + 32, 8, inherit)
+        rt_store(args + 40, 8, cflags)
+        rt_store(args + 48, 8, env_blk)
+        rt_store(args + 56, 8, dir_z)
+        rt_store(args + 64, 8, si)
+        rt_store(args + 72, 8, pi)
+        started = win_ok(win_callv(W_CREATE_PROCESS, args))
+        free(args)
+    }
     $err_msg := ""
     if !started {
         err_msg = host_err_string("spawn", path_d, win_errno())
     }
-    free(args)
     free(si)
     free(cmd_z)
     free(app_z)

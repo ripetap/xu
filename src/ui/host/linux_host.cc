@@ -1028,10 +1028,25 @@ static int g_tray_action_ready = 0;
 static void menu_install_or_update(void) {
   unsigned menu_meta[6]={};xu_ui_window_info(1,0,menu_meta,NULL,0);if(native_menu_install(g_win,g_content_box,1,menu_meta[1])||g_structured_menus.count(g_win))return;
   if (!g_app || !g_win) return;
+  char visible[16];
+  read_trim_file("xu_ui_menu_visible.txt", visible, sizeof(visible));
+  if (visible[0] == '0') {
+    if (g_menubar_model) {
+      gtk_application_set_menubar(g_app, NULL);
+      g_object_unref(g_menubar_model);
+      g_menubar_model = NULL;
+    }
+    gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(g_win), FALSE);
+    g_menu_n = 0;
+    g_menu_sig[0] = 0;
+    return;
+  }
+  const XuContentVTable *wv_vt = xu_webview_plugin_vtable ? xu_webview_plugin_vtable() : NULL;
+  const bool has_webview = (wv_vt != NULL && g_content_vt == wv_vt);
   char items[4096];
   read_file_raw("xu_ui_menu.txt", items, sizeof(items));
   char sig[512];
-  snprintf(sig, sizeof(sig), "%s", items);
+  snprintf(sig, sizeof(sig), "%d|%s", has_webview ? 1 : 0, items);
   if (g_menubar_model && strcmp(sig, g_menu_sig) == 0) return;
 
   g_menu_n = 0;
@@ -1083,10 +1098,12 @@ static void menu_install_or_update(void) {
   }
   g_menu_append_submenu(menubar, "Xu", G_MENU_MODEL(app));
   g_object_unref(app);
-  GMenu *view = g_menu_new();
-  g_menu_append(view, "Developer Tools", "app.xu_menu('devtools')");
-  g_menu_append_submenu(menubar, "View", G_MENU_MODEL(view));
-  g_object_unref(view);
+  if (has_webview) {
+    GMenu *view = g_menu_new();
+    g_menu_append(view, "Developer Tools", "app.xu_menu('devtools')");
+    g_menu_append_submenu(menubar, "View", G_MENU_MODEL(view));
+    g_object_unref(view);
+  }
 
   gtk_application_set_menubar(g_app, G_MENU_MODEL(menubar));
   gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(g_win), TRUE);

@@ -69,6 +69,10 @@ pub fn (window &Window) set_hit_test_margins(margins &HitTestMargins) int {
     << checked(driver.window_set_hit_test(window.handle, margins.titlebar_height, margins.resize_border, margins.drag_exclude_right, margins.enabled)) >>>
 }
 
+pub fn (window &Window) begin_drag() int {
+    << checked(driver.window_begin_drag(window.handle)) >>>
+}
+
 pub fn (window &Window) set_live_resize_callback(cb c_ptr, userdata c_ptr) int {
     << checked(driver.window_set_live_resize(window.handle, cb, userdata)) >>>
 }

@@ -66,6 +66,8 @@ const WF_IMM_SET_COMP = 432
 const WF_IMM_REL_CTX = 440
 const WF_SET_STRETCH_MODE = 448
 const WF_LOAD_IMAGE = 456
+const WF_SEND_MSG = 464
+const WF_GET_CURSOR_POS = 472
 const WF_SIZE = 512
 
 // Window record offsets
@@ -177,6 +179,8 @@ extern "C" {
     fn w32_imm_get_ctx(fp c_ptr, hwnd c_ptr) c_ptr = dynamic
     fn w32_imm_set_comp(fp c_ptr, himc c_ptr, form c_ptr) i32 = dynamic
     fn w32_imm_rel_ctx(fp c_ptr, hwnd c_ptr, himc c_ptr) i32 = dynamic
+    fn w32_send_msg(fp c_ptr, hwnd c_ptr, msg u32, wp u64, lp i64) i64 = dynamic
+    fn w32_get_cursor_pos(fp c_ptr, pt c_ptr) i32 = dynamic
 }
 
 pub fn win_blob() c_ptr {
@@ -247,6 +251,8 @@ pub fn win_ensure() bool {
         ffi.write_ptr(b, WF_SET_FG_WIN, ffi.dlsym(u32d, &"SetForegroundWindow"))
         ffi.write_ptr(b, WF_SET_CAPTURE, ffi.dlsym(u32d, &"SetCapture"))
         ffi.write_ptr(b, WF_REL_CAPTURE, ffi.dlsym(u32d, &"ReleaseCapture"))
+        ffi.write_ptr(b, WF_SEND_MSG, ffi.dlsym(u32d, &"SendMessageW"))
+        ffi.write_ptr(b, WF_GET_CURSOR_POS, ffi.dlsym(u32d, &"GetCursorPos"))
         if !ffi.is_null(g32) {
             ffi.write_ptr(b, WF_STRETCH_DIB, ffi.dlsym(g32, &"StretchDIBits"))
             ffi.write_ptr(b, WF_SET_STRETCH_MODE, ffi.dlsym(g32, &"SetStretchBltMode"))
@@ -1211,6 +1217,37 @@ pub fn be_window_set_hit_test(id int, margins &HitTestMargins) int {
         ffi.write_i64(w, WWR_HT_TH, margins.titlebar_height)
         ffi.write_i64(w, WWR_HT_RB, margins.resize_border)
         ffi.write_i64(w, WWR_HT_ER, margins.drag_exclude_right)
+    }
+    << 0
+}
+
+pub fn be_window_begin_drag(id int) int {
+    w := win_find_by_id(id)
+    if ffi.is_null(w) { << fail("closed or invalid window") }
+    unsafe {
+        b := win_blob()
+        hwnd := ffi.read_ptr(w, WWR_HWND)
+        ffi.write_i64(w, WWR_BTNS, 0)
+        rc_fn := ffi.read_ptr(b, WF_REL_CAPTURE)
+        if !ffi.is_null(rc_fn) { _ := w32_rel_capture(rc_fn) }
+        sm_fn := ffi.read_ptr(b, WF_SEND_MSG)
+        cp_fn := ffi.read_ptr(b, WF_GET_CURSOR_POS)
+        if !ffi.is_null(sm_fn) && !ffi.is_null(hwnd) {
+            $lp := 0
+            if !ffi.is_null(cp_fn) {
+                pt := ffi.calloc(8)
+                if !ffi.is_null(pt) {
+                    if w32_get_cursor_pos(cp_fn, pt) != i32(0) {
+                        sx := int(ffi.read_i32(pt, 0))
+                        sy := int(ffi.read_i32(pt, 4))
+                        lp = (sx & 0xFFFF) | ((sy & 0xFFFF) << 16)
+                    }
+                    ffi.free(pt)
+                }
+            }
+            // WM_NCLBUTTONDOWN (0x00A1), HTCAPTION (2)
+            _ := w32_send_msg(sm_fn, hwnd, u32(0x00A1), u64(2), i64(lp))
+        }
     }
     << 0
 }

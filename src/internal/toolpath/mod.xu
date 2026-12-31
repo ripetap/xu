@@ -197,5 +197,5 @@ pub fn ui_root() string {
 }
 
 pub fn toolchain_version() string {
-    << "0.21.9"
+    << "0.21.10"
 }

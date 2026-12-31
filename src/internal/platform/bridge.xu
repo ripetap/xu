@@ -207,6 +207,8 @@ pub fn window_set_hit_test(id int, titlebar_height int, resize_border int, drag_
     << be_window_set_hit_test(id, &m)
 }
 
+pub fn window_begin_drag(id int) int { << be_window_begin_drag(id) }
+
 pub fn window_set_live_resize(id int, cb c_ptr, userdata c_ptr) int { << be_window_set_live_resize(id, cb, userdata) }
 
 pub fn window_is_maximized(id int) int {

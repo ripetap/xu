@@ -164,6 +164,34 @@ fn win_remove(cp int) int {
     << 0
 }
 
+fn win_mkdir(path int) int {
+    _ := path
+    << 0
+}
+
+fn win_rename(from int, to int) int {
+    _ := from
+    _ := to
+    << 0
+}
+
+fn win_chmod(path int, attr int) int {
+    _ := path
+    _ := attr
+    << 0
+}
+
+fn win_chdir(path int) int {
+    _ := path
+    << 0
+}
+
+fn win_symlink(link int, target int) int {
+    _ := link
+    _ := target
+    << 0
+}
+
 fn win_bool_result(r int) int {
     _ := r
     << 0

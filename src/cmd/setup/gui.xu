@@ -1273,6 +1273,10 @@ fn launch_pkg_gui_installer(env &setuppkg.Envelope, target_dir string, self_exe 
 
 fn setup_launch_widgets(launch SetupLaunch) int {
     $app := ui.new_app()
+    _ := ui.native_set_menu_visible(0) >>> (err) {
+        _ := err
+        << 0
+    }
     height := setup_base_height()
     $win_title := "Xu Setup Wizard"
     if launch.brand.is_app { win_title = launch.brand.name + " Setup" }

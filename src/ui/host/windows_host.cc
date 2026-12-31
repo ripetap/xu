@@ -847,10 +847,12 @@ static void menu_install_or_update(void) {
     }
     return;
   }
+  const XuContentVTable *wv_vt = xu_webview_plugin_vtable ? xu_webview_plugin_vtable() : NULL;
+  const bool has_webview = (wv_vt != NULL && g_content_vt == wv_vt);
   char items[4096];
   read_file_raw("xu_ui_menu.txt", items, sizeof(items));
   char sig[512];
-  snprintf(sig, sizeof(sig), "%s", items);
+  snprintf(sig, sizeof(sig), "%d|%s", has_webview ? 1 : 0, items);
   if (g_app_menu && strcmp(sig, g_menu_sig) == 0) return;
 
   if (g_app_menu) {
@@ -901,10 +903,12 @@ static void menu_install_or_update(void) {
   }
 
   AppendMenuW(menubar, MF_POPUP, (UINT_PTR)app, L"Xu");
-  HMENU view = CreatePopupMenu();
-  if (view) {
-    AppendMenuW(view, MF_STRING, MENU_ID_DEVTOOLS, L"Developer Tools");
-    AppendMenuW(menubar, MF_POPUP, (UINT_PTR)view, L"View");
+  if (has_webview) {
+    HMENU view = CreatePopupMenu();
+    if (view) {
+      AppendMenuW(view, MF_STRING, MENU_ID_DEVTOOLS, L"Developer Tools");
+      AppendMenuW(menubar, MF_POPUP, (UINT_PTR)view, L"View");
+    }
   }
   SetMenu(g_hwnd, menubar);
   DrawMenuBar(g_hwnd);

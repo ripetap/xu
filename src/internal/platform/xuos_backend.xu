@@ -387,6 +387,11 @@ pub fn be_window_set_hit_test(id int, _margins &HitTestMargins) int {
     << 0
 }
 
+pub fn be_window_begin_drag(id int) int {
+    _ := id
+    << 0
+}
+
 pub fn be_window_set_live_resize(id int, cb c_ptr, userdata c_ptr) int {
     b := xuos_win_blob()
     if !xuos_win_open_ok(b, id) { << fail("closed or invalid window") }

@@ -1149,6 +1149,23 @@ pub fn be_window_set_hit_test(id int, margins &HitTestMargins) int {
     << 0
 }
 
+pub fn be_window_begin_drag(id int) int {
+    w := find_win_rec(id)
+    if ffi.is_null(w) { << fail("closed or invalid window") }
+    unsafe {
+        nswin := ffi.read_ptr(w, WR_NSWIN)
+        nsapp := msg0(objc_cls("NSApplication"), "sharedApplication")
+        if !ffi.is_null(nswin) && !ffi.is_null(nsapp) {
+            ev := msg0(nsapp, "currentEvent")
+            if !ffi.is_null(ev) {
+                msg_v1p(nswin, "makeKeyAndOrderFront:", ffi.null())
+                msg_v1p(nswin, "performWindowDragWithEvent:", ev)
+            }
+        }
+    }
+    << 0
+}
+
 pub fn be_window_set_live_resize(id int, cb c_ptr, userdata c_ptr) int {
     w := find_win_rec(id)
     if ffi.is_null(w) { << fail("closed or invalid window") }
