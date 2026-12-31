@@ -511,15 +511,15 @@ fn win_init_args() {
         rt_store(buf + o, 1, 0)
         o += 1
     }
-    if cl_tmp != 0 {
-        free(cl_tmp)
-    }
     set_gword(G_ARGC, argc)
     if mt {
         atomic_store(c_ptr(rt_globals() + G_ARGV * 8), argv)
         spin_unlock(G_IO_LOCK)
     } else {
         set_gword(G_ARGV, argv)
+    }
+    if cl_tmp != 0 {
+        free(cl_tmp)
     }
 }
 
@@ -1211,6 +1211,14 @@ fn win_random(buf int, n int) int {
     << chunk
 }
 
+fn win_fn_cstr(dst int, cap int, desc int) bool {
+    n := desc_len(desc)
+    if n < 0 || n >= cap { << false }
+    if n > 0 { mem_copy(dst, desc_ptr(desc), n) }
+    rt_store(dst + n, 1, 0)
+    << true
+}
+
 // Address of export name of dll, loaded on first use; 0 if unavailable.
 fn win_fn(slot int, dll string, name string) int {
     at := rt_globals() + (G_WIN_FN + slot) * 8
@@ -1223,15 +1231,19 @@ fn win_fn(slot int, dll string, name string) int {
     if f != 0 {
         << f
     }
-    dllz := host_cstr(rt_addr(&dll))
-    h := win_call(W_LOAD_LIBRARY, dllz, 0, 0, 0, 0, 0)
-    free(dllz)
+    dll_buf := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    if !win_fn_cstr(rt_addr(&dll_buf), 128, rt_addr(&dll)) {
+        << 0
+    }
+    h := win_call(W_LOAD_LIBRARY, rt_addr(&dll_buf), 0, 0, 0, 0, 0)
     if h == 0 {
         << 0
     }
-    namez := host_cstr(rt_addr(&name))
-    f = win_call(W_GET_PROC_ADDRESS, h, namez, 0, 0, 0, 0)
-    free(namez)
+    name_buf := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    if !win_fn_cstr(rt_addr(&name_buf), 128, rt_addr(&name)) {
+        << 0
+    }
+    f = win_call(W_GET_PROC_ADDRESS, h, rt_addr(&name_buf), 0, 0, 0, 0)
     if rt_mt_active() {
         atomic_store(c_ptr(at), f)
     } else {
@@ -1254,16 +1266,19 @@ fn win_callp11(f int, a0 int, a1 int, a2 int, a3 int, a4 int, a5 int, a6 int, a7
 
 // Uncached DLL export lookup (for exports cached directly on NetPoll).
 fn win_resolve_proc(dll string, name string) int {
-    dllz := host_cstr(rt_addr(&dll))
-    h := win_call(W_LOAD_LIBRARY, dllz, 0, 0, 0, 0, 0)
-    free(dllz)
+    dll_buf := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    if !win_fn_cstr(rt_addr(&dll_buf), 128, rt_addr(&dll)) {
+        << 0
+    }
+    h := win_call(W_LOAD_LIBRARY, rt_addr(&dll_buf), 0, 0, 0, 0, 0)
     if h == 0 {
         << 0
     }
-    namez := host_cstr(rt_addr(&name))
-    f := win_call(W_GET_PROC_ADDRESS, h, namez, 0, 0, 0, 0)
-    free(namez)
-    << f
+    name_buf := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    if !win_fn_cstr(rt_addr(&name_buf), 128, rt_addr(&name)) {
+        << 0
+    }
+    << win_call(W_GET_PROC_ADDRESS, h, rt_addr(&name_buf), 0, 0, 0, 0)
 }
 
 // sys_security_store(name): the certificates of system store name, each
