@@ -869,6 +869,103 @@ fn main() int {
 }
 '''
 
+MT_NETPOLL_PIPE_EOF = r'''@main
+#os
+#time
+fn pipe_ticker(done chan int, ack chan int) {
+    tick := time.new_ticker(1000000)
+    ack <- 1
+    while true {
+        select {
+            _ := <-done {
+                tick.stop()
+                <<
+            }
+            _ := <-tick.c {}
+        }
+    }
+}
+fn pipe_close_quiet(f $&os.File) {
+    f.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+fn pipe_reader(rf os.File, out chan string) {
+    $f := rf
+    $buf := ""
+    while true {
+        chunk := f.read(64) >>> (err) {
+            _ := err
+            <-
+        }
+        if chunk.len == 0 {
+            <-
+        }
+        buf.push_str(chunk)
+    }
+    pipe_close_quiet($&f)
+    out <- buf
+}
+fn pipe_writer(wf os.File, done chan int) {
+    $f := wf
+    time.sleep(50000)
+    _ := f.write("200") >>> (err) {
+        _ := err
+        pipe_close_quiet($&f)
+        done <- -1
+        <<
+    }
+    time.sleep(50000)
+    pipe_close_quiet($&f)
+    done <- 1
+}
+fn main() int {
+    stop := chan int{cap: 8}
+    ack := chan int{cap: 8}
+    for _ in 0:8 {
+        xu pipe_ticker(stop, ack)
+    }
+    for _ in 0:8 {
+        _ := <-ack
+    }
+    for _ in 0:40 {
+        $p := os.pipe() >>> (err) {
+            _ := err
+            for _ in 0:8 { stop <- 1 }
+            << 1
+        }
+        pr := $&p.r
+        r := pr.take() >>> (err) {
+            _ := err
+            for _ in 0:8 { stop <- 1 }
+            << 2
+        }
+        pw := $&p.w
+        w := pw.take() >>> (err) {
+            _ := err
+            $rc := r
+            pipe_close_quiet($&rc)
+            for _ in 0:8 { stop <- 1 }
+            << 3
+        }
+        rch := chan string{cap: 1}
+        wch := chan int{cap: 1}
+        xu pipe_reader(r, rch)
+        xu pipe_writer(w, wch)
+        wres := <-wch
+        got := <-rch
+        if wres != 1 || got != "200" {
+            for _ in 0:8 { stop <- 1 }
+            << 4
+        }
+    }
+    for _ in 0:8 { stop <- 1 }
+    println("mt netpoll pipe eof passed")
+    << 0
+}
+'''
+
 STREAM = r'''@main
 #net
 fn probe(network string, address string) int {
@@ -1687,6 +1784,7 @@ def main() -> int:
             expected="optimized code passed")
         run("chan_parallel/channel_blocking_string", build("concurrency", CONCURRENCY), expected="concurrency passed")
         run("mt_timer_netpoll_starvation", build("mt_timer_netpoll", MT_TIMER_NETPOLL), expected="mt timer netpoll passed")
+        run("mt_netpoll_pipe_eof", build("mt_netpoll_pipe_eof", MT_NETPOLL_PIPE_EOF), expected="mt netpoll pipe eof passed")
         if os.name == "nt":
             # Bounded coroutines are routed to the 16KB tiny stack by default, and
             # tiny stacks carry no guard page. This gate validates the Windows

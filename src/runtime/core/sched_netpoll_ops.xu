@@ -67,38 +67,7 @@ fn np_process_events_locked(np int, kind int, wfd int, evbuf int, n int, out_whe
         << woken
     }
     if xu_target_os() == OS_MACOS && kind == NP_KIND_KQUEUE {
-        for i in 0:n {
-            e := evbuf + i * 32
-            udata := rt_load(e + 24, 8)
-            filter_lo := rt_load(e + 8, 1)
-            if filter_lo == 246 || udata == -1 {
-                atomic_store(c_ptr(np + NP_WAKE_PENDING), 0)
-            } else if udata == -2 {
-                *out_sig_ready = true
-            } else {
-                hi := rt_load(e + 11, 1)
-                $revents := 0
-                if (hi & 64) != 0 {
-                    kerr := rt_load(e + 16, 8)
-                    if kerr == EBADF {
-                        revents = 0 - EBADF
-                    } else {
-                        revents = 8
-                    }
-                } else {
-                    if filter_lo == 255 {
-                        revents = 1
-                    } else if filter_lo == 254 {
-                        revents = 4
-                    }
-                    if (hi & 128) != 0 {
-                        revents = revents | 16
-                    }
-                }
-                woken += np_dispatch_fd_event_locked(np, udata, revents, out_whead, out_wtail)
-            }
-        }
-        << woken
+        << np_kq_process_events_locked(np, evbuf, n, out_whead, out_wtail, out_sig_ready)
     }
     if xu_target_os() == OS_LINUX {
         esz := ep_event_size()
@@ -187,6 +156,7 @@ fn netpoll_park_waiter_mt(s int, mt int, wid int, t int) {
     events := ld(t + T_WAIT_EVENTS)
     deadline := ld(t + T_WAIT_DEADLINE)
     $arm_err := 0
+    $reprobe := false
     $need_wake := false
 
     slot := np_fd_slot(ld(np + NP_KIND), fd)
@@ -205,6 +175,8 @@ fn netpoll_park_waiter_mt(s int, mt int, wid int, t int) {
         }
     } else if !np_ensure_fd_cap_locked(np, slot) {
         arm_err = 0 - EBADF
+    } else if np_kq_consume_ready_locked(np, slot, events) {
+        reprobe = true
     } else {
         np_pe_insert_locked(np, t, slot, events)
         pe := ld(np + NP_ENTRIES) + slot * PE_STRIDE
@@ -227,7 +199,10 @@ fn netpoll_park_waiter_mt(s int, mt int, wid int, t int) {
     }
     spin_unlock_addr(np + NP_LOCK)
 
-    if arm_err < 0 {
+    if reprobe {
+        st(t + T_WAIT_REVENTS, NP_REV_REPROBE)
+        local_push(s, mt, wid, t, false)
+    } else if arm_err < 0 {
         st(t + T_WAIT_REVENTS, arm_err)
         local_push(s, mt, wid, t, false)
     } else if need_wake {
@@ -481,7 +456,11 @@ fn netpoll_fd_close(fd int) {
     if slot >= 0 && slot < ld(np + NP_ENTRIES_CAP) {
         pe := ld(np + NP_ENTRIES) + slot * PE_STRIDE
         // Reset epoll/IOCP registration state without touching kqueue/epoll; cancel AFD poll if IOCP.
-        st(pe + PE_FLAGS, 0)
+        if xu_target_os() == OS_MACOS && kind == NP_KIND_KQUEUE {
+            np_kq_reset_pe_locked(pe)
+        } else {
+            st(pe + PE_FLAGS, 0)
+        }
         if host_win() && kind == NP_KIND_IOCP {
             ie := ld(np + NP_IOCP_ENTRIES) + slot * IE_STRIDE
             st(ie + IE_BASE_SOCK, 0)
@@ -830,6 +809,9 @@ fn np_park_st(np int, t int, fd int, events int, deadline int) int {
     if !np_ensure_fd_cap_locked(np, slot) {
         << 0 - EBADF
     }
+    if np_kq_consume_ready_locked(np, slot, events) {
+        << NP_REV_REPROBE
+    }
     np_pe_insert_locked(np, t, slot, events)
     pe := ld(np + NP_ENTRIES) + slot * PE_STRIDE
     want_mask := np_pe_interest_locked(pe)
@@ -893,14 +875,23 @@ fn task_poll_wait_inner(fd int, events int, timeout_ms int, probe_first bool) in
     }
     if mt != 0 {
         t := current_task_mt(s, mt)
-        st(t + T_WAIT_FD, fd)
-        st(t + T_WAIT_EVENTS, events)
-        st(t + T_WAIT_REVENTS, 0)
-        st(t + T_WAIT_DEADLINE, deadline)
-        m_park_switch(mt, t, PARK_WAIT_IO, 0)
-        rev := ld(t + T_WAIT_REVENTS)
-        if rev > 0 { task_io_progress() }
-        << rev
+        while true {
+            st(t + T_WAIT_FD, fd)
+            st(t + T_WAIT_EVENTS, events)
+            st(t + T_WAIT_REVENTS, 0)
+            st(t + T_WAIT_DEADLINE, deadline)
+            m_park_switch(mt, t, PARK_WAIT_IO, 0)
+            rev := ld(t + T_WAIT_REVENTS)
+            if rev == NP_REV_REPROBE {
+                $rv := 0
+                if np_handle_reprobe(fd, events, deadline, probe_first, $&rv) {
+                    << rv
+                }
+                ->
+            }
+            if rev > 0 { task_io_progress() }
+            << rev
+        }
     }
 
     t := ld(s + S_CUR)
@@ -920,32 +911,41 @@ fn task_poll_wait_inner(fd int, events int, timeout_ms int, probe_first bool) in
         << rev
     }
 
-    st(t + T_WAIT_FD, fd)
-    st(t + T_WAIT_EVENTS, events)
-    st(t + T_WAIT_REVENTS, 0)
-    st(t + T_WAIT_DEADLINE, deadline)
-    arm_err := np_park_st(np, t, fd, events, deadline)
-    if arm_err < 0 {
-        << arm_err
-    }
-
-    $nx := sched_pop_next(s)
-    while nx == 0 {
-        netpoll_poll_st(s, true)
-        nx = sched_pop_next(s)
-        if nx == 0 && !netpoll_has_waiters(s) {
-            <-
+    while true {
+        st(t + T_WAIT_FD, fd)
+        st(t + T_WAIT_EVENTS, events)
+        st(t + T_WAIT_REVENTS, 0)
+        st(t + T_WAIT_DEADLINE, deadline)
+        arm_err := np_park_st(np, t, fd, events, deadline)
+        if arm_err == NP_REV_REPROBE {
+            $rv := 0
+            if np_handle_reprobe(fd, events, deadline, probe_first, $&rv) {
+                << rv
+            }
+            ->
         }
-    }
-    if nx != 0 {
-        switch_to(t, nx)
-    }
+        if arm_err < 0 {
+            << arm_err
+        }
 
-    rev := ld(t + T_WAIT_REVENTS)
-    if rev > 0 {
-        task_io_progress()
+        $nx := sched_pop_next(s)
+        while nx == 0 {
+            netpoll_poll_st(s, true)
+            nx = sched_pop_next(s)
+            if nx == 0 && !netpoll_has_waiters(s) {
+                <-
+            }
+        }
+        if nx != 0 {
+            switch_to(t, nx)
+        }
+
+        rev := ld(t + T_WAIT_REVENTS)
+        if rev > 0 {
+            task_io_progress()
+        }
+        << rev
     }
-    << rev
 }
 
 pub fn task_poll_wait(fd int, events int, timeout_ms int) int {

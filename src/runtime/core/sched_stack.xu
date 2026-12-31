@@ -3,6 +3,16 @@
 // virtual arena pooling, 16 KiB / 64 KiB bounded slabs, Windows PAGE_GUARD + TEB
 // lazy commit, and cross-platform physical page shrinking on idle/spilled stacks.
 
+const NP_KQF_REG_R = 1
+const NP_KQF_REG_W = 2
+const NP_KQF_RDY_R = 4
+const NP_KQF_RDY_W = 8
+const NP_KQF_GEN_SHIFT = 8
+const NP_KQF_GEN_MASK = 2147483647
+const NP_KQF_SLOT_MASK = 16777215
+const NP_KQF_UDATA_GEN_SHIFT = 24
+const NP_REV_REPROBE = -1073741824
+
 fn env_parse_u64_prefix(key &string, cap int, out_end $&int) int {
     p := host_env_find(rt_addr(key))
     if p == 0 { << -1 }
@@ -385,4 +395,140 @@ fn sched_stack_shrink_m_local(s int, ms int) {
         }
         cur = ld(cur + T_NEXT)
     }
+}
+
+fn np_kq_arm_fd_locked(np int, fd int, want_mask int) int {
+    kq := ld(np + NP_FD)
+    pe := ld(np + NP_ENTRIES) + fd * PE_STRIDE
+    pflags := ld(pe + PE_FLAGS)
+    need_r := (want_mask & 1) != 0 && (pflags & NP_KQF_REG_R) == 0
+    need_w := (want_mask & 4) != 0 && (pflags & NP_KQF_REG_W) == 0
+    if !need_r && !need_w { << 0 }
+    gen := (pflags >> NP_KQF_GEN_SHIFT) & NP_KQF_GEN_MASK
+    tok := (gen << NP_KQF_UDATA_GEN_SHIFT) | fd
+    $kev2 := NpKev2{a0: 0, a1: 0, a2: 0, a3: 0, b0: 0, b1: 0, b2: 0, b3: 0}
+    ch := rt_addr($&kev2)
+    $nch := 0
+    $new_flags := pflags
+    if need_r {
+        es_kev(ch, fd, -1, NP_KEV_ADD_CLEAR, 0, tok)
+        nch += 1
+        new_flags = new_flags | NP_KQF_REG_R
+    }
+    if need_w {
+        es_kev(ch + nch * 32, fd, -2, NP_KEV_ADD_CLEAR, 0, tok)
+        nch += 1
+        new_flags = new_flags | NP_KQF_REG_W
+    }
+    $r := es_kevent(kq, ch, nch, 0, 0, 0)
+    while r == 0 - EINTR {
+        r = es_kevent(kq, ch, nch, 0, 0, 0)
+    }
+    if r >= 0 {
+        st(pe + PE_FLAGS, new_flags)
+    }
+    << r
+}
+
+fn np_kq_consume_ready_locked(np int, slot int, events int) bool {
+    if !(xu_target_os() == OS_MACOS && ld(np + NP_KIND) == NP_KIND_KQUEUE) {
+        << false
+    }
+    pe := ld(np + NP_ENTRIES) + slot * PE_STRIDE
+    pflags := ld(pe + PE_FLAGS)
+    hit_r := (events & 1) != 0 && (pflags & NP_KQF_RDY_R) != 0
+    hit_w := (events & 4) != 0 && (pflags & NP_KQF_RDY_W) != 0
+    if !hit_r && !hit_w {
+        << false
+    }
+    $nflags := pflags
+    if hit_r { nflags = nflags ^ NP_KQF_RDY_R }
+    if hit_w { nflags = nflags ^ NP_KQF_RDY_W }
+    st(pe + PE_FLAGS, nflags)
+    << true
+}
+
+fn np_kq_latch_unconsumed_locked(np int, pe int, revents int, woke_r bool, woke_w bool) {
+    if !(xu_target_os() == OS_MACOS && ld(np + NP_KIND) == NP_KIND_KQUEUE) {
+        <<
+    }
+    wake_all := revents < 0 || (revents & 24) != 0
+    pflags := ld(pe + PE_FLAGS)
+    $nflags := pflags
+    if (pflags & NP_KQF_REG_R) != 0 && !woke_r && (wake_all || (revents & 1) != 0) {
+        nflags = nflags | NP_KQF_RDY_R
+    }
+    if (pflags & NP_KQF_REG_W) != 0 && !woke_w && (wake_all || (revents & 4) != 0) {
+        nflags = nflags | NP_KQF_RDY_W
+    }
+    if nflags != pflags {
+        st(pe + PE_FLAGS, nflags)
+    }
+}
+
+fn np_kq_reset_pe_locked(pe int) {
+    next_gen := (((ld(pe + PE_FLAGS) >> NP_KQF_GEN_SHIFT) + 1) & NP_KQF_GEN_MASK) << NP_KQF_GEN_SHIFT
+    st(pe + PE_FLAGS, next_gen)
+}
+
+fn np_kq_process_events_locked(np int, evbuf int, n int, out_whead $&int, out_wtail $&int, out_sig_ready $&bool) int {
+    $woken := 0
+    cap := ld(np + NP_ENTRIES_CAP)
+    entries := ld(np + NP_ENTRIES)
+    for i in 0:n {
+        e := evbuf + i * 32
+        udata := rt_load(e + 24, 8)
+        filter_lo := rt_load(e + 8, 1)
+        if filter_lo == 246 || udata == -1 {
+            atomic_store(c_ptr(np + NP_WAKE_PENDING), 0)
+        } else if udata == -2 {
+            *out_sig_ready = true
+        } else {
+            slot := udata & NP_KQF_SLOT_MASK
+            ev_gen := (udata >> NP_KQF_UDATA_GEN_SHIFT) & NP_KQF_GEN_MASK
+            if slot < 0 || slot >= cap { -> }
+            pe := entries + slot * PE_STRIDE
+            if ev_gen != ((ld(pe + PE_FLAGS) >> NP_KQF_GEN_SHIFT) & NP_KQF_GEN_MASK) { -> }
+            hi := rt_load(e + 11, 1)
+            $revents := 0
+            if (hi & 64) != 0 {
+                kerr := rt_load(e + 16, 8)
+                if kerr == EBADF {
+                    revents = 0 - EBADF
+                } else {
+                    revents = 8
+                }
+            } else {
+                if filter_lo == 255 {
+                    revents = 1
+                } else if filter_lo == 254 {
+                    revents = 4
+                }
+                if (hi & 128) != 0 {
+                    revents = revents | 16
+                }
+            }
+            woken += np_dispatch_fd_event_locked(np, slot, revents, out_whead, out_wtail)
+        }
+    }
+    << woken
+}
+
+fn np_handle_reprobe(fd int, events int, deadline int, probe_first bool, out_val $&int) bool {
+    if !probe_first {
+        task_io_progress()
+        *out_val = events
+        << true
+    }
+    r := host_poll_ms(fd, events, 0)
+    if r != 0 {
+        if r > 0 { task_io_progress() }
+        *out_val = r
+        << true
+    }
+    if deadline > 0 && host_now_ns() >= deadline {
+        *out_val = 0
+        << true
+    }
+    << false
 }
