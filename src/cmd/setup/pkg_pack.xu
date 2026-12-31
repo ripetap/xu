@@ -331,6 +331,13 @@ fn pkg_resolve_stub(self_exe &string, target &string, explicit_stub &string) str
     << out_stub
 }
 
+fn pkg_try_patch_pe_icon(stub_bytes &string, icon &string) string {
+    << pkg_patch_pe_icon_rsrc(stub_bytes, icon) >>> (err) {
+        eprintln("[pack] warning: failed to embed Windows PE icon (" + err.msg() + "); keeping stub icon")
+        << ""
+    }
+}
+
 fn pkg_write_single_file_trailer(stub_path &string, payload &string, icon &string, manifest_xun &string, out_path &string, is_win bool) int {
     stub_len := pkg_clean_stub_len(stub_path) >>>
     trailer := setuppkg.format_trailer(payload.len, icon.len, manifest_xun.len) >>>
@@ -339,10 +346,33 @@ fn pkg_write_single_file_trailer(stub_path &string, payload &string, icon &strin
     tmp_path := out_path + ".tmp-" + str(os.getpid())
     setuppkg.remove_file_quiet(&tmp_path)
     out_fd := os_open(tmp_path + "", os.O_CREATE) >>>
-    pkg_write_stream_file_copy(stub_path, out_fd, stub_len) >>> (err) {
-        setuppkg.close_fd(out_fd)
-        setuppkg.remove_file_quiet(&tmp_path)
-        >> err
+    $patched_win := false
+    if is_win && icon.len > 0 {
+        raw_stub := os.read(stub_path + "") >>> (err) {
+            setuppkg.close_fd(out_fd)
+            setuppkg.remove_file_quiet(&tmp_path)
+            >> err
+        }
+        $clean_stub := raw_stub + ""
+        if stub_len < raw_stub.len {
+            clean_stub = raw_stub[0:stub_len]
+        }
+        patched_bytes := pkg_try_patch_pe_icon(&clean_stub, icon)
+        if patched_bytes.len > 0 {
+            pkg_write_fd_all(out_fd, &patched_bytes) >>> (err) {
+                setuppkg.close_fd(out_fd)
+                setuppkg.remove_file_quiet(&tmp_path)
+                >> err
+            }
+            patched_win = true
+        }
+    }
+    if !patched_win {
+        pkg_write_stream_file_copy(stub_path, out_fd, stub_len) >>> (err) {
+            setuppkg.close_fd(out_fd)
+            setuppkg.remove_file_quiet(&tmp_path)
+            >> err
+        }
     }
     pkg_write_fd_all(out_fd, payload) >>> (err) {
         setuppkg.close_fd(out_fd)

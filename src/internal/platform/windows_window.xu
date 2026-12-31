@@ -65,6 +65,7 @@ const WF_IMM_GET_CTX = 424
 const WF_IMM_SET_COMP = 432
 const WF_IMM_REL_CTX = 440
 const WF_SET_STRETCH_MODE = 448
+const WF_LOAD_IMAGE = 456
 const WF_SIZE = 512
 
 // Window record offsets
@@ -157,6 +158,7 @@ extern "C" {
     fn w32_glock(fp c_ptr, mem c_ptr) c_ptr = dynamic
     fn w32_gunlock(fp c_ptr, mem c_ptr) i32 = dynamic
     fn w32_load_cur(fp c_ptr, inst c_ptr, id u64) c_ptr = dynamic
+    fn w32_load_image(fp c_ptr, inst c_ptr, name c_ptr, utype u32, cx c_int, cy c_int, flags u32) c_ptr = dynamic
     fn w32_set_cur(fp c_ptr, cur c_ptr) c_ptr = dynamic
     fn w32_show_cur(fp c_ptr, show i32) c_int = dynamic
     fn w32_set_win_pos(fp c_ptr, hwnd c_ptr, after c_ptr, x c_int, y c_int, cx c_int, cy c_int, flags u32) i32 = dynamic
@@ -228,6 +230,7 @@ pub fn win_ensure() bool {
         ffi.write_ptr(b, WF_GET_CLIP, ffi.dlsym(u32d, &"GetClipboardData"))
         ffi.write_ptr(b, WF_SET_CLIP, ffi.dlsym(u32d, &"SetClipboardData"))
         ffi.write_ptr(b, WF_LOAD_CUR, ffi.dlsym(u32d, &"LoadCursorW"))
+        ffi.write_ptr(b, WF_LOAD_IMAGE, ffi.dlsym(u32d, &"LoadImageW"))
         ffi.write_ptr(b, WF_SET_CUR, ffi.dlsym(u32d, &"SetCursor"))
         ffi.write_ptr(b, WF_SHOW_CUR, ffi.dlsym(u32d, &"ShowCursor"))
         ffi.write_ptr(b, WF_CLIP_CUR, ffi.dlsym(u32d, &"ClipCursor"))
@@ -841,6 +844,17 @@ fn alloc_utf16_ptr(s &string) c_ptr {
     }
 }
 
+fn win_load_module_icon(b c_ptr, cx int, cy int) c_ptr {
+    unsafe {
+        li_fn := ffi.read_ptr(b, WF_LOAD_IMAGE)
+        hinst := ffi.read_ptr(b, WB_HINST)
+        if ffi.is_null(li_fn) || ffi.is_null(hinst) { << ffi.null() }
+        h := w32_load_image(li_fn, hinst, c_ptr(1), u32(1), c_int(cx), c_int(cy), u32(0x8000))
+        if !ffi.is_null(h) { << h }
+        << w32_load_image(li_fn, hinst, c_ptr(101), u32(1), c_int(cx), c_int(cy), u32(0x8000))
+    }
+}
+
 pub fn be_window_open(cfg &WindowConfig) int {
     if !win_ensure() { << fail("Win32 user32.dll unavailable") }
     if !be_is_main_thread() { << fail("window operations require main thread") }
@@ -848,12 +862,31 @@ pub fn be_window_open(cfg &WindowConfig) int {
         b := win_blob()
         cls_w := alloc_utf16_ptr(&"XuPlatformWindowClass")
         if ffi.read_i64(b, WB_CLS_REG) == 0 {
+            sm_fn := ffi.read_ptr(b, WF_SYS_METRICS)
+            $cx_big := 32
+            $cy_big := 32
+            $cx_sm := 16
+            $cy_sm := 16
+            if !ffi.is_null(sm_fn) {
+                v1 := int(w32_sys_metrics(sm_fn, c_int(11)))
+                v2 := int(w32_sys_metrics(sm_fn, c_int(12)))
+                v3 := int(w32_sys_metrics(sm_fn, c_int(49)))
+                v4 := int(w32_sys_metrics(sm_fn, c_int(50)))
+                if v1 > 0 { cx_big = v1 }
+                if v2 > 0 { cy_big = v2 }
+                if v3 > 0 { cx_sm = v3 }
+                if v4 > 0 { cy_sm = v4 }
+            }
+            h_big := win_load_module_icon(b, cx_big, cy_big)
+            h_sm := win_load_module_icon(b, cx_sm, cy_sm)
             wc := ffi.calloc(80)
             ffi.write_u32(wc, 0, u32(80))
             ffi.write_u32(wc, 4, u32(0x0023))
             ffi.write_ptr(wc, 8, c_callback(win_wndproc))
             ffi.write_ptr(wc, 24, ffi.read_ptr(b, WB_HINST))
+            ffi.write_ptr(wc, 32, h_big)
             ffi.write_ptr(wc, 64, cls_w)
+            ffi.write_ptr(wc, 72, h_sm)
             _ := w32_reg_cls(ffi.read_ptr(b, WF_REG_CLS), wc)
             ffi.free(wc)
             ffi.write_i64(b, WB_CLS_REG, 1)

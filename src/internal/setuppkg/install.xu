@@ -222,7 +222,7 @@ pub fn execute_install_reported(env &Envelope, self_exe string, target_dir strin
 
     os_code := xu_target_os()
     if os_code == 2 {
-        if !integrate_windows(&target_dir, m, all_users, modify_env, do_shortcuts, $&ledger) {
+        if !integrate_windows(&target_dir, m, &env.icon_png, all_users, modify_env, do_shortcuts, $&ledger) {
             *status = "Files installed, but Windows integration failed."
             write_installed_ledger(&target_dir, &ledger) >>> (err) { << 0 }
             << 1

@@ -1836,7 +1836,23 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         imp_rel := imp_abs - pe_rdata_base
         iat_rel := iat_abs - pe_rdata_base
         pe_win_reloc := obj.pe_build_base_relocs(&pe_win_reloc_rvas)
-        bin_buf = obj.pe_write_executable_wx_debug(&cb.bytes, &pe_rdata.bytes, &pe_data.bytes, &pe_pdata.bytes, &pe_win_reloc.bytes, pe_mach, entry_off, imp_rel, imp_size, iat_rel, iat_size, pe_load_cfg_off, obj.PE_LOAD_CONFIG_SIZE, &dbg)
+        $pe_icon_bytes := []u8{}
+        if size_cfg.pe_icon.len > 0 {
+            raw_icon := os.read(size_cfg.pe_icon) >>> (err) {
+                eprintln("xu build: cannot read --icon '" + size_cfg.pe_icon + "': " + err.msg())
+                << 1
+            }
+            pe_icon_bytes.reserve(raw_icon.len)
+            for ii in 0:raw_icon.len {
+                pe_icon_bytes.push(u8(core.str_byte_fast(&raw_icon, ii)))
+            }
+            icon_err := obj.pe_validate_icon_bytes(&pe_icon_bytes)
+            if icon_err.len > 0 {
+                eprintln("xu build: invalid --icon '" + size_cfg.pe_icon + "': " + icon_err)
+                << 1
+            }
+        }
+        bin_buf = obj.pe_write_executable_wx_debug_rsrc(&cb.bytes, &pe_rdata.bytes, &pe_data.bytes, &pe_pdata.bytes, &pe_win_reloc.bytes, pe_mach, entry_off, imp_rel, imp_size, iat_rel, iat_size, pe_load_cfg_off, obj.PE_LOAD_CONFIG_SIZE, &dbg, &pe_icon_bytes, size_cfg.pe_gui)
     } else if tgt_os == target.OS_MACOS {
         msyms := collect_macos_macho_syms(&mir_unit, &syms, eff_strip, dwarf, is_debug, no_opt)
         bin_buf = obj.macho_write_executable_debug_bss_ex(&cb.bytes, macho_cpu, entry_off, &msyms, &dbg, mir_unit.extra_bss_bytes, macho_has_got)

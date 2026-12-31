@@ -1,0 +1,542 @@
+@main
+
+#errors
+#image
+#image/png
+
+const WIN_PE_RT_ICON = 3
+const WIN_PE_RT_GROUP_ICON = 14
+const WIN_PE_RT_MANIFEST = 24
+const WIN_PE_GROUP_ICON_ID = 101
+const WIN_INVOKER_MANIFEST = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges>\n    <requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\"/>\n  </requestedPrivileges></security></trustInfo>\n</assembly>\n"
+
+struct PkgWinIconFrame {
+    w int
+    h int
+    color_count int
+    planes int
+    bit_count int
+    data string
+}
+
+fn pwi_u16_le(s &string, off int) int {
+    << ((*s)[off] & 255) | (((*s)[off + 1] & 255) << 8)
+}
+
+fn pwi_u32_le(s &string, off int) int {
+    << ((*s)[off] & 255) |
+       (((*s)[off + 1] & 255) << 8) |
+       (((*s)[off + 2] & 255) << 16) |
+       (((*s)[off + 3] & 255) << 24)
+}
+
+fn pwi_u32_be(s &string, off int) int {
+    << (((*s)[off] & 255) << 24) |
+       (((*s)[off + 1] & 255) << 16) |
+       (((*s)[off + 2] & 255) << 8) |
+       ((*s)[off + 3] & 255)
+}
+
+fn pwi_push_u16_le(out $&string, v int) {
+    out.push_byte(v & 255)
+    out.push_byte((v >> 8) & 255)
+}
+
+fn pwi_push_u32_le(out $&string, v int) {
+    out.push_byte(v & 255)
+    out.push_byte((v >> 8) & 255)
+    out.push_byte((v >> 16) & 255)
+    out.push_byte((v >> 24) & 255)
+}
+
+fn pwi_write_u16_le(buf $&[]u8, off int, v int) {
+    buf[off] = u8(v & 255)
+    buf[off + 1] = u8((v >> 8) & 255)
+}
+
+fn pwi_write_u32_le(buf $&[]u8, off int, v int) {
+    buf[off] = u8(v & 255)
+    buf[off + 1] = u8((v >> 8) & 255)
+    buf[off + 2] = u8((v >> 16) & 255)
+    buf[off + 3] = u8((v >> 24) & 255)
+}
+
+fn pwi_align_up(n int, align int) int {
+    if n <= 0 { << 0 }
+    if align <= 1 { << n }
+    << ((n + align - 1) / align) * align
+}
+
+fn pwi_pad4(out $&string) {
+    while (out.len & 3) != 0 {
+        out.push_byte(0)
+    }
+}
+
+fn pwi_is_png(s &string) bool {
+    if s.len < 24 { << false }
+    << ((*s)[0] & 255) == 0x89 && ((*s)[1] & 255) == 0x50 &&
+       ((*s)[2] & 255) == 0x4E && ((*s)[3] & 255) == 0x47 &&
+       ((*s)[4] & 255) == 0x0D && ((*s)[5] & 255) == 0x0A &&
+       ((*s)[6] & 255) == 0x1A && ((*s)[7] & 255) == 0x0A
+}
+
+fn pwi_is_ico(s &string) bool {
+    if s.len < 22 { << false }
+    << pwi_u16_le(s, 0) == 0 && pwi_u16_le(s, 2) == 1 && pwi_u16_le(s, 4) >= 1
+}
+
+fn pwi_clamp_byte(v int) int {
+    if v < 0 { << 0 }
+    if v > 255 { << 255 }
+    << v
+}
+
+fn pwi_resize_rgba_bilinear(src &image.RGBA, dst_w int, dst_h int) image.RGBA {
+    sw := src.rect.dx()
+    sh := src.rect.dy()
+    $dst := image.new_rgba(image.rect(0, 0, dst_w, dst_h))
+    if sw <= 0 || sh <= 0 || dst_w <= 0 || dst_h <= 0 {
+        << dst
+    }
+    for dy in 0:dst_h {
+        $sy_fp := 0
+        if dst_h > 1 && sh > 1 {
+            sy_fp = (dy * (sh - 1) * 256) / (dst_h - 1)
+        }
+        sy0 := sy_fp >> 8
+        fy := sy_fp & 255
+        $sy1 := sy0 + 1
+        if sy1 >= sh { sy1 = sh - 1 }
+        for dx in 0:dst_w {
+            $sx_fp := 0
+            if dst_w > 1 && sw > 1 {
+                sx_fp = (dx * (sw - 1) * 256) / (dst_w - 1)
+            }
+            sx0 := sx_fp >> 8
+            fx := sx_fp & 255
+            $sx1 := sx0 + 1
+            if sx1 >= sw { sx1 = sw - 1 }
+            w00 := (256 - fx) * (256 - fy)
+            w10 := fx * (256 - fy)
+            w01 := (256 - fx) * fy
+            w11 := fx * fy
+            i00 := sy0 * src.stride + sx0 * 4
+            i10 := sy0 * src.stride + sx1 * 4
+            i01 := sy1 * src.stride + sx0 * 4
+            i11 := sy1 * src.stride + sx1 * 4
+            di := dy * dst.stride + dx * 4
+            for ch in 0:4 {
+                c := (src.pix[i00 + ch] * w00 + src.pix[i10 + ch] * w10 + src.pix[i01 + ch] * w01 + src.pix[i11 + ch] * w11 + 32768) >> 16
+                dst.pix[di + ch] = pwi_clamp_byte(c)
+            }
+        }
+    }
+    << dst
+}
+
+fn pwi_frames_from_png(icon_bytes &string) []PkgWinIconFrame {
+    $frames := []PkgWinIconFrame{}
+    decoded := png.decode_string(icon_bytes) >>> (err) {
+        w := pwi_u32_be(icon_bytes, 16)
+        h := pwi_u32_be(icon_bytes, 20)
+        if w >= 1 && h >= 1 && w <= 256 && h <= 256 {
+            $wb := w
+            if wb == 256 { wb = 0 }
+            $hb := h
+            if hb == 256 { hb = 0 }
+            frames.push(PkgWinIconFrame{w: wb, h: hb, color_count: 0, planes: 1, bit_count: 32, data: icon_bytes + ""})
+            << frames
+        }
+        >> errors.new("cannot decode PNG icon: " + err.msg())
+    }
+    sw := decoded.rect.dx()
+    sh := decoded.rect.dy()
+    sizes := [16, 24, 32, 48, 64, 128, 256]
+    for i in 0:sizes.len {
+        sz := sizes[i]
+        $wb := sz
+        if wb == 256 { wb = 0 }
+        $hb := sz
+        if hb == 256 { hb = 0 }
+        if sw == sz && sh == sz {
+            frames.push(PkgWinIconFrame{w: wb, h: hb, color_count: 0, planes: 1, bit_count: 32, data: icon_bytes + ""})
+        } else {
+            resized := pwi_resize_rgba_bilinear(&decoded, sz, sz)
+            encoded := png.encode_rgba(&resized) >>> (err) {
+                >> errors.new("cannot encode resized PNG icon: " + err.msg())
+            }
+            frames.push(PkgWinIconFrame{w: wb, h: hb, color_count: 0, planes: 1, bit_count: 32, data: encoded})
+        }
+    }
+    << frames
+}
+
+fn pwi_frames_from_bytes(icon_bytes &string) []PkgWinIconFrame {
+    if pwi_is_ico(icon_bytes) {
+        count := pwi_u16_le(icon_bytes, 4)
+        if count < 1 || count > 64 {
+            >> errors.new("invalid .ico image count")
+        }
+        table_end := 6 + count * 16
+        if table_end > icon_bytes.len {
+            >> errors.new("truncated .ico directory table")
+        }
+        $frames := []PkgWinIconFrame{}
+        for i in 0:count {
+            eoff := 6 + i * 16
+            w := (*icon_bytes)[eoff] & 255
+            h := (*icon_bytes)[eoff + 1] & 255
+            cc := (*icon_bytes)[eoff + 2] & 255
+            $planes := pwi_u16_le(icon_bytes, eoff + 4)
+            $bits := pwi_u16_le(icon_bytes, eoff + 6)
+            if planes == 0 { planes = 1 }
+            if bits == 0 { bits = 32 }
+            sz := pwi_u32_le(icon_bytes, eoff + 8)
+            doff := pwi_u32_le(icon_bytes, eoff + 12)
+            if sz <= 0 || doff < table_end || doff + sz > icon_bytes.len {
+                >> errors.new("invalid .ico entry bounds")
+            }
+            frames.push(PkgWinIconFrame{w: w, h: h, color_count: cc, planes: planes, bit_count: bits, data: (*icon_bytes)[doff : doff + sz]})
+        }
+        << frames
+    }
+    if pwi_is_png(icon_bytes) {
+        << pwi_frames_from_png(icon_bytes) >>>
+    }
+    >> errors.new("unsupported Windows icon format (expected .png or .ico)")
+}
+
+fn pwi_rva_to_off(pe &string, sec_table int, n_sec int, rva int, length int) int {
+    for i in 0:n_sec {
+        so := sec_table + i * 40
+        vsz := pwi_u32_le(pe, so + 8)
+        vrva := pwi_u32_le(pe, so + 12)
+        rsz := pwi_u32_le(pe, so + 16)
+        rptr := pwi_u32_le(pe, so + 20)
+        $span := vsz
+        if rsz > span { span = rsz }
+        if vrva <= rva && rva + length <= vrva + span {
+            off := rptr + (rva - vrva)
+            if off >= 0 && off + length <= pe.len {
+                << off
+            }
+        }
+    }
+    << -1
+}
+
+fn pwi_find_dir_entry(pe &string, base int, dir_off int, rsrc_size int, wanted_id int) int {
+    if dir_off < 0 || dir_off + 16 > rsrc_size { << -1 }
+    at := base + dir_off
+    named := pwi_u16_le(pe, at + 12)
+    ids := pwi_u16_le(pe, at + 14)
+    if dir_off + 16 + (named + ids) * 8 > rsrc_size { << -1 }
+    for i in named:named + ids {
+        item := at + 16 + i * 8
+        eid := pwi_u32_le(pe, item)
+        if wanted_id < 0 || eid == wanted_id {
+            << pwi_u32_le(pe, item + 4)
+        }
+    }
+    << -1
+}
+
+fn pwi_extract_existing_manifest(pe &string, opt int, sec_table int, n_sec int) string {
+    rsrc_rva := pwi_u32_le(pe, opt + 128)
+    rsrc_sz := pwi_u32_le(pe, opt + 132)
+    if rsrc_rva <= 0 || rsrc_sz <= 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    base := pwi_rva_to_off(pe, sec_table, n_sec, rsrc_rva, rsrc_sz)
+    if base < 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    t_entry := pwi_find_dir_entry(pe, base, 0, rsrc_sz, WIN_PE_RT_MANIFEST)
+    if t_entry < 0 || (t_entry & 0x80000000) == 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    id_entry := pwi_find_dir_entry(pe, base, t_entry & 0x7FFFFFFF, rsrc_sz, 1)
+    if id_entry < 0 || (id_entry & 0x80000000) == 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    leaf := pwi_find_dir_entry(pe, base, id_entry & 0x7FFFFFFF, rsrc_sz, -1)
+    if leaf < 0 || (leaf & 0x80000000) != 0 || leaf + 16 > rsrc_sz {
+        << WIN_INVOKER_MANIFEST
+    }
+    m_rva := pwi_u32_le(pe, base + leaf)
+    m_sz := pwi_u32_le(pe, base + leaf + 4)
+    if m_sz <= 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    m_off := pwi_rva_to_off(pe, sec_table, n_sec, m_rva, m_sz)
+    if m_off < 0 {
+        << WIN_INVOKER_MANIFEST
+    }
+    << (*pe)[m_off : m_off + m_sz]
+}
+
+fn pwi_build_rsrc_with_manifest(frames &[]PkgWinIconFrame, group_id int, manifest &string, rsrc_rva int) string {
+    count := frames.len
+    l2_icon := 40
+    l2_grp := l2_icon + 16 + count * 8
+    l2_man := l2_grp + 24
+    l3_icon_base := l2_man + 24
+    l3_grp := l3_icon_base + count * 24
+    l3_man := l3_grp + 24
+    data_icon_base := l3_man + 24
+    data_grp := data_icon_base + count * 16
+    data_man := data_grp + 16
+    blob_start := data_man + 16
+
+    $grp := ""
+    pwi_push_u16_le($&grp, 0)
+    pwi_push_u16_le($&grp, 1)
+    pwi_push_u16_le($&grp, count)
+    for i in 0:count {
+        f := frames[i]
+        grp.push_byte(f.w & 255)
+        grp.push_byte(f.h & 255)
+        grp.push_byte(f.color_count & 255)
+        grp.push_byte(0)
+        pwi_push_u16_le($&grp, f.planes)
+        pwi_push_u16_le($&grp, f.bit_count)
+        pwi_push_u32_le($&grp, f.data.len)
+        pwi_push_u16_le($&grp, i + 1)
+    }
+
+    grp_off := blob_start
+    $cur := grp_off + pwi_align_up(grp.len, 4)
+    man_off := cur
+    cur += pwi_align_up(manifest.len, 4)
+    $img_offs := []int{}
+    for i in 0:count {
+        img_offs.push(cur)
+        cur += pwi_align_up(frames[i].data.len, 4)
+    }
+
+    $out := ""
+    // Level 1 root directory (offset 0, 3 sorted ID entries: 3, 14, 24)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 3)
+    pwi_push_u32_le($&out, WIN_PE_RT_ICON)
+    pwi_push_u32_le($&out, 0x80000000 | l2_icon)
+    pwi_push_u32_le($&out, WIN_PE_RT_GROUP_ICON)
+    pwi_push_u32_le($&out, 0x80000000 | l2_grp)
+    pwi_push_u32_le($&out, WIN_PE_RT_MANIFEST)
+    pwi_push_u32_le($&out, 0x80000000 | l2_man)
+
+    // Level 2 RT_ICON directory (IDs 1..count)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, count)
+    for i in 0:count {
+        pwi_push_u32_le($&out, i + 1)
+        pwi_push_u32_le($&out, 0x80000000 | (l3_icon_base + i * 24))
+    }
+
+    // Level 2 RT_GROUP_ICON directory (ID 101)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 1)
+    pwi_push_u32_le($&out, group_id)
+    pwi_push_u32_le($&out, 0x80000000 | l3_grp)
+
+    // Level 2 RT_MANIFEST directory (ID 1)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 1)
+    pwi_push_u32_le($&out, 1)
+    pwi_push_u32_le($&out, 0x80000000 | l3_man)
+
+    // Level 3 language dirs (1033)
+    for i in 0:count {
+        pwi_push_u32_le($&out, 0)
+        pwi_push_u32_le($&out, 0)
+        pwi_push_u16_le($&out, 0)
+        pwi_push_u16_le($&out, 0)
+        pwi_push_u16_le($&out, 0)
+        pwi_push_u16_le($&out, 1)
+        pwi_push_u32_le($&out, 1033)
+        pwi_push_u32_le($&out, data_icon_base + i * 16)
+    }
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 1)
+    pwi_push_u32_le($&out, 1033)
+    pwi_push_u32_le($&out, data_grp)
+
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 0)
+    pwi_push_u16_le($&out, 1)
+    pwi_push_u32_le($&out, 1033)
+    pwi_push_u32_le($&out, data_man)
+
+    // Data entries
+    for i in 0:count {
+        pwi_push_u32_le($&out, rsrc_rva + img_offs[i])
+        pwi_push_u32_le($&out, frames[i].data.len)
+        pwi_push_u32_le($&out, 0)
+        pwi_push_u32_le($&out, 0)
+    }
+    pwi_push_u32_le($&out, rsrc_rva + grp_off)
+    pwi_push_u32_le($&out, grp.len)
+    pwi_push_u32_le($&out, 0)
+    pwi_push_u32_le($&out, 0)
+
+    pwi_push_u32_le($&out, rsrc_rva + man_off)
+    pwi_push_u32_le($&out, manifest.len)
+    pwi_push_u32_le($&out, 65001)
+    pwi_push_u32_le($&out, 0)
+
+    // Blobs
+    for i in 0:grp.len { out.push_byte(grp[i] & 255) }
+    pwi_pad4($&out)
+    for i in 0:manifest.len { out.push_byte((*manifest)[i] & 255) }
+    pwi_pad4($&out)
+    for i in 0:count {
+        for j in 0:frames[i].data.len { out.push_byte(frames[i].data[j] & 255) }
+        pwi_pad4($&out)
+    }
+    << out
+}
+
+fn pkg_patch_pe_icon_rsrc(stub_bytes &string, icon_bytes &string) string {
+    if stub_bytes.len < 0x80 || (*stub_bytes)[0] != 77 || (*stub_bytes)[1] != 90 {
+        >> errors.new("stub is not a valid PE/MZ executable")
+    }
+    pe := pwi_u32_le(stub_bytes, 0x3C)
+    if pe < 0 || pe + 24 > stub_bytes.len ||
+       (*stub_bytes)[pe] != 80 || (*stub_bytes)[pe + 1] != 69 ||
+       (*stub_bytes)[pe + 2] != 0 || (*stub_bytes)[pe + 3] != 0 {
+        >> errors.new("invalid PE signature in stub")
+    }
+    machine := pwi_u16_le(stub_bytes, pe + 4)
+    if machine != 0x8664 && machine != 0xAA64 {
+        >> errors.new("expected Windows x64 or ARM64 PE stub")
+    }
+    n_sec := pwi_u16_le(stub_bytes, pe + 6)
+    opt_sz := pwi_u16_le(stub_bytes, pe + 20)
+    opt := pe + 24
+    if opt + opt_sz > stub_bytes.len || opt_sz < 240 || pwi_u16_le(stub_bytes, opt) != 0x20B {
+        >> errors.new("unsupported PE32+ optional header in stub")
+    }
+    num_rva := pwi_u32_le(stub_bytes, opt + 108)
+    if num_rva < 16 {
+        >> errors.new("PE stub has fewer than 16 data directories")
+    }
+    sec_align := pwi_u32_le(stub_bytes, opt + 32)
+    file_align := pwi_u32_le(stub_bytes, opt + 36)
+    hdr_sz := pwi_u32_le(stub_bytes, opt + 60)
+    sec_table := opt + opt_sz
+    new_hdr_off := sec_table + n_sec * 40
+    $first_raw := hdr_sz
+    $max_rva_end := 0
+    for i in 0:n_sec {
+        so := sec_table + i * 40
+        vsz := pwi_u32_le(stub_bytes, so + 8)
+        vrva := pwi_u32_le(stub_bytes, so + 12)
+        rsz := pwi_u32_le(stub_bytes, so + 16)
+        rptr := pwi_u32_le(stub_bytes, so + 20)
+        if rsz > 0 && rptr < first_raw {
+            first_raw = rptr
+        }
+        $span := vsz
+        if rsz > span { span = rsz }
+        if vrva + span > max_rva_end {
+            max_rva_end = vrva + span
+        }
+    }
+    if new_hdr_off + 40 > first_raw || new_hdr_off + 40 > hdr_sz {
+        >> errors.new("PE stub lacks spare section header space for .rsrc")
+    }
+    for j in 0:40 {
+        if ((*stub_bytes)[new_hdr_off + j] & 255) != 0 {
+            >> errors.new("PE stub spare section header slot is non-empty")
+        }
+    }
+
+    manifest := pwi_extract_existing_manifest(stub_bytes, opt, sec_table, n_sec)
+    frames := pwi_frames_from_bytes(icon_bytes) >>>
+
+    new_rva := pwi_align_up(max_rva_end, sec_align)
+    new_raw_ptr := pwi_align_up(stub_bytes.len, file_align)
+    rsrc_blob := pwi_build_rsrc_with_manifest(&frames, WIN_PE_GROUP_ICON_ID, &manifest, new_rva)
+    rsrc_vsize := rsrc_blob.len
+    rsrc_raw_sz := pwi_align_up(rsrc_vsize, file_align)
+    new_img_sz := pwi_align_up(new_rva + rsrc_vsize, sec_align)
+
+    $buf := []u8{}
+    buf.reserve(new_raw_ptr + rsrc_raw_sz)
+    for i in 0:stub_bytes.len {
+        buf.push(u8((*stub_bytes)[i] & 255))
+    }
+    while buf.len < new_raw_ptr {
+        buf.push(u8(0))
+    }
+    for i in 0:rsrc_blob.len {
+        buf.push(u8(rsrc_blob[i] & 255))
+    }
+    while buf.len < new_raw_ptr + rsrc_raw_sz {
+        buf.push(u8(0))
+    }
+
+    // Rename any pre-existing .rsrc section header to .orsrc so the new .rsrc is unique.
+    for i in 0:n_sec {
+        so := sec_table + i * 40
+        if buf[so] == u8(46) && buf[so + 1] == u8(114) && buf[so + 2] == u8(115) &&
+           buf[so + 3] == u8(114) && buf[so + 4] == u8(99) && buf[so + 5] == u8(0) {
+            buf[so + 1] = u8(111)
+            buf[so + 2] = u8(114)
+            buf[so + 3] = u8(115)
+            buf[so + 4] = u8(114)
+            buf[so + 5] = u8(99)
+        }
+    }
+
+    // Write new .rsrc section header
+    buf[new_hdr_off] = u8(46)     // '.'
+    buf[new_hdr_off + 1] = u8(114) // 'r'
+    buf[new_hdr_off + 2] = u8(115) // 's'
+    buf[new_hdr_off + 3] = u8(114) // 'r'
+    buf[new_hdr_off + 4] = u8(99)  // 'c'
+    pwi_write_u32_le($&buf, new_hdr_off + 8, rsrc_vsize)
+    pwi_write_u32_le($&buf, new_hdr_off + 12, new_rva)
+    pwi_write_u32_le($&buf, new_hdr_off + 16, rsrc_raw_sz)
+    pwi_write_u32_le($&buf, new_hdr_off + 20, new_raw_ptr)
+    pwi_write_u32_le($&buf, new_hdr_off + 36, 0x40000040)
+
+    // Update COFF & Optional headers
+    pwi_write_u16_le($&buf, pe + 6, n_sec + 1)
+    old_init := pwi_u32_le(stub_bytes, opt + 8)
+    pwi_write_u32_le($&buf, opt + 8, old_init + rsrc_raw_sz)
+    pwi_write_u32_le($&buf, opt + 56, new_img_sz)
+    pwi_write_u32_le($&buf, opt + 64, 0) // clear CheckSum
+    pwi_write_u32_le($&buf, opt + 128, new_rva)
+    pwi_write_u32_le($&buf, opt + 132, rsrc_vsize)
+
+    $out := ""
+    for i in 0:buf.len {
+        out.push_byte(int(buf[i]))
+    }
+    << out
+}

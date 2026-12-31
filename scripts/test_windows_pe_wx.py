@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 
 from pack_release_bundle import validate_binary
 from test_windows_workers import WindowsTemporaryDirectory
@@ -266,6 +267,45 @@ def main() -> int:
                     )
                     assert res_m.returncode == 0 and res_m.stdout.strip() == "WX_OK:32:2:4:2:42", (target, mode, res_m)
                 print(f"  [PASS] {target} {mode}: W^X + .pdata + .reloc + manifest" + (" + live VirtualQuery + FFI" if run_live else " (headers)"))
+
+        icon_png = work / "probe_icon.png"
+        def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+            crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+        ihdr = struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0)
+        raw_rows = b"".join(b"\x00" + b"\xFF\x38\x5C\xFF" * 16 for _ in range(16))
+        icon_png.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(raw_rows))
+            + _png_chunk(b"IEND", b"")
+        )
+        for target in ("windows-arm64", "windows-x64"):
+            gexe = work / f"probe-{target}-gui-icon.exe"
+            subprocess.run(
+                [str(compiler), "build", str(src), "--target", target, "--gui", "--icon", str(icon_png), "-o", str(gexe)],
+                cwd=root,
+                env=env,
+                check=True,
+                timeout=120,
+            )
+            validate_binary(gexe, target)
+            pe_g = parse_pe(gexe)
+            check_wx_headers(pe_g, expect_rsrc=True)
+            b = gexe.read_bytes()
+            pe_off = struct.unpack_from("<I", b, 0x3C)[0]
+            opt_off = pe_off + 24
+            subsys = struct.unpack_from("<H", b, opt_off + 68)[0]
+            assert subsys == 2, (target, subsys)
+            rsrc_rva, rsrc_sz = struct.unpack_from("<II", b, opt_off + 112 + 16)
+            assert rsrc_rva > 0 and rsrc_sz > 0, (target, rsrc_rva, rsrc_sz)
+            rsrc_sec = next(s for s in pe_g["sections"] if s["name"] == ".rsrc")
+            rsrc = rsrc_sec["raw"]
+            named, ids = struct.unpack_from("<HH", rsrc, 12)
+            assert named == 0 and ids == 2, (named, ids)
+            type_ids = [struct.unpack_from("<I", rsrc, 16 + i * 8)[0] for i in range(ids)]
+            assert type_ids == [3, 14], type_ids
+            print(f"  [PASS] {target} --gui --icon: subsystem=GUI + .rsrc RT_ICON(3)/RT_GROUP_ICON(14)")
 
     print("Windows PE W^X verification passed")
     return 0

@@ -13,10 +13,12 @@ struct SizeGateConfig {
     emit_spirv string
     no_pcc bool
     no_cache bool
+    pe_icon string
+    pe_gui bool
 }
 
 fn size_gate_disabled() SizeGateConfig {
-    << SizeGateConfig{report_top: 0, max_size: 0, emit_pcc: "", emit_msl: "", emit_spirv: "", no_pcc: false, no_cache: false}
+    << SizeGateConfig{report_top: 0, max_size: 0, emit_pcc: "", emit_msl: "", emit_spirv: "", no_pcc: false, no_cache: false, pe_icon: "", pe_gui: false}
 }
 
 fn size_gate_active(cfg &SizeGateConfig) bool {

@@ -433,7 +433,79 @@ pub fn win_remove_path_dir(key &string, dir &string) {
     _ := run_cmd_quiet(&cmd_set)
 }
 
-pub fn win_create_shortcut(lnk_path &string, target_exe &string, work_dir &string, desc &string) bool {
+fn pe_u16_le_str(s &string, off int) int {
+    << ((*s)[off] & 255) | (((*s)[off + 1] & 255) << 8)
+}
+
+fn pe_u32_le_str(s &string, off int) int {
+    << ((*s)[off] & 255) |
+       (((*s)[off + 1] & 255) << 8) |
+       (((*s)[off + 2] & 255) << 16) |
+       (((*s)[off + 3] & 255) << 24)
+}
+
+fn pe_has_rsrc_section(exe_path &string) bool {
+    fd := os_open(exe_path + "", os.O_RDONLY) >>> (err) { << false }
+    hdr := os_fd_read(fd, 1024) >>> (err) {
+        close_fd(fd)
+        << false
+    }
+    close_fd(fd)
+    if hdr.len < 0x80 || hdr[0] != 77 || hdr[1] != 90 { << false }
+    pe := pe_u32_le_str(&hdr, 0x3C)
+    if pe < 0 || pe + 24 + 136 > hdr.len { << false }
+    if hdr[pe] != 80 || hdr[pe + 1] != 69 || hdr[pe + 2] != 0 || hdr[pe + 3] != 0 { << false }
+    opt := pe + 24
+    if pe_u16_le_str(&hdr, opt) != 0x20B { << false }
+    rsrc_rva := pe_u32_le_str(&hdr, opt + 128)
+    rsrc_sz := pe_u32_le_str(&hdr, opt + 132)
+    << rsrc_rva > 0 && rsrc_sz > 0
+}
+
+fn png_wrap_single_ico(png_bytes &string) string {
+    if png_bytes.len < 24 { << "" }
+    if ((*png_bytes)[0] & 255) != 0x89 || ((*png_bytes)[1] & 255) != 0x50 ||
+       ((*png_bytes)[2] & 255) != 0x4E || ((*png_bytes)[3] & 255) != 0x47 ||
+       ((*png_bytes)[4] & 255) != 0x0D || ((*png_bytes)[5] & 255) != 0x0A ||
+       ((*png_bytes)[6] & 255) != 0x1A || ((*png_bytes)[7] & 255) != 0x0A {
+        << ""
+    }
+    w := (((*png_bytes)[16] & 255) << 24) | (((*png_bytes)[17] & 255) << 16) | (((*png_bytes)[18] & 255) << 8) | ((*png_bytes)[19] & 255)
+    h := (((*png_bytes)[20] & 255) << 24) | (((*png_bytes)[21] & 255) << 16) | (((*png_bytes)[22] & 255) << 8) | ((*png_bytes)[23] & 255)
+    if w < 1 || h < 1 || w > 256 || h > 256 { << "" }
+    $wb := w
+    if wb == 256 { wb = 0 }
+    $hb := h
+    if hb == 256 { hb = 0 }
+    $out := ""
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_byte(1)
+    out.push_byte(0)
+    out.push_byte(1)
+    out.push_byte(0)
+    out.push_byte(wb & 255)
+    out.push_byte(hb & 255)
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_byte(1)
+    out.push_byte(0)
+    out.push_byte(32)
+    out.push_byte(0)
+    sz := png_bytes.len
+    out.push_byte(sz & 255)
+    out.push_byte((sz >> 8) & 255)
+    out.push_byte((sz >> 16) & 255)
+    out.push_byte((sz >> 24) & 255)
+    out.push_byte(22)
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_byte(0)
+    for i in 0:png_bytes.len { out.push_byte((*png_bytes)[i] & 255) }
+    << out
+}
+
+pub fn win_create_shortcut(lnk_path &string, target_exe &string, work_dir &string, desc &string, icon_loc &string) bool {
     parent := filepath.dir(lnk_path)
     mkdir_all(&parent)
     dlr := string_from_byte(36)
@@ -444,12 +516,15 @@ pub fn win_create_shortcut(lnk_path &string, target_exe &string, work_dir &strin
     if desc.len > 0 {
         ps.push_str(dlr + "s.Description = '" + strings.replace_all(desc, "'", "''") + "'; ")
     }
+    if icon_loc.len > 0 {
+        ps.push_str(dlr + "s.IconLocation = '" + strings.replace_all(icon_loc, "'", "''") + "'; ")
+    }
     ps.push_str(dlr + "s.Save()")
     $cmd := exec.command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
     << run_cmd_quiet(&cmd)
 }
 
-pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
+pub fn integrate_windows(prefix &string, m &Manifest, icon_png &string, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
     $env_key := "HKCU\\Environment"
     $arp_root := "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
     if all_users {
@@ -514,8 +589,22 @@ pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env
         }
     }
 
+    primary := primary_binary(prefix, m)
+    $icon_loc := ""
+    if primary.len > 0 && pe_has_rsrc_section(&primary) {
+        icon_loc = primary + ",0"
+    } else if icon_png.len > 0 {
+        ico_data := png_wrap_single_ico(icon_png)
+        if ico_data.len > 0 {
+            ico_path := *prefix + "\\app.ico"
+            if write_file_ok(&ico_path, &ico_data) {
+                ledger.shortcut_files.push(ico_path)
+                icon_loc = ico_path + ",0"
+            }
+        }
+    }
+
     if do_shortcuts && m.shortcuts {
-        primary := primary_binary(prefix, m)
         if primary.len > 0 {
             $programs_dir := ""
             if all_users {
@@ -527,7 +616,7 @@ pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env
             }
             if programs_dir.len > 0 {
                 lnk := programs_dir + "\\" + m.name + ".lnk"
-                if win_create_shortcut(&lnk, &primary, prefix, &m.description) {
+                if win_create_shortcut(&lnk, &primary, prefix, &m.description, &icon_loc) {
                     ledger.shortcut_files.push(lnk)
                 }
             }
@@ -542,7 +631,7 @@ pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env
                 }
                 if desk_dir.len > 0 {
                     dlnk := desk_dir + "\\" + m.name + ".lnk"
-                    if win_create_shortcut(&dlnk, &primary, prefix, &m.description) {
+                    if win_create_shortcut(&dlnk, &primary, prefix, &m.description, &icon_loc) {
                         ledger.shortcut_files.push(dlnk)
                     }
                 }
@@ -580,6 +669,10 @@ pub fn integrate_windows(prefix &string, m &Manifest, all_users bool, modify_env
     _ := run_cmd_quiet(&c8)
     $c9 := exec.command("reg", "add", arp_key + "", "/v", "EstimatedSize", "/t", "REG_DWORD", "/d", str(est_kb), "/f")
     _ := run_cmd_quiet(&c9)
+    if icon_loc.len > 0 {
+        $c10 := exec.command("reg", "add", arp_key + "", "/v", "DisplayIcon", "/t", "REG_SZ", "/d", icon_loc + "", "/f")
+        _ := run_cmd_quiet(&c10)
+    }
     ledger.arp_key = arp_key
 
     if modify_env {

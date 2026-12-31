@@ -18,7 +18,234 @@ pub const PE_UEFI_IMAGE_BASE = 0
 pub const PE_LOAD_CONFIG_SIZE = 320
 pub const PE_LOAD_CONFIG_COOKIE_OFF = 88 // offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, SecurityCookie)
 
+pub const PE_SUBSYSTEM_WINDOWS_GUI = 2
+pub const PE_SUBSYSTEM_WINDOWS_CUI = 3
 pub const PE_SUBSYSTEM_EFI_APP = 10
+const PE_RT_ICON = 3
+const PE_RT_GROUP_ICON = 14
+
+struct PeIconEntry {
+    w int
+    h int
+    color_count int
+    planes int
+    bit_count int
+    off int
+    size int
+}
+
+fn pe_read_u16_le(b &[]u8, off int) int {
+    << int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+fn pe_read_u32_le(b &[]u8, off int) int {
+    << int(b[off]) | (int(b[off + 1]) << 8) | (int(b[off + 2]) << 16) | (int(b[off + 3]) << 24)
+}
+
+fn pe_read_u32_be(b &[]u8, off int) int {
+    << (int(b[off]) << 24) | (int(b[off + 1]) << 16) | (int(b[off + 2]) << 8) | int(b[off + 3])
+}
+
+fn pe_is_png_bytes(b &[]u8) bool {
+    if b.len < 24 { << false }
+    << b[0] == u8(0x89) && b[1] == u8(0x50) && b[2] == u8(0x4E) && b[3] == u8(0x47) &&
+       b[4] == u8(0x0D) && b[5] == u8(0x0A) && b[6] == u8(0x1A) && b[7] == u8(0x0A)
+}
+
+fn pe_parse_icon_entries(icon_bytes &[]u8, out $&[]PeIconEntry) string {
+    if pe_is_png_bytes(icon_bytes) {
+        w := pe_read_u32_be(icon_bytes, 16)
+        h := pe_read_u32_be(icon_bytes, 20)
+        if w < 1 || h < 1 || w > 256 || h > 256 {
+            << "PNG icon dimensions must be 1..256 (got " + str(w) + "x" + str(h) + "); supply a multi-size .ico file"
+        }
+        $wb := w
+        if wb == 256 { wb = 0 }
+        $hb := h
+        if hb == 256 { hb = 0 }
+        out.push(PeIconEntry{w: wb, h: hb, color_count: 0, planes: 1, bit_count: 32, off: 0, size: icon_bytes.len})
+        << ""
+    }
+    if icon_bytes.len < 22 {
+        << "expected a valid .ico or .png icon file"
+    }
+    reserved := pe_read_u16_le(icon_bytes, 0)
+    icon_type := pe_read_u16_le(icon_bytes, 2)
+    count := pe_read_u16_le(icon_bytes, 4)
+    if reserved != 0 || icon_type != 1 || count < 1 || count > 64 {
+        << "invalid .ico header (expected type=1 and 1..64 images)"
+    }
+    table_end := 6 + count * 16
+    if table_end > icon_bytes.len {
+        << "truncated .ico directory table"
+    }
+    for i in 0:count {
+        eoff := 6 + i * 16
+        w := int(icon_bytes[eoff])
+        h := int(icon_bytes[eoff + 1])
+        cc := int(icon_bytes[eoff + 2])
+        $planes := pe_read_u16_le(icon_bytes, eoff + 4)
+        $bits := pe_read_u16_le(icon_bytes, eoff + 6)
+        if planes == 0 { planes = 1 }
+        if bits == 0 { bits = 32 }
+        sz := pe_read_u32_le(icon_bytes, eoff + 8)
+        doff := pe_read_u32_le(icon_bytes, eoff + 12)
+        if sz <= 0 || doff < table_end || doff + sz > icon_bytes.len {
+            << "invalid .ico image entry bounds at index " + str(i)
+        }
+        out.push(PeIconEntry{w: w, h: h, color_count: cc, planes: planes, bit_count: bits, off: doff, size: sz})
+    }
+    << ""
+}
+
+pub fn pe_validate_icon_bytes(icon_bytes &[]u8) string {
+    $entries := []PeIconEntry{}
+    << pe_parse_icon_entries(icon_bytes, $&entries)
+}
+
+fn pe_u8_push_u16_le(dst $&[]u8, v int) {
+    dst.push(u8(v & 255))
+    dst.push(u8((v >> 8) & 255))
+}
+
+fn pe_u8_push_u32_le(dst $&[]u8, v int) {
+    dst.push(u8(v & 255))
+    dst.push(u8((v >> 8) & 255))
+    dst.push(u8((v >> 16) & 255))
+    dst.push(u8((v >> 24) & 255))
+}
+
+fn pe_u8_pad4(dst $&[]u8) {
+    while (dst.len & 3) != 0 {
+        dst.push(u8(0))
+    }
+}
+
+// Builds a W^X-safe read-only PE .rsrc section containing RT_ICON (3) and
+// RT_GROUP_ICON (14, id=1) resources from a validated .ico or <=256x256 .png.
+pub fn pe_build_icon_rsrc(icon_bytes &[]u8, rsrc_rva int) []u8 {
+    $entries := []PeIconEntry{}
+    err := pe_parse_icon_entries(icon_bytes, $&entries)
+    if err.len > 0 || entries.len == 0 {
+        << []u8{}
+    }
+    count := entries.len
+    l2_icon := 32
+    l2_grp := l2_icon + 16 + count * 8
+    l3_icon_base := l2_grp + 24
+    l3_grp := l3_icon_base + count * 24
+    data_icon_base := l3_grp + 24
+    data_grp := data_icon_base + count * 16
+    blob_start := data_grp + 16
+
+    // Build GRPICONDIR blob first (4-byte aligned), then each raw icon blob.
+    $grp := []u8{}
+    pe_u8_push_u16_le($&grp, 0)
+    pe_u8_push_u16_le($&grp, 1)
+    pe_u8_push_u16_le($&grp, count)
+    for i in 0:count {
+        e := entries[i]
+        grp.push(u8(e.w))
+        grp.push(u8(e.h))
+        grp.push(u8(e.color_count))
+        grp.push(u8(0))
+        pe_u8_push_u16_le($&grp, e.planes)
+        pe_u8_push_u16_le($&grp, e.bit_count)
+        pe_u8_push_u32_le($&grp, e.size)
+        pe_u8_push_u16_le($&grp, i + 1)
+    }
+    grp_size := grp.len
+    grp_off := blob_start
+    $cur_off := grp_off + ((grp_size + 3) & -4)
+    $img_offs := []int{}
+    for i in 0:count {
+        img_offs.push(cur_off)
+        cur_off += (entries[i].size + 3) & -4
+    }
+
+    $out := []u8{}
+    out.reserve(cur_off)
+
+    // Level 1 root directory (offset 0, 2 ID entries: RT_ICON=3, RT_GROUP_ICON=14)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 2)
+    pe_u8_push_u32_le($&out, PE_RT_ICON)
+    pe_u8_push_u32_le($&out, 0x80000000 | l2_icon)
+    pe_u8_push_u32_le($&out, PE_RT_GROUP_ICON)
+    pe_u8_push_u32_le($&out, 0x80000000 | l2_grp)
+
+    // Level 2 RT_ICON directory (IDs 1..count)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, count)
+    for i in 0:count {
+        pe_u8_push_u32_le($&out, i + 1)
+        pe_u8_push_u32_le($&out, 0x80000000 | (l3_icon_base + i * 24))
+    }
+
+    // Level 2 RT_GROUP_ICON directory (ID 1)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 1)
+    pe_u8_push_u32_le($&out, 1)
+    pe_u8_push_u32_le($&out, 0x80000000 | l3_grp)
+
+    // Level 3 language directories (en-US 1033)
+    for i in 0:count {
+        pe_u8_push_u32_le($&out, 0)
+        pe_u8_push_u32_le($&out, 0)
+        pe_u8_push_u16_le($&out, 0)
+        pe_u8_push_u16_le($&out, 0)
+        pe_u8_push_u16_le($&out, 0)
+        pe_u8_push_u16_le($&out, 1)
+        pe_u8_push_u32_le($&out, 1033)
+        pe_u8_push_u32_le($&out, data_icon_base + i * 16)
+    }
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 0)
+    pe_u8_push_u16_le($&out, 1)
+    pe_u8_push_u32_le($&out, 1033)
+    pe_u8_push_u32_le($&out, data_grp)
+
+    // IMAGE_RESOURCE_DATA_ENTRY table
+    for i in 0:count {
+        pe_u8_push_u32_le($&out, rsrc_rva + img_offs[i])
+        pe_u8_push_u32_le($&out, entries[i].size)
+        pe_u8_push_u32_le($&out, 0)
+        pe_u8_push_u32_le($&out, 0)
+    }
+    pe_u8_push_u32_le($&out, rsrc_rva + grp_off)
+    pe_u8_push_u32_le($&out, grp_size)
+    pe_u8_push_u32_le($&out, 0)
+    pe_u8_push_u32_le($&out, 0)
+
+    // Data blobs
+    for i in 0:grp.len {
+        out.push(grp[i])
+    }
+    pe_u8_pad4($&out)
+    for i in 0:count {
+        e := entries[i]
+        for j in 0:e.size {
+            out.push(icon_bytes[e.off + j])
+        }
+        pe_u8_pad4($&out)
+    }
+    << out
+}
 
 pub fn pe_align(n int, align int) int {
     if n <= 0 { << 0 }
@@ -95,15 +322,22 @@ pub fn pe_write_executable_wx(code_bytes &[]u8, rdata_bytes &[]u8, data_bytes &[
 // read-only DWARF v4 sections (.debug_line, .debug_info, .debug_abbrev,
 // .debug_str) addressed via a COFF string table when dbg.present() is true.
 pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_bytes &[]u8, pdata_bytes &[]u8, reloc_bytes &[]u8, machine int, entry_offset int, rdata_import_off int, import_size int, rdata_iat_off int, iat_size int, rdata_load_cfg_off int, load_cfg_size int, dbg &DebugSections) mc.CodeBuffer {
+    empty_icon := []u8{}
+    << pe_write_executable_wx_debug_rsrc(code_bytes, rdata_bytes, data_bytes, pdata_bytes, reloc_bytes, machine, entry_offset, rdata_import_off, import_size, rdata_iat_off, iat_size, rdata_load_cfg_off, load_cfg_size, dbg, &empty_icon, false)
+}
+
+pub fn pe_write_executable_wx_debug_rsrc(code_bytes &[]u8, rdata_bytes &[]u8, data_bytes &[]u8, pdata_bytes &[]u8, reloc_bytes &[]u8, machine int, entry_offset int, rdata_import_off int, import_size int, rdata_iat_off int, iat_size int, rdata_load_cfg_off int, load_cfg_size int, dbg &DebugSections, icon_bytes &[]u8, gui_subsystem bool) mc.CodeBuffer {
     has_rdata := rdata_bytes.len > 0
     has_data := data_bytes.len > 0
     has_pdata := pdata_bytes.len > 0
     has_real_reloc := reloc_bytes.len > 0
+    has_rsrc := icon_bytes.len > 0
     has_debug := dbg.present()
     $num_secs := 2 // .text + .reloc
     if has_rdata { num_secs += 1 }
     if has_data { num_secs += 1 }
     if has_pdata { num_secs += 1 }
+    if has_rsrc { num_secs += 1 }
     if has_debug { num_secs += 4 }
 
     file_align := PE_FILE_ALIGN
@@ -162,6 +396,24 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
     last_rva = reloc_rva
     last_vsize = reloc_vsize
 
+    $rsrc_rva := 0
+    $rsrc_raw_off := 0
+    $rsrc_raw_size := 0
+    $rsrc_bytes := []u8{}
+    if has_rsrc {
+        rsrc_rva = pe_next_section_rva(last_rva, last_vsize)
+        rsrc_bytes = pe_build_icon_rsrc(icon_bytes, rsrc_rva)
+        if rsrc_bytes.len > 0 {
+            rsrc_raw_off = next_raw_off
+            rsrc_raw_size = pe_align(rsrc_bytes.len, file_align)
+            next_raw_off += rsrc_raw_size
+            last_rva = rsrc_rva
+            last_vsize = rsrc_bytes.len
+        } else {
+            num_secs -= 1
+        }
+    }
+
     $dline_rva := 0
     $dline_raw_off := 0
     $dline_raw_size := 0
@@ -175,7 +427,7 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
     $dstr_raw_off := 0
     $dstr_raw_size := 0
     $strtab_off := 0
-    $init_data_size := rdata_raw_size + data_raw_size + pdata_raw_size + reloc_raw_size
+    $init_data_size := rdata_raw_size + data_raw_size + pdata_raw_size + reloc_raw_size + rsrc_raw_size
     if has_debug {
         dline_rva = pe_next_section_rva(last_rva, last_vsize)
         dline_raw_off = next_raw_off
@@ -256,7 +508,11 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
     buf.emit_u32_le(image_size)
     buf.emit_u32_le(hdr_size)
     buf.emit_u32_le(0)
-    buf.emit_u16_le(3)      // IMAGE_SUBSYSTEM_WINDOWS_CUI
+    if gui_subsystem {
+        buf.emit_u16_le(PE_SUBSYSTEM_WINDOWS_GUI)
+    } else {
+        buf.emit_u16_le(PE_SUBSYSTEM_WINDOWS_CUI)
+    }
     buf.emit_u16_le(0x8160) // DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE | HIGH_ENTROPY_VA
     buf.emit_u64_le(0x1000000)
     buf.emit_u64_le(0x10000)
@@ -265,11 +521,14 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
     buf.emit_u32_le(0)
     buf.emit_u32_le(16)
 
-    // 16 Data Directories: #1 Import, #3 Exception, #5 BaseReloc, #10 LoadConfig, #12 IAT
+    // 16 Data Directories: #1 Import, #2 Resource, #3 Exception, #5 BaseReloc, #10 LoadConfig, #12 IAT
     for i in 0:16 {
         if i == 1 && has_rdata && rdata_import_off >= 0 {
             buf.emit_u32_le(rdata_rva + rdata_import_off)
             buf.emit_u32_le(import_size)
+        } else if i == 2 && rsrc_bytes.len > 0 {
+            buf.emit_u32_le(rsrc_rva)
+            buf.emit_u32_le(rsrc_bytes.len)
         } else if i == 3 && has_pdata {
             buf.emit_u32_le(pdata_rva)
             buf.emit_u32_le(pdata_bytes.len)
@@ -299,6 +558,9 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
         pe_emit_sec_hdr($&buf, ".pdata", pdata_bytes.len, pdata_rva, pdata_raw_size, pdata_raw_off, 0x40000040)
     }
     pe_emit_sec_hdr($&buf, ".reloc", reloc_vsize, reloc_rva, reloc_raw_size, reloc_raw_off, 0x42000040)
+    if rsrc_bytes.len > 0 {
+        pe_emit_sec_hdr($&buf, ".rsrc", rsrc_bytes.len, rsrc_rva, rsrc_raw_size, rsrc_raw_off, 0x40000040)
+    }
     if has_debug {
         pe_emit_sec_hdr($&buf, "/4", dbg.line.len, dline_rva, dline_raw_size, dline_raw_off, 0x42000040)
         pe_emit_sec_hdr($&buf, "/16", dbg.info.len, dinfo_rva, dinfo_raw_size, dinfo_raw_off, 0x42000040)
@@ -340,6 +602,12 @@ pub fn pe_write_executable_wx_debug(code_bytes &[]u8, rdata_bytes &[]u8, data_by
         buf.emit_u32_le(0)
     }
     pe_pad_to($&buf, reloc_raw_off + reloc_raw_size)
+
+    // 11b. Emit .rsrc (RT_ICON + RT_GROUP_ICON)
+    if rsrc_bytes.len > 0 {
+        buf.emit_bytes(&rsrc_bytes)
+        pe_pad_to($&buf, rsrc_raw_off + rsrc_raw_size)
+    }
 
     // 12. Emit discardable DWARF v4 sections + COFF string table
     if has_debug {
