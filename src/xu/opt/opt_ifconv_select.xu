@@ -1385,10 +1385,29 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
     if f.blocks.len < 3 || mir.mfn_has_switch(f) || mir.mfn_has_ret2(f) {
         << 0
     }
+    $any_br := false
+    for bi0 in 0:f.blocks.len {
+        if f.blocks[bi0].tkind == mir.TKIND_BRANCH {
+            any_br = true
+            <-
+        }
+    }
+    if !any_br {
+        << 0
+    }
+    $any_div := false
+    for ii0 in 0:f.instrs.len {
+        ins0 := &f.instrs[ii0]
+        if ins0.kind == mir.MI_BIN && ins0.b == mir.BIN_DIV {
+            any_div = true
+            <-
+        }
+    }
     $count := 0
     has_pure0 := ifc_has_cand(f)
     has_ptr0 := ifc_has_ptr_cand(f)
-    has_sdiv0 := ifc_has_sdiv_diamond(f)
+    $has_sdiv0 := false
+    if any_div { has_sdiv0 = ifc_has_sdiv_diamond(f) }
     if !has_pure0 && !has_ptr0 && !has_sdiv0 {
         for _ in 0:4 {
             if unroll_small_loops(f, w) == 0 { <- }
@@ -1404,7 +1423,8 @@ pub fn opt_ifconv_with(f $&mir.MFn, w $&IfcWork) int {
         if iter > 0 {
             has_pure = ifc_has_cand(f)
             has_ptr = ifc_has_ptr_cand(f)
-            has_sdiv = ifc_has_sdiv_diamond(f)
+            has_sdiv = false
+            if any_div { has_sdiv = ifc_has_sdiv_diamond(f) }
             if !has_pure && !has_ptr && !has_sdiv {
                 <-
             }

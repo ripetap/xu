@@ -48,6 +48,11 @@ fn win_open(path int, flags int) int {
     << 0
 }
 
+pub fn host_win_dir_writable(dir &string) bool {
+    _ := dir
+    << false
+}
+
 fn win_close(fd int) int {
     _ := fd
     << 0

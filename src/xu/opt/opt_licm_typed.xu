@@ -63,32 +63,51 @@ fn licm_typed_impl(f $&mir.MFn, w $&LicmWork, use_gvn bool, gw &GvnWork) bool {
     $changed := false
     // Build reachable JUMP/BRANCH predecessor CSR once per function so external
     // predecessor / irreducibility checks run in O(sum |lp.blocks|) instead of O(L * B).
-    $lp_pred_head := []int{}
-    for _ in 0:f.blocks.len { lp_pred_head.push(-1) }
-    $lp_pred_from := []int{}
-    $lp_pred_next := []int{}
+    licm_fill_int($&w.lp_pred_head, f.blocks.len, -1)
+    w.lp_pred_len = 0
     for p in 0:f.blocks.len {
         if !w.reach[p] { -> }
         tk := f.blocks[p].tkind
         if tk == mir.TKIND_JUMP {
             s := f.blocks[p].ta
             if s >= 0 && s < f.blocks.len {
-                lp_pred_next.push(lp_pred_head[s])
-                lp_pred_from.push(p)
-                lp_pred_head[s] = lp_pred_from.len - 1
+                ei := w.lp_pred_len
+                if ei < w.lp_pred_from.len {
+                    w.lp_pred_from[ei] = p
+                    w.lp_pred_next[ei] = w.lp_pred_head[s]
+                } else {
+                    w.lp_pred_from.push(p)
+                    w.lp_pred_next.push(w.lp_pred_head[s])
+                }
+                w.lp_pred_head[s] = ei
+                w.lp_pred_len = ei + 1
             }
         } else if tk == mir.TKIND_BRANCH {
             sb := f.blocks[p].tb
             if sb >= 0 && sb < f.blocks.len {
-                lp_pred_next.push(lp_pred_head[sb])
-                lp_pred_from.push(p)
-                lp_pred_head[sb] = lp_pred_from.len - 1
+                ei := w.lp_pred_len
+                if ei < w.lp_pred_from.len {
+                    w.lp_pred_from[ei] = p
+                    w.lp_pred_next[ei] = w.lp_pred_head[sb]
+                } else {
+                    w.lp_pred_from.push(p)
+                    w.lp_pred_next.push(w.lp_pred_head[sb])
+                }
+                w.lp_pred_head[sb] = ei
+                w.lp_pred_len = ei + 1
             }
             sc := f.blocks[p].tc
             if sc >= 0 && sc < f.blocks.len && sc != sb {
-                lp_pred_next.push(lp_pred_head[sc])
-                lp_pred_from.push(p)
-                lp_pred_head[sc] = lp_pred_from.len - 1
+                ei := w.lp_pred_len
+                if ei < w.lp_pred_from.len {
+                    w.lp_pred_from[ei] = p
+                    w.lp_pred_next[ei] = w.lp_pred_head[sc]
+                } else {
+                    w.lp_pred_from.push(p)
+                    w.lp_pred_next.push(w.lp_pred_head[sc])
+                }
+                w.lp_pred_head[sc] = ei
+                w.lp_pred_len = ei + 1
             }
         }
     }
@@ -220,10 +239,10 @@ fn licm_typed_impl(f $&mir.MFn, w $&LicmWork, use_gvn bool, gw &GvnWork) bool {
         $ext_preds := []int{}
         for bi_i in 0:lp.blocks.len {
             b := lp.blocks[bi_i]
-            if b < 0 || b >= lp_pred_head.len { -> }
-            $pe := lp_pred_head[b]
+            if b < 0 || b >= w.lp_pred_head.len { -> }
+            $pe := w.lp_pred_head[b]
             while pe >= 0 {
-                p := lp_pred_from[pe]
+                p := w.lp_pred_from[pe]
                 if p >= 0 && p < w.reach.len && w.reach[p] && (p >= lp.body.len || !lp.body[p]) {
                     if b == h {
                         ext_preds.push(p)
@@ -232,7 +251,7 @@ fn licm_typed_impl(f $&mir.MFn, w $&LicmWork, use_gvn bool, gw &GvnWork) bool {
                         <-
                     }
                 }
-                pe = lp_pred_next[pe]
+                pe = w.lp_pred_next[pe]
             }
             if irreducible { <- }
         }
@@ -445,24 +464,32 @@ fn licm_typed_impl(f $&mir.MFn, w $&LicmWork, use_gvn bool, gw &GvnWork) bool {
             }
             if ph < w.reach.len { w.reach[ph] = true } else { w.reach.push(true) }
             if ph < w.blk_unk.len { w.blk_unk[ph] = false } else { w.blk_unk.push(false) }
-            while lp_pred_head.len <= ph { lp_pred_head.push(-1) }
+            while w.lp_pred_head.len <= ph { w.lp_pred_head.push(-1) }
+            w.lp_pred_head[ph] = -1
             $kept_h := -1
-            $h_pe := lp_pred_head[h]
+            $h_pe := w.lp_pred_head[h]
             while h_pe >= 0 {
-                h_nx := lp_pred_next[h_pe]
-                hp := lp_pred_from[h_pe]
+                h_nx := w.lp_pred_next[h_pe]
+                hp := w.lp_pred_from[h_pe]
                 if hp >= 0 && hp < lp.body.len && lp.body[hp] {
-                    lp_pred_next[h_pe] = kept_h
+                    w.lp_pred_next[h_pe] = kept_h
                     kept_h = h_pe
                 } else {
-                    lp_pred_next[h_pe] = lp_pred_head[ph]
-                    lp_pred_head[ph] = h_pe
+                    w.lp_pred_next[h_pe] = w.lp_pred_head[ph]
+                    w.lp_pred_head[ph] = h_pe
                 }
                 h_pe = h_nx
             }
-            lp_pred_next.push(kept_h)
-            lp_pred_from.push(ph)
-            lp_pred_head[h] = lp_pred_from.len - 1
+            ei := w.lp_pred_len
+            if ei < w.lp_pred_from.len {
+                w.lp_pred_from[ei] = ph
+                w.lp_pred_next[ei] = kept_h
+            } else {
+                w.lp_pred_from.push(ph)
+                w.lp_pred_next.push(kept_h)
+            }
+            w.lp_pred_head[h] = ei
+            w.lp_pred_len = ei + 1
             for ei in 0:ext_preds.len {
                 p := ext_preds[ei]
                 if f.blocks[p].tkind == mir.TKIND_JUMP && f.blocks[p].ta == h {

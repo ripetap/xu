@@ -55,6 +55,10 @@ pub struct LicmWork {
     dm_ptr_max []int
     ld_fail_tag int
     ld_fail_stamp []int
+    lp_pred_head []int
+    lp_pred_from []int
+    lp_pred_next []int
+    lp_pred_len int
     fn_nparams int
     fn_param_excl int
     fn_param_ro int
@@ -103,6 +107,10 @@ pub fn licm_work_new() LicmWork {
         dm_ptr_max: []int{},
         ld_fail_tag: 0,
         ld_fail_stamp: []int{},
+        lp_pred_head: []int{},
+        lp_pred_from: []int{},
+        lp_pred_next: []int{},
+        lp_pred_len: 0,
         fn_nparams: 0,
         fn_param_excl: 0,
         fn_param_ro: 0

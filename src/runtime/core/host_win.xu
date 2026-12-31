@@ -156,6 +156,28 @@ fn win_open(path int, flags int) int {
     << h
 }
 
+pub fn host_win_dir_writable(dir &string) bool {
+    name := host_cstr(rt_addr(dir))
+    args := alloc(96)
+    rt_store(args, 8, name)
+    // FILE_ADD_FILE (0x2) verifies directory write ACL without creating a file.
+    rt_store(args + 8, 8, 2)
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    rt_store(args + 16, 8, 7)
+    // OPEN_EXISTING = 3
+    rt_store(args + 32, 8, 3)
+    // FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    rt_store(args + 40, 8, 0x02000000)
+    h := win_callv(W_CREATE_FILE, args)
+    free(args)
+    free(name)
+    if h == WIN_INVALID_HANDLE {
+        << false
+    }
+    _ := win_call(W_CLOSE_HANDLE, h, 0, 0, 0, 0, 0)
+    << true
+}
+
 fn win_close(fd int) int {
     if win_is_sock(fd) {
         << win_closesocket(fd)

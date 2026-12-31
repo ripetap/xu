@@ -191,6 +191,9 @@ fn fc_dir_writable(dir string) bool {
     if xu_target_os() == 1 {
         << core.host_linux_dir_writable(&dir)
     }
+    if xu_target_os() == 2 {
+        << core.host_win_dir_writable(&dir)
+    }
     probe := dir + "/.xu_wprobe_" + str(os.getpid())
     _ := os.write(probe + "", "") >>> (err) {
         _ := err

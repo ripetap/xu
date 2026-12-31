@@ -411,6 +411,16 @@ pub fn opt_coalesce_adj_bounds(f $&mir.MFn, can_select bool) bool {
     if nb < 4 || nb > 4096 || f.instrs.len > 24000 {
         << false
     }
+    $has_panic_any := false
+    for ii in 0:f.instrs.len {
+        if is_panic_call(f, &f.instrs[ii]) {
+            has_panic_any = true
+            <-
+        }
+    }
+    if !has_panic_any {
+        << false
+    }
 
     reach := opt_reach_blocks(f)
     $is_panic := []bool{}

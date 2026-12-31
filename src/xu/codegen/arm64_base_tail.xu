@@ -33,6 +33,7 @@ fn a64_isel_tail_insn(
     freestanding bool,
     tgt_os int,
     has_lse bool,
+    runtime_lse bool,
     leaf_noframe bool,
     compact_frame bool,
     save_off int,
@@ -954,6 +955,15 @@ fn a64_isel_tail_insn(
                     rm := a64_src(cb, f, fr, ra, args[1], 10)
                     if has_lse {
                         e32(cb, 0xF8E00000 | (rm << 16) | (rn << 5) | 11) // ldaddal rm, x11, [rn]
+                    } else if runtime_lse {
+                        a64_ldr(cb, 16, R_STATE, A64_HWCAP_OFFSET)
+                        e32(cb, 0x36400070) // tbz w16, #8, +12
+                        e32(cb, 0xF8E00000 | (rm << 16) | (rn << 5) | 11) // ldaddal rm, x11, [rn]
+                        e32(cb, 0x14000005) // b +20
+                        e32(cb, 0xC85FFC00 | (rn << 5) | 11) // ldaxr x11, [rn]
+                        e32(cb, 0x8B000000 | (rm << 16) | (11 << 5) | 16) // add x16, x11, rm
+                        e32(cb, 0xC800FC00 | (17 << 16) | (rn << 5) | 16) // stlxr w17, x16, [rn]
+                        e32(cb, 0x35FFFFB1) // cbnz w17, -3
                     } else {
                         e32(cb, 0xC85FFC00 | (rn << 5) | 11) // ldaxr x11, [rn]
                         e32(cb, 0x8B000000 | (rm << 16) | (11 << 5) | 16) // add x16, x11, rm
@@ -978,6 +988,23 @@ fn a64_isel_tail_insn(
                         e32(cb, 0xC8E0FC00 | (16 << 16) | (r0 << 5) | r2) // casal x16, r2, [r0]
                         e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
                         e32(cb, 0x9A9F17E0 | rd) // cset rd, eq
+                    } else if runtime_lse {
+                        a64_ldr(cb, 16, R_STATE, A64_HWCAP_OFFSET)
+                        e32(cb, 0x364000D0) // tbz w16, #8, +24
+                        a64_mov(cb, 16, r1)
+                        e32(cb, 0xC8E0FC00 | (16 << 16) | (r0 << 5) | r2) // casal x16, r2, [r0]
+                        e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
+                        e32(cb, 0x9A9F17E0 | rd) // cset rd, eq
+                        e32(cb, 0x1400000A) // b +40
+                        e32(cb, 0xC85FFC00 | (r0 << 5) | 16) // ldaxr x16, [r0]
+                        e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
+                        e32(cb, 0x540000A1) // b.ne +5
+                        e32(cb, 0xC800FC00 | (17 << 16) | (r0 << 5) | r2) // stlxr w17, r2, [r0]
+                        e32(cb, 0x35FFFF91) // cbnz w17, -4
+                        e32(cb, 0xD2800020 | rd) // mov rd, #1
+                        e32(cb, 0x14000003) // b +3
+                        e32(cb, 0xD5033F5F) // clrex
+                        e32(cb, 0xD2800000 | rd) // mov rd, #0
                     } else {
                         e32(cb, 0xC85FFC00 | (r0 << 5) | 16) // ldaxr x16, [r0]
                         e32(cb, 0xEB00001F | (r1 << 16) | (16 << 5)) // cmp x16, r1
@@ -1043,8 +1070,8 @@ fn a64_isel_tail_insn(
                             else { a64_put(cb, fr, ra, ins.a, rd) }
                         }
                     } else {
-                        // __xu_syscall(-15, ...) -> yield
-                        e32(cb, 0xD503203F)
+                        // __xu_syscall(-15, ...) -> isb
+                        e32(cb, 0xD5033FDF)
                         if ret_direct {
                             a64_mov_imm(cb, 0, 0)
                             st.ret_done = true

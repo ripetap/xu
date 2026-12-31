@@ -5,6 +5,10 @@
 #xu/target
 
 pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, opt bool, fast_ra bool, no_fp bool, unwinds $&[]WinUnwindEntry, collect_unwind bool, emit_cfi bool, tgt_os int, has_lse bool, no_omit_fp bool, opt_size int, defer_strs bool, out_strs $&[]PendingStr) {
+    isel_fn_arm64_base_ex_chip_fp_rt(f, cb, syms, relocs, lines, opt, fast_ra, no_fp, unwinds, collect_unwind, emit_cfi, tgt_os, has_lse, false, no_omit_fp, opt_size, defer_strs, out_strs)
+}
+
+pub fn isel_fn_arm64_base_ex_chip_fp_rt(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, opt bool, fast_ra bool, no_fp bool, unwinds $&[]WinUnwindEntry, collect_unwind bool, emit_cfi bool, tgt_os int, has_lse bool, runtime_lse bool, no_omit_fp bool, opt_size int, defer_strs bool, out_strs $&[]PendingStr) {
     freestanding := tgt_os == target.OS_NONE || tgt_os == target.OS_UEFI
     if f.align_bytes > 4 && (f.align_bytes & (f.align_bytes - 1)) == 0 {
         aal_mask := f.align_bytes - 1
@@ -1325,7 +1329,7 @@ pub fn isel_fn_arm64_base_ex_chip_fp(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.S
                 }
                 a64_isel_tail_insn(
                     f, cb, relocs, &fr, &ra, &ins, k, bi, ii, opt, no_fp, collect_unwind,
-                    freestanding, tgt_os, has_lse, leaf_noframe, compact_frame, save_off,
+                    freestanding, tgt_os, has_lse, runtime_lse, leaf_noframe, compact_frame, save_off,
                     call_save_off, fn_has_addr, ret_direct, &uses, &idx_mode, &sel_mod_kind,
                     &sel_mod_side, &sel_mod_src, $&strs, $&str_aligns, $&str_rds, $&tst
                 )

@@ -19,6 +19,7 @@ pub struct EmitConfig {
     pub has_fma bool
     pub has_bmi2 bool
     pub has_lse bool
+    pub runtime_lse bool
     pub no_omit_fp bool
     pub opt_size int
 }
@@ -78,11 +79,11 @@ pub fn isel_fn_arm64(
     cfg &EmitConfig
 ) {
     $dummy := []PendingStr{}
-    isel_fn_arm64_base_ex_chip_fp(
+    isel_fn_arm64_base_ex_chip_fp_rt(
         f, cb, syms, relocs, lines,
         cfg.opt, cfg.fast_ra, cfg.no_sse, unwinds,
         cfg.collect_win_unwind, cfg.emit_cfi, cfg.tgt_os,
-        cfg.has_lse, cfg.no_omit_fp,
+        cfg.has_lse, cfg.runtime_lse, cfg.no_omit_fp,
         cfg.opt_size, false, $&dummy
     )
 }
@@ -97,11 +98,11 @@ pub fn isel_fn_arm64_deferred(
     cfg &EmitConfig,
     out_strs $&[]PendingStr
 ) {
-    isel_fn_arm64_base_ex_chip_fp(
+    isel_fn_arm64_base_ex_chip_fp_rt(
         f, cb, syms, relocs, lines,
         cfg.opt, cfg.fast_ra, cfg.no_sse, unwinds,
         cfg.collect_win_unwind, cfg.emit_cfi, cfg.tgt_os,
-        cfg.has_lse, cfg.no_omit_fp,
+        cfg.has_lse, cfg.runtime_lse, cfg.no_omit_fp,
         cfg.opt_size, true, out_strs
     )
 }

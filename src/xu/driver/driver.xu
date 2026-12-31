@@ -864,6 +864,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         has_fma: x64_v3_feat && tgt_spec.features.has_fused_alu,
         has_bmi2: tgt_spec.features.has_bmi2,
         has_lse: tgt_spec.features.has_lse,
+        runtime_lse: !tgt_spec.features.has_lse && tgt_os == target.OS_LINUX && !stubs_emit_obj,
         no_omit_fp: no_omit_fp,
         opt_size: eff_opt_size
     }
@@ -1174,7 +1175,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             codegen.emit_arm64_simd_stubs_needed($&cb, $&syms, &relocs, stubs_emit_obj)
         }
         if uses_atomic_stubs {
-            codegen.emit_arm64_atomic_stubs_needed($&cb, $&syms, &relocs, tgt_spec.features.has_lse, all_stubs || stubs_emit_obj)
+            runtime_lse := !tgt_spec.features.has_lse && tgt_os == target.OS_LINUX && !stubs_emit_obj
+            codegen.emit_arm64_atomic_stubs_needed_rt($&cb, $&syms, &relocs, tgt_spec.features.has_lse, runtime_lse, all_stubs || stubs_emit_obj)
         }
         codegen.emit_arm64_ffi_thunks($&cb, $&syms, $&relocs, &mir_unit.ffi_thunks, &mir_unit.ffi_adapters, link_object, uses_ffi, $&win_unwinds, collect_win_unwind, emit_cfi)
         if (tgt_os != target.OS_MACOS && tgt_os != target.OS_LINUX && tgt_os != target.OS_WINDOWS && tgt_os != target.OS_UEFI && tgt_os != target.OS_XUOS && !link_object) || (tgt_os == target.OS_XUOS && uses_ffi) {
@@ -1582,7 +1584,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                         collect_win_unwind: false, emit_cfi: emit_cfi, is_win: false,
                         tgt_os: tgt_os, has_popcnt_clz: tgt_spec.features.has_popcnt_clz,
                         has_avx2: false, has_fma: false, has_bmi2: false,
-                        has_lse: tgt_spec.features.has_lse, no_omit_fp: no_omit_fp,
+                        has_lse: tgt_spec.features.has_lse, runtime_lse: false, no_omit_fp: no_omit_fp,
                         opt_size: eff_opt_size
                     }
                     codegen.isel_fn_x64(mf, $&sec_cb, $&sec_syms, $&sec_relocs, $&sec_lines, $&win_unwinds, &sec_cfg)
@@ -1594,7 +1596,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                         collect_win_unwind: false, emit_cfi: emit_cfi, is_win: false,
                         tgt_os: tgt_os, has_popcnt_clz: tgt_spec.features.has_popcnt_clz,
                         has_avx2: false, has_fma: false, has_bmi2: false,
-                        has_lse: tgt_spec.features.has_lse, no_omit_fp: no_omit_fp,
+                        has_lse: tgt_spec.features.has_lse, runtime_lse: false, no_omit_fp: no_omit_fp,
                         opt_size: eff_opt_size
                     }
                     codegen.isel_fn_arm64(mf, $&sec_cb, $&sec_syms, $&sec_relocs, $&sec_lines, $&win_unwinds, &sec_cfg)

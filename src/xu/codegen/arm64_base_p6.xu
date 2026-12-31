@@ -93,10 +93,10 @@ fn emit_arm64_mem_ops(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.R
 
 fn emit_arm64_pseudo_calls_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, tgt_os int, emit_object bool, uses_ffi bool, unwinds $&[]WinUnwindEntry, collect_unwind bool, has_lse bool) {
     emit_arm64_mem_ops(cb, syms, relocs, false)
-    // nr -15: CPU pause/yield hint for TTAS spinlocks.
+    // nr -15: CPU pause hint for TTAS spinlocks.
     e32(cb, 0xB1003C1F) // cmn x0, #15
     e32(cb, 0x54000061) // b.ne +12
-    e32(cb, 0xD503203F) // yield
+    e32(cb, 0xD5033FDF) // isb
     e32(cb, 0xD65F03C0) // ret
     if uses_ffi || (tgt_os == target.OS_WINDOWS && !emit_object) {
         emit_arm64_ffi_calls(cb, syms, relocs, tgt_os, emit_object, unwinds, collect_unwind)
@@ -236,7 +236,8 @@ fn emit_arm64_pseudo_calls_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, reloc
         a64_mov(cb, 1, 2)
     }
     emit_cfi := tgt_os == target.OS_LINUX && !emit_object
-    emit_arm64_task_stubs(cb, syms, relocs, false, emit_cfi, has_lse, tgt_os == target.OS_WINDOWS, emit_object)
+    runtime_lse := !has_lse && tgt_os == target.OS_LINUX && !emit_object
+    emit_arm64_task_stubs(cb, syms, relocs, false, emit_cfi, has_lse, runtime_lse, tgt_os == target.OS_WINDOWS, emit_object)
     emit_arm64_mt_entries(cb, syms, relocs, unwinds, collect_unwind, emit_cfi)
     syms.define_label("__xu_syscall_os", cb.len())
 }
@@ -454,6 +455,10 @@ pub fn emit_arm64_atomic_stubs_chip(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, h
 }
 
 pub fn emit_arm64_atomic_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, has_lse bool, emit_all bool) {
+    emit_arm64_atomic_stubs_needed_rt(cb, syms, relocs, has_lse, false, emit_all)
+}
+
+pub fn emit_arm64_atomic_stubs_needed_rt(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs &[]mc.Reloc, has_lse bool, runtime_lse bool, emit_all bool) {
     $wanted := []string{}
     if !emit_all { wanted = stub_collect_prefix(relocs, "__xu_atomic_") }
     while cb.len() % 4 != 0 { e32(cb, 0xD503201F) }
@@ -475,6 +480,11 @@ pub fn emit_arm64_atomic_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable,
             e32(cb, 0xF8E10000) // ldaddal x1, x0, [x0]
             e32(cb, 0xD65F03C0) // ret
         } else {
+            if runtime_lse {
+                a64_emit_lse_guard(cb, 2)
+                e32(cb, 0xF8E10000) // ldaddal x1, x0, [x0]
+                e32(cb, 0xD65F03C0) // ret
+            }
             e32(cb, 0xAA0003E2) // mov x2, x0
             e32(cb, 0xC85FFC40) // ldaxr x0, [x2]
             e32(cb, 0x8B010003) // add x3, x0, x1
@@ -493,6 +503,14 @@ pub fn emit_arm64_atomic_stubs_needed(cb $&mc.CodeBuffer, syms $&mc.SymbolTable,
             e32(cb, 0x9A9F17E0) // cset x0, eq
             e32(cb, 0xD65F03C0) // ret
         } else {
+            if runtime_lse {
+                a64_emit_lse_guard(cb, 5)
+                e32(cb, 0xAA0103E3) // mov x3, x1
+                e32(cb, 0xC8E3FC02) // casal x3, x2, [x0]
+                e32(cb, 0xEB01007F) // cmp x3, x1
+                e32(cb, 0x9A9F17E0) // cset x0, eq
+                e32(cb, 0xD65F03C0) // ret
+            }
             e32(cb, 0xAA0003E3) // mov x3, x0
             e32(cb, 0xC85FFC64) // ldaxr x4, [x3]
             e32(cb, 0xEB01009F) // cmp x4, x1

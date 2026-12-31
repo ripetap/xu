@@ -78,6 +78,7 @@ const NP_DIR_WRITE = 2
 const NP_DIR_EXTRA = 3
 
 const NP_KEV_ONESHOT = 21
+const NP_KEV_ADD_CLEAR = 37
 const NP_KEV_TRIGGER = 16777216
 const NP_EPOLL_ONESHOT = 1073741824
 const NP_EPOLL_CTL_ADD = 1
@@ -773,21 +774,31 @@ fn np_arm_fd_locked(np int, fd int, want_mask int) int {
     }
     if xu_target_os() == OS_MACOS && kind == NP_KIND_KQUEUE {
         kq := ld(np + NP_FD)
+        pe := ld(np + NP_ENTRIES) + fd * PE_STRIDE
+        pflags := ld(pe + PE_FLAGS)
+        need_r := (want_mask & 1) != 0 && (pflags & 1) == 0
+        need_w := (want_mask & 4) != 0 && (pflags & 2) == 0
+        if !need_r && !need_w { << 0 }
         $kev2 := NpKev2{a0: 0, a1: 0, a2: 0, a3: 0, b0: 0, b1: 0, b2: 0, b3: 0}
         ch := rt_addr($&kev2)
         $nch := 0
-        if (want_mask & 1) != 0 {
-            es_kev(ch, fd, -1, NP_KEV_ONESHOT, 0, fd)
+        $new_flags := pflags
+        if need_r {
+            es_kev(ch, fd, -1, NP_KEV_ADD_CLEAR, 0, fd)
             nch += 1
+            new_flags = new_flags | 1
         }
-        if (want_mask & 4) != 0 {
-            es_kev(ch + nch * 32, fd, -2, NP_KEV_ONESHOT, 0, fd)
+        if need_w {
+            es_kev(ch + nch * 32, fd, -2, NP_KEV_ADD_CLEAR, 0, fd)
             nch += 1
+            new_flags = new_flags | 2
         }
-        if nch == 0 { << 0 }
         $r := es_kevent(kq, ch, nch, 0, 0, 0)
         while r == 0 - EINTR {
             r = es_kevent(kq, ch, nch, 0, 0, 0)
+        }
+        if r >= 0 {
+            st(pe + PE_FLAGS, new_flags)
         }
         << r
     }

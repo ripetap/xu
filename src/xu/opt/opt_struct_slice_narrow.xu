@@ -968,6 +968,15 @@ pub fn opt_narrow_struct_slice_fields_unit(u $&mir.Mir, skip_fns &[]bool) []bool
            f.blocks.len == 0 || f.locals_nslots.len < f.locals.len {
             ->
         }
+        $has_cand_loc := false
+        for l in f.nparams:f.locals.len {
+            ns := f.locals_nslots[l]
+            if ns >= 4 && ns <= 96 {
+                has_cand_loc = true
+                <-
+            }
+        }
+        if !has_cand_loc { -> }
         $loc_addr_seen := []bool{}
         for _ in 0:f.locals.len { loc_addr_seen.push(false) }
         for bi in 0:f.blocks.len {
