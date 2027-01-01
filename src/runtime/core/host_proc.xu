@@ -46,7 +46,7 @@ pub fn host_args(out int) {
 
 pub fn host_env_list(out int) {
     set_desc(out, 0, 0, 0)
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
@@ -96,13 +96,13 @@ fn host_env_find_unlocked(name int) int {
 }
 
 fn host_env_find(name int) int {
-    win_init_args()
+    win_init_env()
     << host_env_find_unlocked(name)
 }
 
 pub fn host_env_is_set(name &string) bool {
     if name.len == 0 { << false }
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     found := host_env_find_unlocked(rt_addr(name)) != 0
@@ -111,7 +111,7 @@ pub fn host_env_is_set(name &string) bool {
 }
 
 pub fn host_env_get(out int, name int) {
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     v := host_env_find_unlocked(name)
@@ -158,7 +158,7 @@ pub fn host_setenv(name &string, val &string) string {
             << "os: invalid environment variable value"
         }
     }
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
@@ -217,7 +217,7 @@ pub fn host_unsetenv(name &string) {
         <<
     }
     np := desc_ptr(rt_addr(name))
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
@@ -255,7 +255,7 @@ pub fn host_unsetenv(name &string) {
 }
 
 pub fn host_tmp_dir(out int) {
-    win_init_args()
+    win_init_env()
     mt := rt_mt_active()
     if mt { spin_lock(G_IO_LOCK) }
     if host_win() {

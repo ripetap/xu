@@ -1018,6 +1018,153 @@ pub fn opt_coalesce_adj_bounds(f $&mir.MFn, can_select bool) bool {
     if bg_fold_join_const_bounds(f, &reach, &is_panic, &def_cnt, &def_blk, &def_ii, &addr_taken) {
         changed = true
     }
+    if bg_fold_correlated_cond_bounds(f, &reach, &is_panic, &def_cnt, &def_blk, &def_ii, &addr_taken, $&raw_in_deg) {
+        changed = true
+    }
+    << changed
+}
+
+fn bg_fold_correlated_cond_bounds(
+    f $&mir.MFn, reach &[]bool, is_panic &[]bool,
+    def_cnt &[]int, def_blk &[]int, def_ii &[]int,
+    addr_taken &[]bool, raw_in_deg $&[]int
+) bool {
+    nb := f.blocks.len
+    $m_idx := []int{}
+    $matches := []BgBoundMatch{}
+    $match_blks := []int{}
+    for _ in 0:nb { m_idx.push(-1) }
+    for bi in 0:nb {
+        if !reach[bi] || is_panic[bi] || f.blocks[bi].tkind != mir.TKIND_BRANCH { -> }
+        bm := bg_match_bounds_blk(f, bi, is_panic, def_cnt, def_ii, def_blk, addr_taken)
+        if bm.ok {
+            m_idx[bi] = matches.len
+            matches.push(bm)
+            match_blks.push(bi)
+        }
+    }
+    if matches.len < 2 { << false }
+
+    dt := dom_tree_build(f)
+    $all_in_deg := []int{}
+    $all_uniq_pred := []int{}
+    for _ in 0:nb {
+        all_in_deg.push(0)
+        all_uniq_pred.push(-1)
+    }
+    for pb in 0:nb {
+        if !reach[pb] { -> }
+        tk := f.blocks[pb].tkind
+        if tk == mir.TKIND_JUMP {
+            s := f.blocks[pb].ta
+            if s >= 0 && s < nb {
+                all_in_deg[s] = all_in_deg[s] + 1
+                all_uniq_pred[s] = pb
+            }
+        } else if tk == mir.TKIND_BRANCH {
+            sb := f.blocks[pb].tb
+            sc := f.blocks[pb].tc
+            if sb >= 0 && sb < nb {
+                all_in_deg[sb] = all_in_deg[sb] + 1
+                all_uniq_pred[sb] = pb
+            }
+            if sc >= 0 && sc < nb && sc != sb {
+                all_in_deg[sc] = all_in_deg[sc] + 1
+                all_uniq_pred[sc] = pb
+            }
+        } else if tk == mir.TKIND_SWITCH {
+            sw_s := mir.switch_succs(f, pb)
+            for si in 0:sw_s.len {
+                sv := sw_s[si]
+                if sv >= 0 && sv < nb {
+                    all_in_deg[sv] = all_in_deg[sv] + 1
+                    all_uniq_pred[sv] = pb
+                }
+            }
+        }
+    }
+
+    $changed := false
+    for mi in 0:matches.len {
+        cb := match_blks[mi]
+        if f.blocks[cb].tkind != mir.TKIND_BRANCH || all_in_deg[cb] != 1 { -> }
+        m := &matches[mi]
+        if m.base_kind != 0 || m.off != 0 || (m.len_kind != 0 && m.len_kind != 2) { -> }
+        if m.base_id < 0 || m.base_id >= def_cnt.len || def_cnt[m.base_id] != 1 || def_blk[m.base_id] < 0 { -> }
+        if m.len_kind == 0 && (m.len_id < 0 || m.len_id >= def_cnt.len || def_cnt[m.len_id] != 1 || def_blk[m.len_id] < 0) { -> }
+        d := all_uniq_pred[cb]
+        if d < 0 || d >= nb || !reach[d] || is_panic[d] || d == cb { -> }
+        if f.blocks[d].tkind != mir.TKIND_BRANCH || f.blocks[d].tb == f.blocks[d].tc { -> }
+        if f.blocks[d].tb != cb && f.blocks[d].tc != cb { -> }
+        peel_cd := opt_peel_copy(f, def_cnt, def_ii, f.blocks[d].ta)
+        if peel_cd < 0 || peel_cd >= def_cnt.len || def_cnt[peel_cd] != 1 || def_blk[peel_cd] < 0 { -> }
+        want_true := f.blocks[d].tb == cb
+
+        $found := false
+        $prev_dom := d
+        $dom_b := dt.idom[d]
+        for _ in 0:16 {
+            if dom_b < 0 || dom_b >= nb || dom_b == prev_dom { <- }
+            if !dt.dominates(def_blk[m.base_id], dom_b) { <- }
+            if !dt.dominates(def_blk[peel_cd], dom_b) { <- }
+            if m.len_kind == 0 && !dt.dominates(def_blk[m.len_id], dom_b) { <- }
+            if f.blocks[dom_b].tkind == mir.TKIND_BRANCH && f.blocks[dom_b].tb != f.blocks[dom_b].tc {
+                peel_dom := opt_peel_copy(f, def_cnt, def_ii, f.blocks[dom_b].ta)
+                if peel_dom == peel_cd {
+                    $cur := f.blocks[dom_b].tc
+                    if want_true { cur = f.blocks[dom_b].tb }
+                    for _ in 0:4 {
+                        if cur < 0 || cur >= nb || cur == dom_b || cur == d || cur == cb || !reach[cur] || is_panic[cur] { <- }
+                        pmi := m_idx[cur]
+                        if pmi >= 0 {
+                            pm := &matches[pmi]
+                            len_ok := (m.len_kind == 2 && pm.len_kind == 2 && pm.len_id <= m.len_id) ||
+                                      (m.len_kind == 0 && pm.len_kind == 0 && pm.len_id == m.len_id)
+                            if pm.base_kind == 0 && pm.base_id == m.base_id && pm.off == 0 &&
+                               (!m.has_lo || pm.has_lo) && len_ok {
+                                found = true
+                                <-
+                            }
+                            cur = pm.cont_bb
+                        } else if f.blocks[cur].tkind == mir.TKIND_JUMP {
+                            cur = f.blocks[cur].ta
+                        } else if f.blocks[cur].tkind == mir.TKIND_BRANCH &&
+                                  f.blocks[cur].tb >= 0 && f.blocks[cur].tb < nb && is_panic[f.blocks[cur].tb] &&
+                                  f.blocks[cur].tc >= 0 && f.blocks[cur].tc < nb && !is_panic[f.blocks[cur].tc] {
+                            cur = f.blocks[cur].tc
+                        } else {
+                            <-
+                        }
+                    }
+                    if found { <- }
+                }
+            }
+            if dom_b == 0 { <- }
+            prev_dom = dom_b
+            dom_b = dt.idom[dom_b]
+        }
+        if found {
+            pk := f.blocks[cb].tb
+            cont_k := f.blocks[cb].tc
+            f.blocks[cb].tkind = mir.TKIND_JUMP
+            f.blocks[cb].ta = cont_k
+            f.blocks[cb].tb = -1
+            f.blocks[cb].tc = -1
+            m_idx[cb] = -1
+            if pk >= 0 && pk < nb {
+                raw_in_deg[pk] = raw_in_deg[pk] - 1
+                if raw_in_deg[pk] == 0 && is_panic[pk] {
+                    f.blocks[pk].head = -1
+                    f.blocks[pk].tail = -1
+                    f.blocks[pk].tkind = mir.TKIND_OPEN
+                    f.blocks[pk].ta = -1
+                    f.blocks[pk].tb = -1
+                    f.blocks[pk].tc = -1
+                }
+            }
+            changed = true
+        }
+    }
     << changed
 }
 

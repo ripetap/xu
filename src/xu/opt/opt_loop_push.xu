@@ -486,7 +486,7 @@ fn sr_before_in_blk(f &mir.MFn, a_ii int, b_ii int) bool {
     << false
 }
 
-fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool) bool {
+fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool, is_x64 bool) bool {
     step_blk := lp_inner_dag_ok(f, lp)
     if step_blk < 0 { << false }
     ts := lp_count_temp_stats(f)
@@ -749,18 +749,44 @@ fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool) bool {
         groups[gi].n_cands = kept_cnt
     }
     // Check projected unrollability when unit-step groups rely on unrolling profitability.
+    $iv_zero := []bool{}
+    if is_x64 {
+        $ext_preds := []int{}
+        nb_ep := f.blocks.len
+        for b in 0:nb_ep {
+            if in_loop(lp, b) { -> }
+            tk_ep := f.blocks[b].tkind
+            if (tk_ep == mir.TKIND_JUMP && f.blocks[b].ta == lp.header) ||
+               (tk_ep == mir.TKIND_BRANCH && (f.blocks[b].tb == lp.header || f.blocks[b].tc == lp.header)) {
+                ext_preds.push(b)
+            } else if tk_ep == mir.TKIND_SWITCH {
+                sws := mir.switch_succs(f, b)
+                for si_sw in 0:sws.len {
+                    if sws[si_sw] == lp.header {
+                        ext_preds.push(b)
+                        <-
+                    }
+                }
+            }
+        }
+        for si in 0:step_ivs.len {
+            iv_zero.push(mb_iv_const_zero(f, &ext_preds, step_ivs[si].iv))
+        }
+    }
     $num_unit_plain := 0
     $kept_n := 0
     for gi in 0:groups.len {
         si := groups[gi].iv_slot
         st_inv := &step_ivs[si].step
         $is_unit := st_inv.kind == 0 && lp_is_const(f, st_inv.v1) && lp_cval(f, st_inv.v1) == 1
-        if groups[gi].has_inv || groups[gi].canon_inv >= 0 || groups[gi].n_cands > 1 || !is_unit || groups[gi].sep_const_off != 0 || sr_pow2_shift(groups[gi].stride) < 0 {
+        gst := groups[gi].stride
+        is_x64_sib_skip := is_x64 && si < iv_zero.len && !iv_zero[si] && (gst == 1 || gst == 2 || gst == 4 || gst == 8)
+        if groups[gi].has_inv || groups[gi].canon_inv >= 0 || groups[gi].n_cands > 1 || !is_unit || groups[gi].sep_const_off != 0 || sr_pow2_shift(gst) < 0 {
             if kept_n < 4 {
                 groups[gi].keep = true
                 kept_n += 1
             }
-        } else {
+        } else if !is_x64_sib_skip {
             num_unit_plain += 1
         }
     }
@@ -773,8 +799,13 @@ fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool) bool {
         if uspec.ok {
             for gi in 0:groups.len {
                 if !groups[gi].keep && kept_n < 4 {
-                    groups[gi].keep = true
-                    kept_n += 1
+                    si := groups[gi].iv_slot
+                    gst := groups[gi].stride
+                    is_x64_sib_skip := is_x64 && si < iv_zero.len && !iv_zero[si] && (gst == 1 || gst == 2 || gst == 4 || gst == 8)
+                    if !is_x64_sib_skip {
+                        groups[gi].keep = true
+                        kept_n += 1
+                    }
                 }
             }
         }
@@ -917,7 +948,7 @@ fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool) bool {
 }
 
 // General pointer/stride strength reduction + escaping inner-loop `base + (idx << s)` rematerialization.
-pub fn opt_ptr_sr(f $&mir.MFn) bool {
+pub fn opt_ptr_sr_arch(f $&mir.MFn, is_x64 bool) bool {
     $changed := false
     loops := mir.find_inner_loops(f)
     if loops.len == 0 { << false }
@@ -927,11 +958,15 @@ pub fn opt_ptr_sr(f $&mir.MFn) bool {
         if ptr_remat_loop(f, lp) {
             changed = true
         }
-        if sr_loop_run(f, lp, $&addr_taken) {
+        if sr_loop_run(f, lp, $&addr_taken, is_x64) {
             changed = true
         }
     }
     << changed
+}
+
+pub fn opt_ptr_sr(f $&mir.MFn) bool {
+    << opt_ptr_sr_arch(f, false)
 }
 
 struct UnrollFwd {

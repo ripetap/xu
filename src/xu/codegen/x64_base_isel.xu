@@ -835,24 +835,12 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                     rl = ra.remat_addr[ins.b]
                 }
                 if opt && idx_mode[ii] == 2 {
-                    rb := x64_src_rcx_base(cb, f, &fr, &ra, idx_base[ii], $&rax_t, $&rcx_t)
-                    ri := x64_src_rax(cb, f, &fr, &ra, idx_off[ii], X_RDX, $&rax_t)
-                    if (w == 8 || w == 4) && fd >= 0 {
-                        if w == 4 {
-                            if use_avx { x64_vmovss_ld_sib(cb, fd, rb, ri, idx_shift[ii], ins.c) }
-                            else { x64_movss_ld_sib(cb, fd, rb, ri, idx_shift[ii], ins.c) }
-                        } else {
-                            if use_avx { x64_vmovsd_ld_sib(cb, fd, rb, ri, idx_shift[ii], ins.c) }
-                            else { x64_movsd_ld_sib(cb, fd, rb, ri, idx_shift[ii], ins.c) }
-                        }
-                        if ins.a >= 0 && ins.a == rax_t { rax_t = -1 }
-                    } else {
-                        $rd := x64_vreg(&fr, &ra, ins.a)
-                        if rd < 0 { rd = X_RAX }
-                        if rd == X_RAX { rax_t = -1 }
-                        x64_load_sib(cb, w, rd, rb, ri, idx_shift[ii], ins.c)
-                        x64_set_temp_rax_skip_ex(cb, &fr, &ra, ins.a, rd, $&rax_t, use_avx, ii < dead_spill.len && dead_spill[ii] && sel_rem == 0)
-                    }
+                    $rb := -1
+                    $ri := -1
+                    $ssh := 0
+                    $sdisp := 0
+                    x64_resolve_idx_sib(cb, f, &fr, &ra, idx_base[ii], idx_off[ii], idx_shift[ii], ins.c, $&rax_t, $&rcx_t, $&rb, $&ri, $&ssh, $&sdisp)
+                    x64_emit_sib_load_any(cb, &fr, &ra, ins, w, fd, rb, ri, ssh, sdisp, use_avx, ii < dead_spill.len && dead_spill[ii] && sel_rem == 0, $&rax_t)
                 } else if rl >= 0 && fr.local_off[rl] + ins.c >= 0 {
                     if (w == 8 || w == 4) && fd >= 0 {
                         if w == 4 { x64_emit_movss_ld(cb, fd, X_RSP, fr.local_off[rl] + ins.c, use_avx) }
@@ -865,6 +853,8 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                         x64_load(cb, w, rd, X_RSP, fr.local_off[rl] + ins.c)
                         x64_set_temp_rax_skip_ex(cb, &fr, &ra, ins.a, rd, $&rax_t, use_avx, ii < dead_spill.len && dead_spill[ii] && sel_rem == 0)
                     }
+                } else if opt && x64_remat_aff_mem_ok(&fr, &ra, ins.b, ins.c) {
+                    x64_emit_remat_aff_mem(cb, f, &fr, &ra, ins, false, ins.b, w, fd, use_avx, ii < dead_spill.len && dead_spill[ii] && sel_rem == 0, $&rax_t)
                 } else if (w == 8 || w == 4) && fd >= 0 {
                     rb := x64_src_rcx_base(cb, f, &fr, &ra, ins.b, $&rax_t, $&rcx_t)
                     if w == 4 { x64_emit_movss_ld(cb, fd, rb, ins.c, use_avx) }
@@ -888,20 +878,12 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                     rl = ra.remat_addr[ins.a]
                 }
                 if opt && idx_mode[ii] == 2 {
-                    rb := x64_src_rcx_base(cb, f, &fr, &ra, idx_base[ii], $&rax_t, $&rcx_t)
-                    ri := x64_src_rax(cb, f, &fr, &ra, idx_off[ii], X_RDX, $&rax_t)
-                    if (w == 8 || w == 4) && fs >= 0 {
-                        if w == 4 {
-                            if use_avx { x64_vmovss_st_sib(cb, fs, rb, ri, idx_shift[ii], ins.c) }
-                            else { x64_movss_st_sib(cb, fs, rb, ri, idx_shift[ii], ins.c) }
-                        } else {
-                            if use_avx { x64_vmovsd_st_sib(cb, fs, rb, ri, idx_shift[ii], ins.c) }
-                            else { x64_movsd_st_sib(cb, fs, rb, ri, idx_shift[ii], ins.c) }
-                        }
-                    } else {
-                        rs := x64_src_rax_ex(cb, f, &fr, &ra, ins.b, X_RAX, $&rax_t, use_avx)
-                        x64_store_sib(cb, w, rs, rb, ri, idx_shift[ii], ins.c)
-                    }
+                    $rb := -1
+                    $ri := -1
+                    $ssh := 0
+                    $sdisp := 0
+                    x64_resolve_idx_sib(cb, f, &fr, &ra, idx_base[ii], idx_off[ii], idx_shift[ii], ins.c, $&rax_t, $&rcx_t, $&rb, $&ri, $&ssh, $&sdisp)
+                    x64_emit_sib_store_any(cb, f, &fr, &ra, ins, w, fs, rb, ri, ssh, sdisp, use_avx, $&rax_t)
                 } else if rl >= 0 && fr.local_off[rl] + ins.c >= 0 {
                     if (w == 8 || w == 4) && fs >= 0 {
                         if w == 4 { x64_emit_movss_st(cb, fs, X_RSP, fr.local_off[rl] + ins.c, use_avx) }
@@ -910,6 +892,8 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                         rs := x64_src_rax_ex(cb, f, &fr, &ra, ins.b, X_RAX, $&rax_t, use_avx)
                         x64_store(cb, w, rs, X_RSP, fr.local_off[rl] + ins.c)
                     }
+                } else if opt && x64_remat_aff_mem_ok(&fr, &ra, ins.a, ins.c) {
+                    x64_emit_remat_aff_mem(cb, f, &fr, &ra, ins, true, ins.a, w, fs, use_avx, false, $&rax_t)
                 } else if (w == 8 || w == 4) && fs >= 0 {
                     rb := x64_src_rcx_base(cb, f, &fr, &ra, ins.a, $&rax_t, $&rcx_t)
                     if w == 4 { x64_emit_movss_st(cb, fs, rb, ins.c, use_avx) }

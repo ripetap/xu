@@ -1174,6 +1174,7 @@ fn licm_sync_temp_arrays(w $&LicmWork, old_nt int, nt int) {
     while w.desc_root.len < nt { w.desc_root.push(-1) }
     while w.desc_off.len < nt { w.desc_off.push(0) }
     while w.buf_owner.len < nt { w.buf_owner.push(-1) }
+    while w.buf_scope.len < nt { w.buf_scope.push(0) }
     while w.inv.len < nt { w.inv.push(false) }
     for i in old_nt:nt {
         w.def_cnt[i] = 0
@@ -1186,6 +1187,7 @@ fn licm_sync_temp_arrays(w $&LicmWork, old_nt int, nt int) {
         w.desc_root[i] = -1
         w.desc_off[i] = 0
         w.buf_owner[i] = -1
+        w.buf_scope[i] = 0
         w.inv[i] = false
     }
 }

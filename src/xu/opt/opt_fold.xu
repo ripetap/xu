@@ -1195,6 +1195,24 @@ fn fold_try_cancel(f $&mir.MFn, w &FoldWork, bi int, ii int, nt int, op int, c i
                 *out_d = -1
                 << true
             }
+            if dins.b == mir.BIN_SHL && dins.c >= 0 && dins.d <= -2 && fold_in_scope_bin(f, w, bi, nt, dins.c) {
+                sh_k := fold_cval(f, dins.d)
+                if sh_k >= 1 && sh_k <= 63 {
+                    rdi := w.def_ii[dins.c]
+                    rins := &f.instrs[rdi]
+                    if rins.b == mir.BIN_SHR && rins.c == c && rins.d <= -2 && fold_cval(f, rins.d) == sh_k &&
+                       fold_reassoc_x_ok(f, w, bi, w.dblk[dins.c], rdi, ii, nt, dins.c, c) &&
+                       fold_reassoc_x_ok(f, w, bi, w.dblk[d], ddi, ii, nt, d, dins.c) {
+                        $mask := 9223372036854775807
+                        if sh_k < 63 { mask = (1 << sh_k) - 1 }
+                        *out_k = mir.MI_BIN
+                        *out_b = mir.BIN_AND
+                        *out_c = c
+                        *out_d = mir.alloc_const(f, mask)
+                        << true
+                    }
+                }
+            }
         }
         << false
     }

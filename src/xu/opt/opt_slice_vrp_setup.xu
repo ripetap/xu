@@ -309,7 +309,11 @@ fn lsvrp_discover_slices(
                         }
                     }
                 }
-            } else if k != mir.MI_NOP && k != mir.MI_ADDR && k != mir.MI_COPY {
+            } else if k == mir.MI_STORE_LOCAL {
+                if ins.b >= 0 && ins.b < nt && t_desc_loc[ins.b] >= 0 {
+                    is_cand_slice[t_desc_loc[ins.b]] = false
+                }
+            } else if k != mir.MI_NOP && k != mir.MI_ADDR && k != mir.MI_COPY && k != mir.MI_LOAD_LOCAL {
                 if k != mir.MI_BIN && k != mir.MI_UN && ins.b >= 0 && ins.b < nt && t_desc_loc[ins.b] >= 0 { is_cand_slice[t_desc_loc[ins.b]] = false }
                 if ins.c >= 0 && ins.c < nt && t_desc_loc[ins.c] >= 0 { is_cand_slice[t_desc_loc[ins.c]] = false }
                 if k != mir.MI_UN && ins.d >= 0 && ins.d < nt && t_desc_loc[ins.d] >= 0 { is_cand_slice[t_desc_loc[ins.d]] = false }
@@ -731,7 +735,7 @@ fn lsvrp_discover_slices(
                     vb := opt_peel_copy(f, ndef, def_ii, ins.b)
                     $vp_lo := 0
                     $vp_hi := 0
-                    vpack_ok := lsvrp_vpack_const_range(f, ndef, def_ii, vb, sid_w[s0], $&vp_lo, $&vp_hi)
+                    vpack_ok := lsvrp_vpack_const_range(f, ndef, def_ii, vb, sid_w[s0], ins.d, $&vp_lo, $&vp_hi)
                     if !vpack_ok && (vb < 0 || vb >= nt || ndef[vb] != 1 || def_ii[vb] < 0 ||
                        f.instrs[def_ii[vb]].kind != mir.MI_VLOAD128 ||
                        f.instrs[def_ii[vb]].b < 0 || f.instrs[def_ii[vb]].b >= nt ||
@@ -807,7 +811,7 @@ fn lsvrp_discover_slices(
                 vb := opt_peel_copy(f, ndef, def_ii, ins.b)
                 $vp_lo2 := 0
                 $vp_hi2 := 0
-                if lsvrp_vpack_const_range(f, ndef, def_ii, vb, sid_w[s0], $&vp_lo2, $&vp_hi2) {
+                if lsvrp_vpack_const_range(f, ndef, def_ii, vb, sid_w[s0], ins.d, $&vp_lo2, $&vp_hi2) {
                     // Constant vector pack/splat is compatible with `sid_w[s0]`.
                 } else if vb < 0 || vb >= nt || ndef[vb] != 1 || def_ii[vb] < 0 || f.instrs[def_ii[vb]].kind != mir.MI_VLOAD128 {
                     sid_ok[s0] = false

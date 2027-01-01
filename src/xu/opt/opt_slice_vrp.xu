@@ -776,7 +776,7 @@ pub fn opt_local_slice_elem_vrp_bce(f $&mir.MFn) bool {
                         vb := opt_peel_copy(f, &ndef, &def_ii, ins.b)
                         $vp_lo3 := 0
                         $vp_hi3 := 0
-                        if lsvrp_vpack_const_range(f, &ndef, &def_ii, vb, sid_w[sid], $&vp_lo3, $&vp_hi3) {
+                        if lsvrp_vpack_const_range(f, &ndef, &def_ii, vb, sid_w[sid], ins.d, $&vp_lo3, $&vp_hi3) {
                             $cst_v := 0
                             $clo_v := 0
                             $chi_v := 0

@@ -921,7 +921,7 @@ fn pm_post_dfe_part1a_fn(
         opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
     }
     pm_par_fold_ptr_offs(cfg, f, ps)
-    if has_be && cfg.do_ptr_sr && pm_ps_b(ps, PS_PTR_SR, opt_ptr_sr(f)) {
+    if has_be && cfg.do_ptr_sr && pm_ps_b(ps, PS_PTR_SR, opt_ptr_sr_arch(f, cfg.is_x64)) {
         opt_fold_with(f, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
     }
 }

@@ -43,7 +43,12 @@ pub fn x64_emit_remat(
             sh = ra.remat_aff_sh[v]
         }
         if v < ra.remat_aff_idx.len && ra.remat_aff_idx[v] >= 0 {
-            x64_lea_sib(cb, rd, base, ra.remat_aff_idx[v], sh, 0)
+            if base <= -2 {
+                loc := 0 - base - 2
+                x64_lea_sib(cb, rd, X_RSP, ra.remat_aff_idx[v], sh, fr.local_off[loc] + off)
+            } else {
+                x64_lea_sib(cb, rd, base, ra.remat_aff_idx[v], sh, off)
+            }
             << true
         }
         if base <= -2 {
@@ -317,6 +322,30 @@ fn ra_resolve_stable_reg(
                     } else if live_cov && !ra_segs_contain_pos(segs, t, span_lo) && ra_no_calls_in(s, span_lo, s.end[t]) {
                         << r
                     }
+                } else if loc_store_cnt[loc] < 999 &&
+                          !s.is_global[t] && def_blk[src_t] == def_blk[t] && def_blk[t] == s.home[t] &&
+                          def_pos[src_t] >= 0 && def_pos[t] > def_pos[src_t] &&
+                          s.start[t] == def_pos[t] && s.end[t] >= def_pos[t] &&
+                          (ra_is_in_callee(callee, r) || ra_no_calls_in(s, def_pos[src_t], s.end[t])) {
+                    $ok := true
+                    $p_use := def_pos[src_t] + 1
+                    $ci := f.instrs[sdii].next
+                    while ci >= 0 && p_use <= s.end[t] {
+                        cins := &f.instrs[ci]
+                        ck := cins.kind
+                        if ck == mir.MI_ASM ||
+                           (ck == mir.MI_ADDR && cins.b == loc) ||
+                           (ck == mir.MI_STORE_LOCAL && (cins.a == loc || (cins.a >= 0 && cins.a < info.local_reg.len && info.local_reg[cins.a] == r))) ||
+                           (ck != mir.MI_NOP && ck != mir.MI_STORE_LOCAL && ck != mir.MI_STORE_PTR && ck != mir.MI_VOLATILE_STORE && ck != mir.MI_VSTORE128 &&
+                            ((cins.a >= 0 && cins.a < info.temp_reg.len && info.temp_reg[cins.a] == r) ||
+                             (ck == mir.MI_CALL && cins.b >= 0 && cins.b < info.temp_reg.len && info.temp_reg[cins.b] == r))) {
+                            ok = false
+                            <-
+                        }
+                        p_use += 2
+                        ci = cins.next
+                    }
+                    if ok { << r }
                 }
             }
         }
@@ -476,6 +505,16 @@ pub fn ra_populate_remat_affine(
                     info.remat_aff_idx[t] = ri
                     info.remat_aff_off[t] = 0
                     info.remat_aff_sh[t] = sh2
+                } else if !is_arm64 && base_t < t_addr_loc.len && t_addr_loc[base_t] >= 0 && t_addr_loc[base_t] < nl && ri >= 0 && ri != X_RSP {
+                    info.remat_aff_base[t] = -2 - t_addr_loc[base_t]
+                    info.remat_aff_idx[t] = ri
+                    info.remat_aff_off[t] = 0
+                    info.remat_aff_sh[t] = sh2
+                } else if !is_arm64 && sh2 == 0 && idx_t < t_addr_loc.len && t_addr_loc[idx_t] >= 0 && t_addr_loc[idx_t] < nl && rb >= 0 && rb != X_RSP {
+                    info.remat_aff_base[t] = -2 - t_addr_loc[idx_t]
+                    info.remat_aff_idx[t] = rb
+                    info.remat_aff_off[t] = 0
+                    info.remat_aff_sh[t] = 0
                 }
             }
             ->

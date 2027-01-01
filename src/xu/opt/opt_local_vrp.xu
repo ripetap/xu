@@ -317,7 +317,11 @@ fn fbvrp_join_iv(dst_st $&int, dst_lo $&int, dst_hi $&int, dst_gr $&int, src_st 
     $ch := false
     if src_lo < *dst_lo {
         if widen || *dst_gr >= 7 {
-            *dst_lo = fbvrp_min()
+            if *dst_lo > -1125899906842624 && src_lo >= -1125899906842624 {
+                *dst_lo = -1125899906842624
+            } else {
+                *dst_lo = fbvrp_min()
+            }
         } else {
             *dst_lo = src_lo
         }
@@ -326,7 +330,11 @@ fn fbvrp_join_iv(dst_st $&int, dst_lo $&int, dst_hi $&int, dst_gr $&int, src_st 
     }
     if src_hi > *dst_hi {
         if widen || *dst_gr >= 7 {
-            *dst_hi = fbvrp_max()
+            if *dst_hi < 1125899906842624 && src_hi <= 1125899906842624 {
+                *dst_hi = 1125899906842624
+            } else {
+                *dst_hi = fbvrp_max()
+            }
         } else {
             *dst_hi = src_hi
         }

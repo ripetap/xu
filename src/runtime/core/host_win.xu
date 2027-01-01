@@ -208,43 +208,53 @@ fn win_utf16_len(wptr int) int {
     << i
 }
 
+fn win_utf16_next_cp(wptr int, wlen int, idx $&int) int {
+    $i := *idx
+    $cp := win_utf16_get(wptr, i)
+    i += 1
+    if cp >= 0xD800 && cp <= 0xDBFF && i < wlen {
+        lo := win_utf16_get(wptr, i)
+        if lo >= 0xDC00 && lo <= 0xDFFF {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+            i += 1
+        } else {
+            cp = 0xFFFD
+        }
+    } else if cp >= 0xDC00 && cp <= 0xDFFF {
+        cp = 0xFFFD
+    }
+    *idx = i
+    << cp
+}
+
+fn win_utf8_put_cp(buf int, o int, cp int) int {
+    if cp < 0x80 {
+        rt_store(buf + o, 1, cp)
+        << o + 1
+    } else if cp < 0x800 {
+        rt_store(buf + o, 1, 0xC0 | (cp >> 6))
+        rt_store(buf + o + 1, 1, 0x80 | (cp & 0x3F))
+        << o + 2
+    } else if cp < 0x10000 {
+        rt_store(buf + o, 1, 0xE0 | (cp >> 12))
+        rt_store(buf + o + 1, 1, 0x80 | ((cp >> 6) & 0x3F))
+        rt_store(buf + o + 2, 1, 0x80 | (cp & 0x3F))
+        << o + 3
+    }
+    rt_store(buf + o, 1, 0xF0 | (cp >> 18))
+    rt_store(buf + o + 1, 1, 0x80 | ((cp >> 12) & 0x3F))
+    rt_store(buf + o + 2, 1, 0x80 | ((cp >> 6) & 0x3F))
+    rt_store(buf + o + 3, 1, 0x80 | (cp & 0x3F))
+    << o + 4
+}
+
 fn win_utf16_to_utf8_buf(wptr int, wlen int, out_len $&int) int {
     buf := alloc(wlen * 3 + 4)
     $i := 0
     $o := 0
     while i < wlen {
-        $cp := win_utf16_get(wptr, i)
-        i += 1
-        if cp >= 0xD800 && cp <= 0xDBFF && i < wlen {
-            lo := win_utf16_get(wptr, i)
-            if lo >= 0xDC00 && lo <= 0xDFFF {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-                i += 1
-            } else {
-                cp = 0xFFFD
-            }
-        } else if cp >= 0xDC00 && cp <= 0xDFFF {
-            cp = 0xFFFD
-        }
-        if cp < 0x80 {
-            rt_store(buf + o, 1, cp)
-            o += 1
-        } else if cp < 0x800 {
-            rt_store(buf + o, 1, 0xC0 | (cp >> 6))
-            rt_store(buf + o + 1, 1, 0x80 | (cp & 0x3F))
-            o += 2
-        } else if cp < 0x10000 {
-            rt_store(buf + o, 1, 0xE0 | (cp >> 12))
-            rt_store(buf + o + 1, 1, 0x80 | ((cp >> 6) & 0x3F))
-            rt_store(buf + o + 2, 1, 0x80 | (cp & 0x3F))
-            o += 3
-        } else {
-            rt_store(buf + o, 1, 0xF0 | (cp >> 18))
-            rt_store(buf + o + 1, 1, 0x80 | ((cp >> 12) & 0x3F))
-            rt_store(buf + o + 2, 1, 0x80 | ((cp >> 6) & 0x3F))
-            rt_store(buf + o + 3, 1, 0x80 | (cp & 0x3F))
-            o += 4
-        }
+        cp := win_utf16_next_cp(wptr, wlen, $&i)
+        o = win_utf8_put_cp(buf, o, cp)
     }
     rt_store(buf + o, 1, 0)
     *out_len = o
@@ -375,8 +385,87 @@ fn win_lock(fd int) int {
     << 0
 }
 
-// Builds argc/argv from GetCommandLineA (Microsoft quoting rules) and envp
-// from GetEnvironmentStringsA on first use.
+// Builds envp from GetEnvironmentStringsW (fallback GetEnvironmentStringsA) on first use.
+fn win_init_env() {
+    if host_wasi() {
+        wasi_init_args()
+        <<
+    }
+    if !host_win() {
+        <<
+    }
+    mt := rt_mt_active()
+    if mt {
+        if atomic_load(c_ptr(rt_globals() + G_ENVP * 8)) != 0 {
+            <<
+        }
+        spin_lock(G_IO_LOCK)
+        if atomic_load(c_ptr(rt_globals() + G_ENVP * 8)) != 0 {
+            spin_unlock(G_IO_LOCK)
+            <<
+        }
+    } else if gword(G_ENVP) != 0 {
+        <<
+    }
+    f_genv := win_fn(WF_GET_ENV_STRINGS_W, "kernel32.dll", "GetEnvironmentStringsW")
+    f_fenv := win_fn(WF_FREE_ENV_STRINGS_W, "kernel32.dll", "FreeEnvironmentStringsW")
+    $envp := 0
+    if f_genv != 0 {
+        wenv := win_callp(f_genv, 0, 0, 0, 0, 0, 0)
+        $cnt := 0
+        $wp := wenv
+        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
+            cnt += 1
+            wp += (win_utf16_len(wp) + 1) * 2
+        }
+        envp = alloc((cnt + 1) * 8)
+        $k := 0
+        wp = wenv
+        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
+            wl := win_utf16_len(wp)
+            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
+            if win_utf16_get(wp, 0) != 61 {
+                $blen := 0
+                ebuf := win_utf16_to_utf8_buf(wp, wl, $&blen)
+                rt_store(envp + k * 8, 8, ebuf)
+                k += 1
+            }
+            wp += (wl + 1) * 2
+        }
+        if f_fenv != 0 && wenv != 0 {
+            _ := win_callp(f_fenv, wenv, 0, 0, 0, 0, 0)
+        }
+    } else {
+        env := win_call(W_GET_ENVIRONMENT_STRINGS, 0, 0, 0, 0, 0, 0)
+        $cnt := 0
+        $p := env
+        while env != 0 && rt_load(p, 1) != 0 {
+            cnt += 1
+            p += host_strlen(p) + 1
+        }
+        envp = alloc((cnt + 1) * 8)
+        $k := 0
+        p = env
+        while env != 0 && rt_load(p, 1) != 0 {
+            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
+            if rt_load(p, 1) != 61 {
+                rt_store(envp + k * 8, 8, p)
+                k += 1
+            }
+            p += host_strlen(p) + 1
+        }
+    }
+    if mt {
+        atomic_store(c_ptr(rt_globals() + G_ENVP * 8), envp)
+        spin_unlock(G_IO_LOCK)
+    } else {
+        set_gword(G_ENVP, envp)
+    }
+}
+
+// Builds argc/argv from GetCommandLineW (fallback GetCommandLineA) using
+// Microsoft quoting rules on first use, without calling free() or eagerly
+// parsing the process environment.
 fn win_init_args() {
     if host_wasi() {
         wasi_init_args()
@@ -398,126 +487,133 @@ fn win_init_args() {
     } else if gword(G_ARGV) != 0 {
         <<
     }
-    f_genv := win_fn(WF_GET_ENV_STRINGS_W, "kernel32.dll", "GetEnvironmentStringsW")
-    f_fenv := win_fn(WF_FREE_ENV_STRINGS_W, "kernel32.dll", "FreeEnvironmentStringsW")
-    if f_genv != 0 {
-        wenv := win_callp(f_genv, 0, 0, 0, 0, 0, 0)
-        $cnt := 0
-        $wp := wenv
-        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
-            cnt += 1
-            wp += (win_utf16_len(wp) + 1) * 2
-        }
-        envp := alloc((cnt + 1) * 8)
-        $k := 0
-        wp = wenv
-        while wenv != 0 && win_utf16_get(wp, 0) != 0 {
-            wl := win_utf16_len(wp)
-            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
-            if win_utf16_get(wp, 0) != 61 {
-                $blen := 0
-                ebuf := win_utf16_to_utf8_buf(wp, wl, $&blen)
-                rt_store(envp + k * 8, 8, ebuf)
-                k += 1
-            }
-            wp += (wl + 1) * 2
-        }
-        set_gword(G_ENVP, envp)
-        if f_fenv != 0 && wenv != 0 {
-            _ := win_callp(f_fenv, wenv, 0, 0, 0, 0, 0)
-        }
-    } else {
-        env := win_call(W_GET_ENVIRONMENT_STRINGS, 0, 0, 0, 0, 0, 0)
-        $cnt := 0
-        $p := env
-        while env != 0 && rt_load(p, 1) != 0 {
-            cnt += 1
-            p += host_strlen(p) + 1
-        }
-        envp := alloc((cnt + 1) * 8)
-        $k := 0
-        p = env
-        while env != 0 && rt_load(p, 1) != 0 {
-            // Entries like "=C:=C:\dir" are per-drive directories, not variables.
-            if rt_load(p, 1) != 61 {
-                rt_store(envp + k * 8, 8, p)
-                k += 1
-            }
-            p += host_strlen(p) + 1
-        }
-        set_gword(G_ENVP, envp)
-    }
-
-    f_gcl := win_fn(WF_GET_CMD_LINE_W, "kernel32.dll", "GetCommandLineW")
-    $cl := 0
-    $cl_tmp := 0
-    $n := 0
+    // "kernel32.dll\0" and "GetCommandLineW\0" on stack — avoids string drops / free_owned on startup.
+    dll_buf := [2]int{0x32336c656e72656b, 0x6c6c642e}
+    name_buf := [2]int{0x616d6d6f43746547, 0x57656e694c646e}
+    f_gcl := win_fn_cstr_raw(WF_GET_CMD_LINE_W, rt_addr(&dll_buf), rt_addr(&name_buf))
+    $argv := 0
+    $argc := 0
     if f_gcl != 0 {
         wcl := win_callp(f_gcl, 0, 0, 0, 0, 0, 0)
-        cl_tmp = win_utf16_to_utf8_buf(wcl, win_utf16_len(wcl), $&n)
-        cl = cl_tmp
-    } else {
-        cl = win_call(W_GET_COMMAND_LINE, 0, 0, 0, 0, 0, 0)
-        n = host_strlen(cl)
-    }
-    argv := alloc((n / 2 + 2) * 8)
-    buf := alloc(n + 2)
-    $argc := 0
-    $i := 0
-    $o := 0
-    while true {
-        while i < n && (rt_load(cl + i, 1) == 32 || rt_load(cl + i, 1) == 9) {
-            i += 1
-        }
-        if i >= n {
-            <-
-        }
-        rt_store(argv + argc * 8, 8, buf + o)
-        argc += 1
-        $quoted := false
-        while i < n {
-            c := rt_load(cl + i, 1)
-            if !quoted && (c == 32 || c == 9) {
+        wlen := win_utf16_len(wcl)
+        argv = alloc((wlen / 2 + 2) * 8)
+        buf := alloc(wlen * 3 + 4)
+        $i := 0
+        $o := 0
+        while true {
+            while i < wlen && (win_utf16_get(wcl, i) == 32 || win_utf16_get(wcl, i) == 9) {
+                i += 1
+            }
+            if i >= wlen {
                 <-
             }
-            if c == 92 {
-                $nb := 0
-                while i < n && rt_load(cl + i, 1) == 92 {
-                    nb += 1
-                    i += 1
+            rt_store(argv + argc * 8, 8, buf + o)
+            argc += 1
+            $quoted := false
+            while i < wlen {
+                c := win_utf16_get(wcl, i)
+                if !quoted && (c == 32 || c == 9) {
+                    <-
                 }
-                $lit := nb
-                if i < n && rt_load(cl + i, 1) == 34 {
-                    lit = nb / 2
-                }
-                for j in 0:lit {
-                    rt_store(buf + o, 1, 92)
-                    o += 1
-                }
-                if i < n && rt_load(cl + i, 1) == 34 && nb % 2 == 1 {
-                    rt_store(buf + o, 1, 34)
-                    o += 1
-                    i += 1
-                }
-                ->
-            }
-            if c == 34 {
-                if quoted && i + 1 < n && rt_load(cl + i + 1, 1) == 34 {
-                    rt_store(buf + o, 1, 34)
-                    o += 1
-                    i += 2
+                if c == 92 {
+                    $nb := 0
+                    while i < wlen && win_utf16_get(wcl, i) == 92 {
+                        nb += 1
+                        i += 1
+                    }
+                    $lit := nb
+                    if i < wlen && win_utf16_get(wcl, i) == 34 {
+                        lit = nb / 2
+                    }
+                    for j in 0:lit {
+                        rt_store(buf + o, 1, 92)
+                        o += 1
+                    }
+                    if i < wlen && win_utf16_get(wcl, i) == 34 && nb % 2 == 1 {
+                        rt_store(buf + o, 1, 34)
+                        o += 1
+                        i += 1
+                    }
                     ->
                 }
-                quoted = !quoted
-                i += 1
-                ->
+                if c == 34 {
+                    if quoted && i + 1 < wlen && win_utf16_get(wcl, i + 1) == 34 {
+                        rt_store(buf + o, 1, 34)
+                        o += 1
+                        i += 2
+                        ->
+                    }
+                    quoted = !quoted
+                    i += 1
+                    ->
+                }
+                cp := win_utf16_next_cp(wcl, wlen, $&i)
+                o = win_utf8_put_cp(buf, o, cp)
             }
-            rt_store(buf + o, 1, c)
+            rt_store(buf + o, 1, 0)
             o += 1
-            i += 1
         }
-        rt_store(buf + o, 1, 0)
-        o += 1
+    } else {
+        cl := win_call(W_GET_COMMAND_LINE, 0, 0, 0, 0, 0, 0)
+        n := host_strlen(cl)
+        argv = alloc((n / 2 + 2) * 8)
+        buf := alloc(n + 2)
+        $i := 0
+        $o := 0
+        while true {
+            while i < n && (rt_load(cl + i, 1) == 32 || rt_load(cl + i, 1) == 9) {
+                i += 1
+            }
+            if i >= n {
+                <-
+            }
+            rt_store(argv + argc * 8, 8, buf + o)
+            argc += 1
+            $quoted := false
+            while i < n {
+                c := rt_load(cl + i, 1)
+                if !quoted && (c == 32 || c == 9) {
+                    <-
+                }
+                if c == 92 {
+                    $nb := 0
+                    while i < n && rt_load(cl + i, 1) == 92 {
+                        nb += 1
+                        i += 1
+                    }
+                    $lit := nb
+                    if i < n && rt_load(cl + i, 1) == 34 {
+                        lit = nb / 2
+                    }
+                    for j in 0:lit {
+                        rt_store(buf + o, 1, 92)
+                        o += 1
+                    }
+                    if i < n && rt_load(cl + i, 1) == 34 && nb % 2 == 1 {
+                        rt_store(buf + o, 1, 34)
+                        o += 1
+                        i += 1
+                    }
+                    ->
+                }
+                if c == 34 {
+                    if quoted && i + 1 < n && rt_load(cl + i + 1, 1) == 34 {
+                        rt_store(buf + o, 1, 34)
+                        o += 1
+                        i += 2
+                        ->
+                    }
+                    quoted = !quoted
+                    i += 1
+                    ->
+                }
+                rt_store(buf + o, 1, c)
+                o += 1
+                i += 1
+            }
+            rt_store(buf + o, 1, 0)
+            o += 1
+        }
     }
     set_gword(G_ARGC, argc)
     if mt {
@@ -525,9 +621,6 @@ fn win_init_args() {
         spin_unlock(G_IO_LOCK)
     } else {
         set_gword(G_ARGV, argv)
-    }
-    if cl_tmp != 0 {
-        free(cl_tmp)
     }
 }
 
@@ -1228,6 +1321,31 @@ fn win_fn_cstr(dst int, cap int, desc int) bool {
 }
 
 // Address of export name of dll, loaded on first use; 0 if unavailable.
+// Raw C-string variant lets win_init_args avoid string drops (free_owned) on startup.
+fn win_fn_cstr_raw(slot int, dllz int, namez int) int {
+    at := rt_globals() + (G_WIN_FN + slot) * 8
+    $f := 0
+    if rt_mt_active() {
+        f = atomic_load(c_ptr(at))
+    } else {
+        f = rt_load(at, 8)
+    }
+    if f != 0 {
+        << f
+    }
+    h := win_call(W_LOAD_LIBRARY, dllz, 0, 0, 0, 0, 0)
+    if h == 0 {
+        << 0
+    }
+    f = win_call(W_GET_PROC_ADDRESS, h, namez, 0, 0, 0, 0)
+    if rt_mt_active() {
+        atomic_store(c_ptr(at), f)
+    } else {
+        rt_store(at, 8, f)
+    }
+    << f
+}
+
 fn win_fn(slot int, dll string, name string) int {
     at := rt_globals() + (G_WIN_FN + slot) * 8
     $f := 0
@@ -1243,21 +1361,11 @@ fn win_fn(slot int, dll string, name string) int {
     if !win_fn_cstr(rt_addr(&dll_buf), 128, rt_addr(&dll)) {
         << 0
     }
-    h := win_call(W_LOAD_LIBRARY, rt_addr(&dll_buf), 0, 0, 0, 0, 0)
-    if h == 0 {
-        << 0
-    }
     name_buf := [16]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     if !win_fn_cstr(rt_addr(&name_buf), 128, rt_addr(&name)) {
         << 0
     }
-    f = win_call(W_GET_PROC_ADDRESS, h, rt_addr(&name_buf), 0, 0, 0, 0)
-    if rt_mt_active() {
-        atomic_store(c_ptr(at), f)
-    } else {
-        rt_store(at, 8, f)
-    }
-    << f
+    << win_fn_cstr_raw(slot, rt_addr(&dll_buf), rt_addr(&name_buf))
 }
 
 // Calls function pointer f with six arguments (stack-local, thread-safe).

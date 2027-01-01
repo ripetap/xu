@@ -395,7 +395,7 @@ fn unroll_emit_loop(f $&mir.MFn, lp &mir.LoopInfo, spec &UnrollSpec, fwds &[]Unr
             h_val = spec.hi.v1
         } else {
             h_val = lp_emit_inv(f, g, &spec.hi, line)
-            $lo_bound := -4611686018427387904
+            $lo_bound := -2147483648
             if iv_starts_zero && !spec.is_down && !spec.is_ne && !spec.hv_side_is_c {
                 lo_bound = 0
             }
