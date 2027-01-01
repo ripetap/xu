@@ -232,6 +232,11 @@ fn run_setup_inspect(args []string) int {
         j.push_str("\"file_count\":" + str(m.file_count) + ",")
         j.push_str("\"icon_len\":" + str(env.icon_len) + ",")
         j.push_str("\"sha256\":\"" + pkg_json_esc(&m.payload_sha256) + "\",")
+        if m.shared_assets_id.len > 0 || m.shared_assets_version.len > 0 {
+            j.push_str("\"shared_assets_id\":\"" + pkg_json_esc(&m.shared_assets_id) + "\",")
+            j.push_str("\"shared_assets_version\":\"" + pkg_json_esc(&m.shared_assets_version) + "\",")
+            j.push_str("\"shared_assets_url\":\"" + pkg_json_esc(&m.shared_assets_url) + "\",")
+        }
         j.push_str("\"verify\":\"" + pkg_json_esc(&v_status) + "\"")
         j.push_str("}")
         println(j)
@@ -259,6 +264,9 @@ fn run_setup_inspect(args []string) int {
             println("Env:         " + strings.join(ek, ", "))
         }
         println("SHA-256:     " + m.payload_sha256)
+        if m.shared_assets_id.len > 0 || m.shared_assets_version.len > 0 {
+            println("Shared:      " + m.shared_assets_id + " >= " + m.shared_assets_version + " (" + m.shared_assets_url + ")")
+        }
         if m.created_by.len > 0 { println("Created by:  " + m.created_by) }
         if verify { println("Verify:      " + v_status) }
     }

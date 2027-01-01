@@ -1,0 +1,301 @@
+@internal/setuppkg
+
+#encoding/xun
+#internal/sdk
+#os
+#path/filepath
+#strings
+#time
+
+fn sa_parse_int(s &string) int {
+    t := strings.trim_space(s)
+    $v := 0
+    for i in 0:t.len {
+        c := t[i] & 255
+        if c < 48 || c > 57 { <- }
+        v = v * 10 + (c - 48)
+    }
+    << v
+}
+
+fn sa_semver_triplet(v &string, out_maj $&int, out_min $&int, out_pat $&int) {
+    *out_maj = 0
+    *out_min = 0
+    *out_pat = 0
+    $s := strings.trim_space(v)
+    if s.len > 0 && ((s[0] & 255) == 118 || (s[0] & 255) == 86) {
+        s = s[1:s.len]
+    }
+    dash := strings.index_of(&s, "-")
+    if dash >= 0 { s = s[0:dash] }
+    plus := strings.index_of(&s, "+")
+    if plus >= 0 { s = s[0:plus] }
+    parts := strings.split(&s, ".")
+    if parts.len > 0 { *out_maj = sa_parse_int(&parts[0]) }
+    if parts.len > 1 { *out_min = sa_parse_int(&parts[1]) }
+    if parts.len > 2 { *out_pat = sa_parse_int(&parts[2]) }
+}
+
+pub fn compare_semver(a &string, b &string) int {
+    $am := 0
+    $an := 0
+    $ap := 0
+    $bm := 0
+    $bn := 0
+    $bp := 0
+    sa_semver_triplet(a, $&am, $&an, $&ap)
+    sa_semver_triplet(b, $&bm, $&bn, $&bp)
+    if am != bm {
+        if am < bm { << -1 }
+        << 1
+    }
+    if an != bn {
+        if an < bn { << -1 }
+        << 1
+    }
+    if ap != bp {
+        if ap < bp { << -1 }
+        << 1
+    }
+    << 0
+}
+
+pub fn default_shared_assets_dir(all_users bool) string {
+    env := strings.trim_space(&os.getenv("XU_ASSETS_DIR"))
+    if env.len > 0 { << expand_prefix(&env) }
+    os_code := xu_target_os()
+    home := os.home_dir()
+    if os_code == 0 {
+        if all_users { << "/Library/Application Support/Xu/assets" }
+        if home.len > 0 { << home + "/Library/Application Support/Xu/assets" }
+        << "/Library/Application Support/Xu/assets"
+    }
+    if os_code == 2 {
+        if all_users {
+            $pd := os.getenv("ProgramData")
+            if pd.len == 0 { pd = "C:\\ProgramData" }
+            << pd + "\\Xu\\assets"
+        }
+        $local := os.getenv("LOCALAPPDATA")
+        if local.len == 0 {
+            $up := os.getenv("USERPROFILE")
+            if up.len == 0 { up = home + "" }
+            if up.len > 0 { local = up + "\\AppData\\Local" }
+            else { local = "C:\\Users\\Default\\AppData\\Local" }
+        }
+        << local + "\\Xu\\assets"
+    }
+    if all_users { << "/usr/share/xu/assets" }
+    xdg := strings.trim_space(&os.getenv("XDG_DATA_HOME"))
+    if xdg.len > 0 { << xdg + "/xu/assets" }
+    if home.len > 0 { << home + "/.local/share/xu/assets" }
+    << "/usr/share/xu/assets"
+}
+
+pub fn windows_path_needs_admin(path &string) bool {
+    if xu_target_os() != 2 || path.len == 0 { << false }
+    vars := ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "ProgramData", "SystemRoot"]
+    for i in 0:vars.len {
+        base := strings.trim_space(&os.getenv(vars[i]))
+        if base.len > 0 && path_within(base, *path + "") {
+            << true
+        }
+    }
+    << false
+}
+
+pub fn default_system_config_path() string {
+    env := strings.trim_space(&os.getenv("XU_SYSTEM_CONFIG"))
+    if env.len > 0 { << expand_prefix(&env) }
+    os_code := xu_target_os()
+    home := os.home_dir()
+    if os_code == 2 {
+        $ad := os.getenv("APPDATA")
+        if ad.len == 0 {
+            $up := os.getenv("USERPROFILE")
+            if up.len == 0 { up = home + "" }
+            if up.len > 0 { ad = up + "\\AppData\\Roaming" }
+            else { ad = "C:\\Users\\Default\\AppData\\Roaming" }
+        }
+        << ad + "\\Xu\\system.xun"
+    }
+    xdg := strings.trim_space(&os.getenv("XDG_CONFIG_HOME"))
+    if xdg.len > 0 { << xdg + "/xu/system.xun" }
+    if home.len > 0 { << home + "/.config/xu/system.xun" }
+    << "/tmp/xu/system.xun"
+}
+
+pub fn is_shared_assets_satisfied(dir &string, want_id &string, want_ver &string) bool {
+    mf_path := *dir + "/manifest.xun"
+    if !path_exists(&mf_path) { << false }
+    raw := read_file_quiet(&mf_path)
+    if raw.len == 0 { << false }
+    doc := xun.parse(&raw) >>> (err) {
+        _ := err
+        << false
+    }
+    root := doc.root()
+    if !doc.is_dict(root) { << false }
+    n_id := doc.get(root, "id")
+    $got_id := ""
+    if n_id >= 0 { got_id = doc.as_str(n_id) }
+    if want_id.len > 0 && got_id != *want_id { << false }
+    n_ver := doc.get(root, "version")
+    $got_ver := ""
+    if n_ver >= 0 { got_ver = doc.as_str(n_ver) }
+    if got_ver.len == 0 { << false }
+    if want_ver.len > 0 && compare_semver(&got_ver, want_ver) < 0 { << false }
+
+    req := ["fonts/font.ttf", "fonts/mono.ttf", "fonts/cjk.ttf", "fonts/icons.ttf"]
+    for i in 0:req.len {
+        fp := *dir + "/" + req[i]
+        info := os_stat(fp) >>> (err) {
+            _ := err
+            << false
+        }
+        if info.size <= 64 { << false }
+    }
+    << true
+}
+
+fn seed_system_config_if_missing(assets_dir &string) {
+    cfg_path := default_system_config_path()
+    cfg_dir := filepath.dir(&cfg_path)
+    _ := mkdir_all(&cfg_dir)
+    if !path_exists(&cfg_path) {
+        src_sys := *assets_dir + "/defaults/system.xun"
+        if path_exists(&src_sys) {
+            data := read_file_quiet(&src_sys)
+            if data.len > 0 {
+                _ := write_file_ok(&cfg_path, &data)
+                println("[INFO] Seeded unified system config: " + cfg_path)
+            }
+        }
+    }
+    wc_path := cfg_dir + "/window_controls.conf"
+    if !path_exists(&wc_path) {
+        src_wc := *assets_dir + "/defaults/window_controls.conf"
+        if path_exists(&src_wc) {
+            data := read_file_quiet(&src_wc)
+            if data.len > 0 {
+                _ := write_file_ok(&wc_path, &data)
+            }
+        }
+    }
+    store_path := cfg_dir + "/store.xun"
+    if !path_exists(&store_path) {
+        src_store := *assets_dir + "/defaults/store.xun"
+        if path_exists(&src_store) {
+            data := read_file_quiet(&src_store)
+            if data.len > 0 {
+                _ := write_file_ok(&store_path, &data)
+                println("[INFO] Seeded store config: " + store_path)
+            }
+        }
+    }
+}
+
+fn download_shared_assets_bytes(url &string, err_out $&string) string {
+    $eff := *url + ""
+    mirror := strings.trim_space(&os.getenv("XU_ASSETS_MIRROR"))
+    if mirror.len > 0 { eff = mirror }
+    if strings.has_prefix(&eff, "file://") {
+        local_path := eff[7:eff.len]
+        data := os.read(local_path + "") >>> (err) {
+            *err_out = "cannot read local shared assets archive " + local_path + ": " + err.msg()
+            << ""
+        }
+        << data
+    }
+    if eff.len == 0 {
+        *err_out = "missing shared assets download URL"
+        << ""
+    }
+    data := sdk.get(eff + "", 60 * time.second()) >>> (err) {
+        *err_out = "failed to download shared assets from " + eff + ": " + err.msg()
+        << ""
+    }
+    << data
+}
+
+fn install_shared_assets_to_dir(data &string, comp &string, sha &string, dest &string, err_out $&string) bool {
+    parent := filepath.dir(dest)
+    os.mkdir_all(parent + "") >>> (err) {
+        *err_out = "cannot create shared assets parent directory " + parent + ": " + err.msg()
+        << false
+    }
+    stage := os.mkdir_temp(parent + "", ".assets-stage-") >>> (err) {
+        *err_out = "cannot create shared assets staging directory: " + err.msg()
+        << false
+    }
+    _ := verify_and_extract(data, comp, &stage, sha) >>> (err) {
+        remove_all_quiet(&stage)
+        *err_out = "shared assets verification/extraction failed: " + err.msg()
+        << false
+    }
+    backup := parent + "/.assets-backup-tmp"
+    remove_all_quiet(&backup)
+    commit_install(&stage, dest, &backup) >>> (err) {
+        remove_all_quiet(&stage)
+        *err_out = "failed to commit shared assets to " + *dest + ": " + err.msg()
+        << false
+    }
+    remove_all_quiet(&backup)
+    << true
+}
+
+pub fn ensure_shared_assets(m &Manifest, all_users bool, report Reporter) int {
+    if m.shared_assets_url.len == 0 && m.shared_assets_version.len == 0 {
+        << 0
+    }
+    if os.getenv("XU_SETUP_SKIP_ASSETS") == "1" {
+        println("[INFO] Skipping shared assets check (XU_SETUP_SKIP_ASSETS=1).")
+        << 0
+    }
+    dest := default_shared_assets_dir(all_users)
+    if is_shared_assets_satisfied(&dest, &m.shared_assets_id, &m.shared_assets_version) {
+        println("[INFO] Shared assets already installed (v>=" + m.shared_assets_version + ") at " + dest + ", skipping download.")
+        seed_system_config_if_missing(&dest)
+        << 0
+    }
+    alt := default_shared_assets_dir(!all_users)
+    if alt != dest && is_shared_assets_satisfied(&alt, &m.shared_assets_id, &m.shared_assets_version) {
+        println("[INFO] Shared assets already installed (v>=" + m.shared_assets_version + ") at " + alt + ", skipping download.")
+        seed_system_config_if_missing(&alt)
+        << 0
+    }
+
+    report.send(90, "Fetching shared assets " + m.shared_assets_id + " v" + m.shared_assets_version + "...")
+    $dl_err := ""
+    data := download_shared_assets_bytes(&m.shared_assets_url, $&dl_err)
+    if dl_err.len > 0 || data.len == 0 {
+        eprintln("[WARN] " + dl_err)
+        eprintln("[WARN] Continuing without shared assets; run 'assets update' later to install.")
+        << 0
+    }
+
+    $comp := m.shared_assets_compression + ""
+    if comp.len == 0 { comp = "gzip" }
+    $inst_err := ""
+    if install_shared_assets_to_dir(&data, &comp, &m.shared_assets_sha256, &dest, $&inst_err) {
+        println("[INFO] Installed shared assets " + m.shared_assets_id + " v" + m.shared_assets_version + " to " + dest)
+        seed_system_config_if_missing(&dest)
+        << 0
+    }
+    if all_users {
+        user_dest := default_shared_assets_dir(false)
+        if user_dest != dest {
+            eprintln("[WARN] System shared assets path not writable (" + inst_err + "); falling back to user directory: " + user_dest)
+            $user_err := ""
+            if install_shared_assets_to_dir(&data, &comp, &m.shared_assets_sha256, &user_dest, $&user_err) {
+                println("[INFO] Installed shared assets " + m.shared_assets_id + " v" + m.shared_assets_version + " to " + user_dest)
+                seed_system_config_if_missing(&user_dest)
+                << 0
+            }
+            inst_err = user_err
+        }
+    }
+    eprintln("[WARN] " + inst_err)
+    eprintln("[WARN] Continuing; run 'assets update' later to install.")
+    << 0
+}

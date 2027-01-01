@@ -755,6 +755,9 @@ fn main() int {
                 << 1
             }
         }
+        if is_windows && !scope_explicit && custom_prefix.len > 0 && setuppkg.windows_path_needs_admin(&pkg_target) {
+            all_users = true
+        }
         if do_uninstall {
             << setuppkg.execute_uninstall(&pkg_env, pkg_target, modify_env, do_shortcuts, dry_run)
         }

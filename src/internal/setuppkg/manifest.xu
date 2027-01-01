@@ -51,6 +51,11 @@ pub struct Manifest {
     pub prefix_linux string
     pub prefix_windows_user string
     pub prefix_windows_system string
+    pub shared_assets_id string
+    pub shared_assets_version string
+    pub shared_assets_url string
+    pub shared_assets_sha256 string
+    pub shared_assets_compression string
     pub payload_sha256 string
     pub payload_raw_size int
     pub payload_compressed_size int
@@ -107,6 +112,11 @@ pub fn empty_manifest() Manifest {
         prefix_linux: "",
         prefix_windows_user: "",
         prefix_windows_system: "",
+        shared_assets_id: "",
+        shared_assets_version: "",
+        shared_assets_url: "",
+        shared_assets_sha256: "",
+        shared_assets_compression: "",
         payload_sha256: "",
         payload_raw_size: 0,
         payload_compressed_size: 0,
@@ -176,6 +186,11 @@ pub fn clone_manifest(m &Manifest) Manifest {
         prefix_linux: m.prefix_linux + "",
         prefix_windows_user: m.prefix_windows_user + "",
         prefix_windows_system: m.prefix_windows_system + "",
+        shared_assets_id: m.shared_assets_id + "",
+        shared_assets_version: m.shared_assets_version + "",
+        shared_assets_url: m.shared_assets_url + "",
+        shared_assets_sha256: m.shared_assets_sha256 + "",
+        shared_assets_compression: m.shared_assets_compression + "",
         payload_sha256: m.payload_sha256 + "",
         payload_raw_size: m.payload_raw_size,
         payload_compressed_size: m.payload_compressed_size,
@@ -594,6 +609,32 @@ pub fn parse_manifest(text &string) Manifest {
         if nws >= 0 { m.prefix_windows_system = doc.as_str(nws) }
     }
 
+    n_sa := doc.get(root, "shared_assets")
+    if n_sa >= 0 && doc.is_dict(n_sa) {
+        nsa_id := doc.get(n_sa, "id")
+        if nsa_id >= 0 { m.shared_assets_id = doc.as_str(nsa_id) }
+        nsa_ver := doc.get(n_sa, "version")
+        if nsa_ver >= 0 { m.shared_assets_version = doc.as_str(nsa_ver) }
+        nsa_url := doc.get(n_sa, "url")
+        if nsa_url >= 0 { m.shared_assets_url = doc.as_str(nsa_url) }
+        nsa_sha := doc.get(n_sa, "sha256")
+        if nsa_sha >= 0 { m.shared_assets_sha256 = doc.as_str(nsa_sha) }
+        nsa_cmp := doc.get(n_sa, "compression")
+        if nsa_cmp >= 0 { m.shared_assets_compression = doc.as_str(nsa_cmp) }
+        if m.shared_assets_id.len == 0 && (m.shared_assets_url.len > 0 || m.shared_assets_version.len > 0) {
+            m.shared_assets_id = "org.xulang.assets"
+        }
+        if m.shared_assets_compression.len == 0 && m.shared_assets_url.len > 0 {
+            if strings.has_suffix(&m.shared_assets_url, ".tar.zst") || strings.has_suffix(&m.shared_assets_url, ".zst") {
+                m.shared_assets_compression = "zstd"
+            } else if strings.has_suffix(&m.shared_assets_url, ".zip") {
+                m.shared_assets_compression = "zip"
+            } else {
+                m.shared_assets_compression = "gzip"
+            }
+        }
+    }
+
     n_sha := doc.get(root, "payload_sha256")
     if n_sha >= 0 { m.payload_sha256 = doc.as_str(n_sha) }
     n_raw := doc.get(root, "payload_raw_size")
@@ -653,6 +694,14 @@ pub fn encode_manifest(m &Manifest) string {
         if m.prefix_linux.len > 0 { doc.add_str(pd, "linux", m.prefix_linux + "") }
         if m.prefix_windows_user.len > 0 { doc.add_str(pd, "windows_user", m.prefix_windows_user + "") }
         if m.prefix_windows_system.len > 0 { doc.add_str(pd, "windows_system", m.prefix_windows_system + "") }
+    }
+    if m.shared_assets_id.len > 0 || m.shared_assets_url.len > 0 || m.shared_assets_version.len > 0 {
+        sd := doc.add_dict(root, "shared_assets")
+        if m.shared_assets_id.len > 0 { doc.add_str(sd, "id", m.shared_assets_id + "") }
+        if m.shared_assets_version.len > 0 { doc.add_str(sd, "version", m.shared_assets_version + "") }
+        if m.shared_assets_url.len > 0 { doc.add_str(sd, "url", m.shared_assets_url + "") }
+        if m.shared_assets_sha256.len > 0 { doc.add_str(sd, "sha256", m.shared_assets_sha256 + "") }
+        if m.shared_assets_compression.len > 0 { doc.add_str(sd, "compression", m.shared_assets_compression + "") }
     }
     if m.payload_sha256.len > 0 { doc.add_str(root, "payload_sha256", m.payload_sha256 + "") }
     if m.payload_raw_size > 0 { doc.add_int(root, "payload_raw_size", m.payload_raw_size) }

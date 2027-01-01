@@ -35,6 +35,24 @@ static BOOL xu_setup_quote(wchar_t *out, size_t *used, const wchar_t *arg) {
     return TRUE;
 }
 
+static BOOL xu_setup_prefix_needs_admin(const wchar_t *prefix) {
+    if (!prefix || !*prefix) return FALSE;
+    static const wchar_t *const vars[] = {
+        L"ProgramFiles", L"ProgramW6432", L"ProgramFiles(x86)", L"ProgramData", L"SystemRoot"
+    };
+    wchar_t base[1024];
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
+        DWORD n = GetEnvironmentVariableW(vars[i], base, 1024);
+        if (n == 0 || n >= 1024) continue;
+        while (n > 3 && (base[n - 1] == L'\\' || base[n - 1] == L'/')) base[--n] = 0;
+        if (_wcsnicmp(prefix, base, n) == 0) {
+            wchar_t next = prefix[n];
+            if (next == 0 || next == L'\\' || next == L'/') return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 /* -1 continues into Xu. Other results are the launcher exit status. */
 static int xu_setup_startup(void) {
     int count = 0;
@@ -45,15 +63,24 @@ static int xu_setup_startup(void) {
         LocalFree(args);
         return -1;
     }
-    BOOL all_users = FALSE, launch_only = FALSE, help = FALSE;
+    BOOL all_users = FALSE, current_user_explicit = FALSE, launch_only = FALSE, help = FALSE;
+    const wchar_t *custom_prefix = NULL;
     for (int i = 1; i < count; ++i) {
         /* Values are data, including a prefix literally named '--all-users'. */
-        if ((!wcscmp(args[i], L"--prefix") || !wcscmp(args[i], L"-p") ||
-             !wcscmp(args[i], L"--version")) && i + 1 < count) { ++i; continue; }
-        if (!wcscmp(args[i], L"--all-users")) all_users = TRUE;
-        if (!wcscmp(args[i], L"--current-user")) all_users = FALSE;
+        if ((!wcscmp(args[i], L"--prefix") || !wcscmp(args[i], L"-p")) && i + 1 < count) {
+            custom_prefix = args[++i];
+            continue;
+        }
+        if (!wcsncmp(args[i], L"--prefix=", 9)) { custom_prefix = args[i] + 9; continue; }
+        if (!wcsncmp(args[i], L"-p=", 3)) { custom_prefix = args[i] + 3; continue; }
+        if (!wcscmp(args[i], L"--version") && i + 1 < count) { ++i; continue; }
+        if (!wcscmp(args[i], L"--all-users")) { all_users = TRUE; current_user_explicit = FALSE; }
+        if (!wcscmp(args[i], L"--current-user")) { all_users = FALSE; current_user_explicit = TRUE; }
         if (!wcscmp(args[i], L"--elevate-ui")) launch_only = TRUE;
         if (!wcscmp(args[i], L"--help") || !wcscmp(args[i], L"-h") || !wcscmp(args[i], L"/?")) help = TRUE;
+    }
+    if (!all_users && !current_user_explicit && custom_prefix && xu_setup_prefix_needs_admin(custom_prefix)) {
+        all_users = TRUE;
     }
     BOOL elevated = xu_setup_is_elevated();
     SetEnvironmentVariableW(L"XU_SETUP_ELEVATED", elevated ? L"1" : L"0");

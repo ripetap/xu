@@ -133,17 +133,21 @@ pub fn execute_install_reported(env &Envelope, self_exe string, target_dir strin
         << 1
     }
 
+    $admin_hint := ""
+    if xu_target_os() == 2 && (all_users || windows_path_needs_admin(&target_dir)) && os.getenv("XU_SETUP_ELEVATED") != "1" {
+        admin_hint = " (Administrator privileges required for this directory; run as Administrator, use --all-users, or choose a per-user directory such as %LOCALAPPDATA%)"
+    }
     os.mkdir_all(parent + "") >>> (err) {
-        *status = "Cannot create parent directory " + parent + ": " + err.msg()
+        *status = "Cannot create parent directory " + parent + ": " + err.msg() + admin_hint
         << 1
     }
     stage := os.mkdir_temp(parent + "", ".xu-setup-stage-") >>> (err) {
-        *status = "Cannot create staging directory: " + err.msg()
+        *status = "Cannot create staging directory: " + err.msg() + admin_hint
         << 1
     }
     backup_dir := os.mkdir_temp(parent, ".xu-setup-backup-") >>> (err) {
         remove_all_quiet(&stage)
-        *status = "Cannot create backup directory: " + err.msg()
+        *status = "Cannot create backup directory: " + err.msg() + admin_hint
         << 1
     }
     backup := backup_dir + "/previous"
@@ -188,7 +192,7 @@ pub fn execute_install_reported(env &Envelope, self_exe string, target_dir strin
     commit_install(&stage, &target_dir, &backup) >>> (err) {
         remove_all_quiet(&stage)
         if !had_target || !path_exists(&backup) { remove_all_quiet(&backup_dir) }
-        *status = "Installation failed: " + err.msg()
+        *status = "Installation failed: " + err.msg() + admin_hint
         << 1
     }
 
@@ -243,6 +247,12 @@ pub fn execute_install_reported(env &Envelope, self_exe string, target_dir strin
     write_installed_ledger(&target_dir, &ledger) >>> (err) {
         *status = "Installed files, but failed to write install ledger: " + err.msg()
         << 1
+    }
+
+    if m.shared_assets_url.len > 0 || m.shared_assets_version.len > 0 {
+        _ := ensure_shared_assets(m, all_users, report)
+    } else if path_exists(&(target_dir + "/defaults/system.xun")) {
+        seed_system_config_if_missing(&target_dir)
     }
 
     *progress = 100
@@ -317,10 +327,19 @@ pub fn print_dry_run(env &Envelope, target_dir &string, modify_env bool, do_shor
         println("  bins:        " + strings.join(bcopy, ", "))
     }
     if m.payload_sha256.len > 0 { println("  sha256:      " + m.payload_sha256) }
+    if m.shared_assets_url.len > 0 || m.shared_assets_version.len > 0 {
+        sa_dir := default_shared_assets_dir(all_users)
+        $sa_state := "will download"
+        if is_shared_assets_satisfied(&sa_dir, &m.shared_assets_id, &m.shared_assets_version) {
+            sa_state = "installed"
+        }
+        println("  shared_assets: " + m.shared_assets_id + " >= " + m.shared_assets_version + " [" + sa_state + "]")
+    }
 }
 
 pub fn install_worker(env Envelope, target string, self_exe string, notices chan Notice, all_users bool, modify_env bool, do_shortcuts bool) {
-    if xu_target_os() == 2 && all_users && os.getenv("XU_UI_PACK") == "1" && os.getenv("XU_SETUP_ELEVATED") != "1" {
+    needs_admin := all_users || windows_path_needs_admin(&target)
+    if xu_target_os() == 2 && needs_admin && os.getenv("XU_UI_PACK") == "1" && os.getenv("XU_SETUP_ELEVATED") != "1" {
         notices <- Notice{percent: 10, status: "Waiting for administrator approval...", finished: false, code: 0}
         $command := exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target)
         if !modify_env && !do_shortcuts {
