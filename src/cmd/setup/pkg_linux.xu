@@ -1,0 +1,1480 @@
+@main
+
+#archive/tar
+#compress/gzip
+#crypto/md5
+#crypto/sha1
+#crypto/sha256
+#errors
+#internal/setuppkg
+#os
+#path/filepath
+#strings
+
+// Pure-Xu Linux native package builders & verifiers for Debian (.deb) and RPM v4 (.rpm).
+// Implements deb(5) / GNU ar, SVR4 newc CPIO (070701), and RPM v4 / LSB 5.0 §25 headers
+// without requiring dpkg-deb or rpmbuild on the host OS.
+
+const RPM_TYPE_INT16 = 3
+const RPM_TYPE_INT32 = 4
+const RPM_TYPE_STRING = 6
+const RPM_TYPE_BIN = 7
+const RPM_TYPE_STRING_ARRAY = 8
+const RPM_TYPE_I18NSTRING = 9
+
+const RPM_REGION_SIG = 62
+const RPM_REGION_IMMUTABLE = 63
+
+const RPMSENSE_LESS = 2
+const RPMSENSE_EQUAL = 8
+const RPMSENSE_RPMLIB = 16777216
+const PGPHASHALGO_SHA256 = 8
+
+const CPIO_NEWC_MAGIC = "070701"
+
+struct PkgLinuxArch {
+    deb_arch string
+    rpm_arch string
+    archnum int
+}
+
+struct PkgFhsEntry {
+    path string
+    kind int
+    mode int
+    body string
+    owned_dir bool
+}
+
+struct RpmTag {
+    tag int
+    typ int
+    count int
+    data string
+}
+
+struct RpmHeaderBuilder {
+    tags []RpmTag
+    store string
+}
+
+struct RpmParsedTag {
+    tag int
+    typ int
+    offset int
+    count int
+}
+
+struct RpmParsedHeader {
+    ok bool
+    end_off int
+    store string
+    tags []RpmParsedTag
+}
+
+pub struct LinuxPkgInspect {
+    pub format string
+    pub pkg_name string
+    pub version string
+    pub arch string
+    pub installed_bytes int
+    pub file_count int
+    pub recommends string
+    pub maintainer string
+    pub homepage string
+    pub description string
+    pub verify_status string
+    pub verify_ok bool
+}
+
+fn pkg_linux_arch_info(target &string) PkgLinuxArch {
+    if *target == "linux-x64" {
+        << PkgLinuxArch{deb_arch: "amd64", rpm_arch: "x86_64", archnum: 1}
+    }
+    if *target == "linux-arm64" {
+        << PkgLinuxArch{deb_arch: "arm64", rpm_arch: "aarch64", archnum: 19}
+    }
+    if *target == "linux-riscv64" {
+        << PkgLinuxArch{deb_arch: "riscv64", rpm_arch: "riscv64", archnum: 22}
+    }
+    if *target == "linux-loongarch64" {
+        << PkgLinuxArch{deb_arch: "loong64", rpm_arch: "loongarch64", archnum: 24}
+    }
+    >> errors.new("unsupported Linux target for deb/rpm: " + *target)
+}
+
+fn pkg_be16(out $&string, v int) {
+    out.push_byte((v >> 8) & 255)
+    out.push_byte(v & 255)
+}
+
+fn pkg_be32(out $&string, v int) {
+    out.push_byte((v >> 24) & 255)
+    out.push_byte((v >> 16) & 255)
+    out.push_byte((v >> 8) & 255)
+    out.push_byte(v & 255)
+}
+
+fn pkg_read_be16(s &string, off int) int {
+    if off < 0 || off + 2 > s.len { << 0 }
+    << ((s[off] & 255) << 8) | (s[off + 1] & 255)
+}
+
+fn pkg_read_be32(s &string, off int) int {
+    if off < 0 || off + 4 > s.len { << 0 }
+    << ((s[off] & 255) << 24) |
+       ((s[off + 1] & 255) << 16) |
+       ((s[off + 2] & 255) << 8) |
+       (s[off + 3] & 255)
+}
+
+fn pkg_hex8(v int) string {
+    hex := "0123456789abcdef"
+    $out := ""
+    $shift := 28
+    while shift >= 0 {
+        nib := (v >> shift) & 15
+        out.push_byte(hex[nib] & 255)
+        shift -= 4
+    }
+    << out
+}
+
+fn pkg_parse_hex_u(s &string, off int, width int) int {
+    if off < 0 || off + width > s.len { << -1 }
+    $val := 0
+    for i in 0:width {
+        c := s[off + i] & 255
+        $d := -1
+        if c >= 48 && c <= 57 { d = c - 48 }
+        else if c >= 97 && c <= 102 { d = c - 87 }
+        else if c >= 65 && c <= 70 { d = c - 55 }
+        if d < 0 { << -1 }
+        val = (val << 4) | d
+    }
+    << val
+}
+
+fn pkg_pad_right(s &string, width int, ch int) string {
+    $out := ""
+    $n := s.len
+    if n > width { n = width }
+    for i in 0:n { out.push_byte(s[i] & 255) }
+    for i in n:width { out.push_byte(ch & 255) }
+    << out
+}
+
+fn pkg_zero_bytes(count int) string {
+    $out := ""
+    for i in 0:count { out.push_byte(0) }
+    << out
+}
+
+fn pkg_align_len(n int, align int) int {
+    rem := n % align
+    if rem == 0 { << 0 }
+    << align - rem
+}
+
+fn pkg_single_line(s &string) string {
+    $out := ""
+    $prev_space := false
+    for i in 0:s.len {
+        $c := s[i] & 255
+        if c == 10 || c == 13 || c == 9 { c = 32 }
+        if c == 32 {
+            if out.len > 0 && !prev_space {
+                out.push_byte(32)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(c)
+            prev_space = false
+        }
+    }
+    while out.len > 0 && (out[out.len - 1] & 255) == 32 {
+        out = out[0:out.len - 1]
+    }
+    << out
+}
+
+fn pkg_strip_leading_v(ver &string) string {
+    $s := strings.trim_space(ver)
+    if s.len >= 2 && ((s[0] & 255) == 118 || (s[0] & 255) == 86) {
+        c1 := s[1] & 255
+        if c1 >= 48 && c1 <= 57 {
+            s = s[1:s.len]
+        }
+    }
+    if s.len == 0 { << "0.1.0" }
+    << s
+}
+
+fn pkg_sanitize_linux_pkg(raw &string) string {
+    low := strings.to_lower(raw)
+    $out := ""
+    for i in 0:low.len {
+        c := low[i] & 255
+        is_alnum := (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if is_alnum || c == 45 || c == 43 || c == 46 {
+            out.push_byte(c)
+        } else {
+            out.push_byte(45)
+        }
+    }
+    while out.len > 0 && ((out[0] & 255) == 45 || (out[0] & 255) == 43 || (out[0] & 255) == 46) {
+        out = out[1:out.len]
+    }
+    while out.len > 0 && (out[out.len - 1] & 255) == 45 {
+        out = out[0:out.len - 1]
+    }
+    if out.len == 0 { << "xu-app" }
+    c0 := out[0] & 255
+    if !((c0 >= 97 && c0 <= 122) || (c0 >= 48 && c0 <= 57)) {
+        out = "x-" + out
+    }
+    << out
+}
+
+fn pkg_resolve_linux_pkg_name(m &setuppkg.Manifest) string {
+    if m.linux_package.len > 0 {
+        << pkg_sanitize_linux_pkg(&m.linux_package)
+    }
+    slug := setuppkg.slugify(&m.name)
+    << pkg_sanitize_linux_pkg(&slug)
+}
+
+fn pkg_normalize_install_dir(raw &string, pkg_name &string) string {
+    sl := filepath.to_slash(raw)
+    $d := strings.trim_space(&sl)
+    while d.len > 1 && (d[d.len - 1] & 255) == 47 {
+        d = d[0:d.len - 1]
+    }
+    if d.len == 0 { << "/usr/lib/" + *pkg_name }
+    if (d[0] & 255) != 47 { d = "/" + d }
+    if d == "/" || d == "/usr" || d == "/usr/bin" || d == "/usr/lib" ||
+       d == "/usr/share" || d == "/usr/local" || d == "/usr/local/bin" ||
+       d == "/opt" || d == "/etc" || d == "/bin" || d == "/lib" {
+        >> errors.new("unsafe linux install_dir '" + d + "' (must be an app-specific subdirectory)")
+    }
+    parts := strings.split(&d, "/")
+    for i in 0:parts.len {
+        if parts[i] == ".." || parts[i] == "." {
+            >> errors.new("unsafe linux install_dir '" + d + "' (dot segments not allowed)")
+        }
+    }
+    << d
+}
+
+fn pkg_resolve_install_dir(m &setuppkg.Manifest, pkg_name &string) string {
+    if m.linux_install_dir.len > 0 {
+        << pkg_normalize_install_dir(&m.linux_install_dir, pkg_name) >>>
+    }
+    if m.prefix_linux.len > 0 &&
+       (strings.has_prefix(&m.prefix_linux, "/usr/") || strings.has_prefix(&m.prefix_linux, "/opt/")) {
+        << pkg_normalize_install_dir(&m.prefix_linux, pkg_name) >>>
+    }
+    << "/usr/lib/" + *pkg_name
+}
+
+fn pkg_resolve_maintainer(m &setuppkg.Manifest, pkg_name &string) string {
+    if m.maintainer.len > 0 { << pkg_single_line(&m.maintainer) }
+    if m.publisher.len > 0 {
+        p := pkg_single_line(&m.publisher)
+        if strings.contains(&p, "@") { << p }
+        << p + " <" + *pkg_name + "@localhost>"
+    }
+    << m.name + " Maintainers <" + *pkg_name + "@localhost>"
+}
+
+fn pkg_resolve_recommends(m &setuppkg.Manifest) string {
+    if m.linux_recommends.len > 0 { << pkg_single_line(&m.linux_recommends) }
+    if m.shared_assets_id == "org.xulang.assets" { << "xu-assets" }
+    << ""
+}
+
+fn pkg_resolve_license_name(m &setuppkg.Manifest) string {
+    if m.license_name.len > 0 { << pkg_single_line(&m.license_name) }
+    if strings.contains(&m.license_text, "MIT License") { << "MIT" }
+    if strings.contains(&m.license_text, "Apache License") && strings.contains(&m.license_text, "2.0") {
+        << "Apache-2.0"
+    }
+    << "Custom"
+}
+
+fn pkg_fhs_find(entries &[]PkgFhsEntry, path &string) int {
+    for i in 0:entries.len {
+        if entries[i].path == *path { << i }
+    }
+    << -1
+}
+
+fn pkg_fhs_add_dir(entries $&[]PkgFhsEntry, path &string, owned bool) {
+    if path.len == 0 || *path == "." || *path == "/" { << }
+    idx := pkg_fhs_find(entries, path)
+    if idx >= 0 {
+        if owned { entries[idx].owned_dir = true }
+        <<
+    }
+    entries.push(PkgFhsEntry{
+        path: path + "",
+        kind: PKG_ENTRY_DIR,
+        mode: 16877, // 0o040755
+        body: "",
+        owned_dir: owned
+    })
+}
+
+fn pkg_fhs_ensure_parents(entries $&[]PkgFhsEntry, rel_path &string, owned_prefix &string) {
+    parts := strings.split(rel_path, "/")
+    if parts.len <= 1 { << }
+    $cur := ""
+    for i in 0:(parts.len - 1) {
+        if parts[i].len == 0 { -> }
+        if cur.len > 0 { cur.push_byte(47) }
+        cur.push_str(parts[i])
+        $owned := false
+        if owned_prefix.len > 0 {
+            pref_slash := *owned_prefix + "/"
+            if cur == *owned_prefix || strings.has_prefix(&cur, pref_slash) {
+                owned = true
+            }
+        }
+        pkg_fhs_add_dir(entries, &cur, owned)
+    }
+}
+
+fn pkg_fhs_put_entry(entries $&[]PkgFhsEntry, e PkgFhsEntry) {
+    idx := pkg_fhs_find(entries, &e.path)
+    if idx >= 0 {
+        entries[idx].kind = e.kind
+        entries[idx].mode = e.mode
+        entries[idx].body = e.body + ""
+        entries[idx].owned_dir = e.owned_dir
+        <<
+    }
+    entries.push(PkgFhsEntry{
+        path: e.path + "",
+        kind: e.kind,
+        mode: e.mode,
+        body: e.body + "",
+        owned_dir: e.owned_dir
+    })
+}
+
+fn pkg_fhs_sort(entries $&[]PkgFhsEntry) {
+    if entries.len <= 1 { << }
+    for i in 1:entries.len {
+        $j := i
+        while j > 0 {
+            jm1 := j - 1
+            if !pkg_str_gt(&entries[jm1].path, &entries[j].path) { <- }
+            tmp := entries[jm1]
+            entries[jm1] = entries[j]
+            entries[j] = tmp
+            j -= 1
+        }
+    }
+}
+
+fn pkg_is_listed_bin(bins &[]string, rel &string) bool {
+    for i in 0:bins.len {
+        b := setuppkg.clean_rel_path(&bins[i])
+        if b == *rel { << true }
+    }
+    << false
+}
+
+fn pkg_has_non_exe_sibling(items &[]PkgStagedItem, rel &string) bool {
+    if !strings.has_suffix(rel, ".exe") { << false }
+    stem := (*rel)[0:(rel.len - 4)]
+    for i in 0:items.len {
+        if items[i].rel == stem { << true }
+    }
+    << false
+}
+
+fn pkg_linux_build_fhs_entries(m &setuppkg.Manifest, items &[]PkgStagedItem, icon_bytes &string, pkg_name &string, install_dir &string) []PkgFhsEntry {
+    $entries := []PkgFhsEntry{}
+    inst_rel := (*install_dir)[1:install_dir.len]
+    empty_pref := ""
+    pkg_fhs_ensure_parents($&entries, &inst_rel, &inst_rel)
+    pkg_fhs_add_dir($&entries, &inst_rel, true)
+
+    for i in 0:items.len {
+        it := &items[i]
+        dst_rel := inst_rel + "/" + it.rel
+        if it.kind == PKG_ENTRY_DIR {
+            pkg_fhs_ensure_parents($&entries, &dst_rel, &inst_rel)
+            pkg_fhs_add_dir($&entries, &dst_rel, true)
+        } else if it.kind == PKG_ENTRY_SYMLINK {
+            pkg_fhs_ensure_parents($&entries, &dst_rel, &inst_rel)
+            pkg_fhs_put_entry($&entries, PkgFhsEntry{
+                path: dst_rel,
+                kind: PKG_ENTRY_SYMLINK,
+                mode: 41471, // 0o120777
+                body: it.linkname + "",
+                owned_dir: false
+            })
+        } else {
+            pkg_fhs_ensure_parents($&entries, &dst_rel, &inst_rel)
+            raw := os.read(it.abs_src + "") >>>
+            $fmode := 33188 // 0o100644
+            if (it.mode & 73) != 0 || pkg_is_listed_bin(&m.bins, &it.rel) {
+                fmode = 33261 // 0o100755
+            }
+            pkg_fhs_put_entry($&entries, PkgFhsEntry{
+                path: dst_rel,
+                kind: PKG_ENTRY_FILE,
+                mode: fmode,
+                body: raw,
+                owned_dir: false
+            })
+        }
+    }
+
+    // Create /usr/bin/<basename> symlinks for declared binaries.
+    $first_bin_base := ""
+    for i in 0:m.bins.len {
+        b_rel := setuppkg.clean_rel_path(&m.bins[i])
+        if b_rel.len == 0 || pkg_has_non_exe_sibling(items, &b_rel) { -> }
+        $target_rel := b_rel + ""
+        $b_base := filepath.base(&target_rel)
+        if strings.has_suffix(&b_base, ".exe") && b_base.len > 4 {
+            // Only drop .exe if an extensionless item is present in items.
+            no_exe := target_rel[0:(target_rel.len - 4)]
+            $found_plain := false
+            for k in 0:items.len {
+                if items[k].rel == no_exe {
+                    found_plain = true
+                    <-
+                }
+            }
+            if found_plain {
+                target_rel = no_exe
+                b_base = filepath.base(&target_rel)
+            }
+        }
+        link_path := "usr/bin/" + b_base
+        $link_target := "/" + inst_rel + "/" + target_rel
+        if strings.has_prefix(&inst_rel, "usr/") && inst_rel.len > 4 {
+            link_target = "../" + inst_rel[4:inst_rel.len] + "/" + target_rel
+        }
+        pkg_fhs_ensure_parents($&entries, &link_path, &empty_pref)
+        pkg_fhs_put_entry($&entries, PkgFhsEntry{
+            path: link_path,
+            kind: PKG_ENTRY_SYMLINK,
+            mode: 41471, // 0o120777
+            body: link_target,
+            owned_dir: false
+        })
+        if first_bin_base.len == 0 { first_bin_base = b_base }
+    }
+
+    // Desktop integration (.desktop + 256x256 PNG icon).
+    if m.shortcuts && first_bin_base.len > 0 {
+        safe_id := setuppkg.safe_filename_id(&m.id)
+        if icon_bytes.len > 0 {
+            ic_path := "usr/share/icons/hicolor/256x256/apps/" + safe_id + ".png"
+            pkg_fhs_ensure_parents($&entries, &ic_path, &empty_pref)
+            pkg_fhs_put_entry($&entries, PkgFhsEntry{
+                path: ic_path,
+                kind: PKG_ENTRY_FILE,
+                mode: 33188,
+                body: icon_bytes + "",
+                owned_dir: false
+            })
+        }
+        $cat := pkg_single_line(&m.app_category)
+        if cat.len == 0 { cat = "Utility" }
+        if !strings.has_suffix(&cat, ";") { cat = cat + ";" }
+        $desk := "[Desktop Entry]\n"
+        desk.push_str("Type=Application\n")
+        desk.push_str("Name=" + pkg_single_line(&m.name) + "\n")
+        desk.push_str("Comment=" + pkg_single_line(&m.description) + "\n")
+        desk.push_str("Exec=/usr/bin/" + first_bin_base + "\n")
+        if icon_bytes.len > 0 {
+            desk.push_str("Icon=" + safe_id + "\n")
+        }
+        if m.terminal { desk.push_str("Terminal=true\n") }
+        else { desk.push_str("Terminal=false\n") }
+        desk.push_str("Categories=" + cat + "\n")
+        dt_path := "usr/share/applications/" + safe_id + ".desktop"
+        pkg_fhs_ensure_parents($&entries, &dt_path, &empty_pref)
+        pkg_fhs_put_entry($&entries, PkgFhsEntry{
+            path: dt_path,
+            kind: PKG_ENTRY_FILE,
+            mode: 33188,
+            body: desk,
+            owned_dir: false
+        })
+    }
+
+    // Embedded license under /usr/share/doc/<pkg_name>/LICENSE.
+    if m.license_text.len > 0 {
+        doc_dir := "usr/share/doc/" + *pkg_name
+        pkg_fhs_ensure_parents($&entries, &doc_dir, &doc_dir)
+        pkg_fhs_add_dir($&entries, &doc_dir, true)
+        lic_path := doc_dir + "/LICENSE"
+        pkg_fhs_put_entry($&entries, PkgFhsEntry{
+            path: lic_path,
+            kind: PKG_ENTRY_FILE,
+            mode: 33188,
+            body: m.license_text + "",
+            owned_dir: false
+        })
+    }
+
+    pkg_fhs_sort($&entries)
+    << entries
+}
+
+fn pkg_write_root_tar_entry(tw $&tar.Writer, path &string, kind int, mode int, body &string) int {
+    $h := tar.new_header()
+    h.name = path + ""
+    h.mode = mode & 511
+    h.uid = 0
+    h.gid = 0
+    h.uname = "root"
+    h.gname = "root"
+    h.mtime = 0
+    h.format = tar.FORMAT_GNU
+    if kind == PKG_ENTRY_DIR {
+        if !strings.has_suffix(&h.name, "/") { h.name = h.name + "/" }
+        h.typeflag = tar.TYPE_DIR
+        h.size = 0
+        empty := ""
+        tw.write_header(&h, &empty) >>>
+    } else if kind == PKG_ENTRY_SYMLINK {
+        h.typeflag = tar.TYPE_SYMLINK
+        h.linkname = body + ""
+        h.size = 0
+        empty := ""
+        tw.write_header(&h, &empty) >>>
+    } else {
+        h.typeflag = tar.TYPE_REG
+        h.size = body.len
+        tw.write_header(&h, body) >>>
+    }
+    << 0
+}
+
+fn pkg_gzip_deterministic(src &string, level int) string {
+    lvl := pkg_clamp_level(level, 1, 9)
+    $gw := gzip.new_writer_level(lvl)
+    gw.mtime = 0
+    gw.os = gzip.OS_UNIX
+    _ := gw.write(src) >>>
+    _ := gw.close()
+    << gw.bytes()
+}
+
+fn pkg_write_ar_member(out $&string, name &string, data &string) {
+    out.push_str(pkg_pad_right(name, 16, 32))
+    out.push_str(pkg_pad_right(&"0", 12, 32))
+    out.push_str(pkg_pad_right(&"0", 6, 32))
+    out.push_str(pkg_pad_right(&"0", 6, 32))
+    out.push_str(pkg_pad_right(&"100644", 8, 32))
+    sz_s := str(data.len)
+    out.push_str(pkg_pad_right(&sz_s, 10, 32))
+    out.push_str("`\n")
+    out.push_str(data + "")
+    if (data.len % 2) == 1 { out.push_byte(10) }
+}
+
+fn pkg_write_file_atomic(out_path &string, data &string) int {
+    parent := filepath.dir(out_path)
+    if parent.len > 0 { os.mkdir_all(parent) >>> }
+    tmp_path := out_path + ".tmp-" + str(os.getpid())
+    setuppkg.remove_file_quiet(&tmp_path)
+    fd := os_open(tmp_path + "", os.O_CREATE) >>>
+    pkg_write_fd_all(fd, data) >>> (err) {
+        setuppkg.close_fd(fd)
+        setuppkg.remove_file_quiet(&tmp_path)
+        >> err
+    }
+    setuppkg.close_fd(fd)
+    os.chmod(tmp_path + "", 420) >>> (err) { << 0 }
+    setuppkg.remove_file_quiet(out_path)
+    os.rename(tmp_path + "", out_path + "") >>> (err) {
+        setuppkg.remove_file_quiet(&tmp_path)
+        >> err
+    }
+    << 0
+}
+
+fn pkg_deb_desc_body(raw &string, short_desc &string) string {
+    $lines := strings.split(raw, "\n")
+    $out := ""
+    $emitted := 0
+    for i in 0:lines.len {
+        line := strings.trim_right(&lines[i], "\r")
+        if line.len == 0 {
+            if emitted > 0 { out.push_str(" .\n") }
+        } else {
+            out.push_str(" " + line + "\n")
+            emitted += 1
+        }
+    }
+    if emitted == 0 {
+        out = " " + *short_desc + "\n"
+    }
+    << out
+}
+
+fn pkg_sum_fhs_stats(entries &[]PkgFhsEntry, raw_bytes_out $&int, file_count_out $&int) {
+    $total := 0
+    $cnt := 0
+    for i in 0:entries.len {
+        if entries[i].kind == PKG_ENTRY_FILE {
+            total += entries[i].body.len
+            cnt += 1
+        } else if entries[i].kind == PKG_ENTRY_SYMLINK {
+            cnt += 1
+        }
+    }
+    *raw_bytes_out = total
+    *file_count_out = cnt
+}
+
+fn pkg_write_linux_deb(m &setuppkg.Manifest, items &[]PkgStagedItem, icon_bytes &string, out_path &string, level int, raw_bytes_out $&int, file_count_out $&int, sha_out $&string) int {
+    arch := pkg_linux_arch_info(&m.target) >>>
+    pkg_name := pkg_resolve_linux_pkg_name(m)
+    install_dir := pkg_resolve_install_dir(m, &pkg_name) >>>
+    entries := pkg_linux_build_fhs_entries(m, items, icon_bytes, &pkg_name, &install_dir) >>>
+    deb_ver := pkg_strip_leading_v(&m.version)
+    $total_bytes := 0
+    $fcount := 0
+    pkg_sum_fhs_stats(&entries, $&total_bytes, $&fcount)
+    $installed_kb := (total_bytes + 1023) / 1024
+    if installed_kb < 1 { installed_kb = 1 }
+    recommends := pkg_resolve_recommends(m)
+    maintainer := pkg_resolve_maintainer(m, &pkg_name)
+    short_desc := pkg_single_line(&m.description)
+
+    $ctrl := "Package: " + pkg_name + "\n"
+    ctrl.push_str("Version: " + deb_ver + "\n")
+    ctrl.push_str("Section: utils\n")
+    ctrl.push_str("Priority: optional\n")
+    ctrl.push_str("Architecture: " + arch.deb_arch + "\n")
+    ctrl.push_str("Installed-Size: " + str(installed_kb) + "\n")
+    if recommends.len > 0 { ctrl.push_str("Recommends: " + recommends + "\n") }
+    ctrl.push_str("Maintainer: " + maintainer + "\n")
+    if m.homepage.len > 0 { ctrl.push_str("Homepage: " + pkg_single_line(&m.homepage) + "\n") }
+    ctrl.push_str("Description: " + short_desc + "\n")
+    ctrl.push_str(pkg_deb_desc_body(&m.description, &short_desc))
+
+    $md5sums := ""
+    for i in 0:entries.len {
+        if entries[i].kind == PKG_ENTRY_FILE {
+            md5sums.push_str(md5.sum(entries[i].body + "") + "  " + entries[i].path + "\n")
+        }
+    }
+
+    $ctrl_tw := tar.new_writer()
+    empty := ""
+    dot_root := "./"
+    dot_ctrl := "./control"
+    dot_md5 := "./md5sums"
+    pkg_write_root_tar_entry($&ctrl_tw, &dot_root, PKG_ENTRY_DIR, 493, &empty) >>>
+    pkg_write_root_tar_entry($&ctrl_tw, &dot_ctrl, PKG_ENTRY_FILE, 420, &ctrl) >>>
+    pkg_write_root_tar_entry($&ctrl_tw, &dot_md5, PKG_ENTRY_FILE, 420, &md5sums) >>>
+    ctrl_tw.close() >>>
+    ctrl_tar := ctrl_tw.bytes()
+    ctrl_tgz := pkg_gzip_deterministic(&ctrl_tar, level) >>>
+
+    $data_tw := tar.new_writer()
+    pkg_write_root_tar_entry($&data_tw, &dot_root, PKG_ENTRY_DIR, 493, &empty) >>>
+    for i in 0:entries.len {
+        e := &entries[i]
+        arc_path := "./" + e.path
+        pkg_write_root_tar_entry($&data_tw, &arc_path, e.kind, e.mode, &e.body) >>>
+    }
+    data_tw.close() >>>
+    data_tar := data_tw.bytes()
+    data_tgz := pkg_gzip_deterministic(&data_tar, level) >>>
+
+    $ar := "!<arch>\n"
+    deb_bin := "2.0\n"
+    pkg_write_ar_member($&ar, &"debian-binary", &deb_bin)
+    pkg_write_ar_member($&ar, &"control.tar.gz", &ctrl_tgz)
+    pkg_write_ar_member($&ar, &"data.tar.gz", &data_tgz)
+
+    pkg_write_file_atomic(out_path, &ar) >>>
+    *raw_bytes_out = total_bytes
+    *file_count_out = fcount
+    *sha_out = sha256.sum256(ar + "")
+    << 0
+}
+
+fn rpm_hb_new() RpmHeaderBuilder {
+    << RpmHeaderBuilder{tags: []RpmTag{}, store: ""}
+}
+
+fn (b $&RpmHeaderBuilder) add_int16(tag int, vals &[]int) {
+    $raw := ""
+    for i in 0:vals.len { pkg_be16($&raw, vals[i]) }
+    b.tags.push(RpmTag{tag: tag, typ: RPM_TYPE_INT16, count: vals.len, data: raw})
+}
+
+fn (b $&RpmHeaderBuilder) add_int32(tag int, vals &[]int) {
+    $raw := ""
+    for i in 0:vals.len { pkg_be32($&raw, vals[i]) }
+    b.tags.push(RpmTag{tag: tag, typ: RPM_TYPE_INT32, count: vals.len, data: raw})
+}
+
+fn (b $&RpmHeaderBuilder) add_string(tag int, s &string) {
+    $raw := s + ""
+    raw.push_byte(0)
+    b.tags.push(RpmTag{tag: tag, typ: RPM_TYPE_STRING, count: 1, data: raw})
+}
+
+fn (b $&RpmHeaderBuilder) add_bin(tag int, raw &string) {
+    b.tags.push(RpmTag{tag: tag, typ: RPM_TYPE_BIN, count: raw.len, data: raw + ""})
+}
+
+fn (b $&RpmHeaderBuilder) add_str_array(tag int, vals &[]string, typ int) {
+    $raw := ""
+    for i in 0:vals.len {
+        raw.push_str(vals[i] + "")
+        raw.push_byte(0)
+    }
+    b.tags.push(RpmTag{tag: tag, typ: typ, count: vals.len, data: raw})
+}
+
+fn (b $&RpmHeaderBuilder) finish(region_tag int) string {
+    // Recompute exact offsets after sorting non-region tags ascending.
+    if b.tags.len > 1 {
+        for i in 1:b.tags.len {
+            $j := i
+            while j > 0 {
+                jm1 := j - 1
+                if b.tags[jm1].tag <= b.tags[j].tag { <- }
+                tmp := b.tags[jm1]
+                b.tags[jm1] = b.tags[j]
+                b.tags[j] = tmp
+                j -= 1
+            }
+        }
+    }
+    $store := ""
+    $offsets := []int{}
+    for i in 0:b.tags.len {
+        t := &b.tags[i]
+        if t.typ == RPM_TYPE_INT16 {
+            pad := pkg_align_len(store.len, 2)
+            if pad > 0 { store.push_str(pkg_zero_bytes(pad)) }
+        } else if t.typ == RPM_TYPE_INT32 {
+            pad := pkg_align_len(store.len, 4)
+            if pad > 0 { store.push_str(pkg_zero_bytes(pad)) }
+        }
+        offsets.push(store.len)
+        store.push_str(t.data)
+    }
+    nidx := b.tags.len + 1
+    trailer_off := store.len
+    pkg_be32($&store, region_tag)
+    pkg_be32($&store, RPM_TYPE_BIN)
+    pkg_be32($&store, (0 - (nidx * 16)) & 4294967295)
+    pkg_be32($&store, 16)
+
+    $out := ""
+    out.push_byte(0x8e)
+    out.push_byte(0xad)
+    out.push_byte(0xe8)
+    out.push_byte(0x01)
+    pkg_be32($&out, 0)
+    pkg_be32($&out, nidx)
+    pkg_be32($&out, store.len)
+    // Region tag occupies index slot 0.
+    pkg_be32($&out, region_tag)
+    pkg_be32($&out, RPM_TYPE_BIN)
+    pkg_be32($&out, trailer_off)
+    pkg_be32($&out, 16)
+    for i in 0:b.tags.len {
+        pkg_be32($&out, b.tags[i].tag)
+        pkg_be32($&out, b.tags[i].typ)
+        pkg_be32($&out, offsets[i])
+        pkg_be32($&out, b.tags[i].count)
+    }
+    out.push_str(store)
+    << out
+}
+
+fn pkg_write_cpio_newc_entry(out $&string, name_with_prefix &string, ino int, mode int, nlink int, body &string) {
+    name_len := name_with_prefix.len + 1
+    out.push_str(CPIO_NEWC_MAGIC)
+    out.push_str(pkg_hex8(ino))
+    out.push_str(pkg_hex8(mode))
+    out.push_str(pkg_hex8(0)) // uid
+    out.push_str(pkg_hex8(0)) // gid
+    out.push_str(pkg_hex8(nlink))
+    out.push_str(pkg_hex8(0)) // mtime
+    out.push_str(pkg_hex8(body.len))
+    out.push_str(pkg_hex8(0)) // devmajor
+    out.push_str(pkg_hex8(0)) // devminor
+    out.push_str(pkg_hex8(0)) // rdevmajor
+    out.push_str(pkg_hex8(0)) // rdevminor
+    out.push_str(pkg_hex8(name_len))
+    out.push_str(pkg_hex8(0)) // check
+    out.push_str(name_with_prefix + "")
+    out.push_byte(0)
+    hpad := pkg_align_len(110 + name_len, 4)
+    if hpad > 0 { out.push_str(pkg_zero_bytes(hpad)) }
+    if body.len > 0 {
+        out.push_str(body + "")
+        bpad := pkg_align_len(body.len, 4)
+        if bpad > 0 { out.push_str(pkg_zero_bytes(bpad)) }
+    }
+}
+
+fn pkg_dir_index_of(dirs $&[]string, dir_name &string) int {
+    for i in 0:dirs.len {
+        if dirs[i] == *dir_name { << i }
+    }
+    idx := dirs.len
+    dirs.push(dir_name + "")
+    << idx
+}
+
+fn pkg_write_linux_rpm(m &setuppkg.Manifest, items &[]PkgStagedItem, icon_bytes &string, out_path &string, level int, raw_bytes_out $&int, file_count_out $&int, sha_out $&string) int {
+    arch := pkg_linux_arch_info(&m.target) >>>
+    pkg_name := pkg_resolve_linux_pkg_name(m)
+    install_dir := pkg_resolve_install_dir(m, &pkg_name) >>>
+    all_entries := pkg_linux_build_fhs_entries(m, items, icon_bytes, &pkg_name, &install_dir) >>>
+
+    // Include only files, symlinks, and app-owned directories (never /usr, /usr/bin, /usr/lib, /usr/share).
+    $entries := []PkgFhsEntry{}
+    for i in 0:all_entries.len {
+        e := &all_entries[i]
+        if e.kind == PKG_ENTRY_DIR && !e.owned_dir { -> }
+        entries.push(PkgFhsEntry{path: e.path + "", kind: e.kind, mode: e.mode, body: e.body + "", owned_dir: e.owned_dir})
+    }
+
+    rpm_ver_raw := pkg_strip_leading_v(&m.version)
+    rpm_ver := strings.replace_all(&rpm_ver_raw, "-", "_")
+    rpm_rel := "1"
+    short_desc := pkg_single_line(&m.description)
+    maintainer := pkg_resolve_maintainer(m, &pkg_name)
+    license_name := pkg_resolve_license_name(m)
+    recommends := pkg_resolve_recommends(m)
+
+    $total_bytes := 0
+    $fcount := 0
+    pkg_sum_fhs_stats(&entries, $&total_bytes, $&fcount)
+
+    // Build SVR4 newc CPIO archive & parallel RPM file metadata arrays.
+    $cpio := ""
+    $file_sizes := []int{}
+    $file_modes := []int{}
+    $file_rdevs := []int{}
+    $file_mtimes := []int{}
+    $file_digests := []string{}
+    $file_linktos := []string{}
+    $file_flags := []int{}
+    $file_unames := []string{}
+    $file_gnames := []string{}
+    $file_vflags := []int{}
+    $file_devices := []int{}
+    $file_inodes := []int{}
+    $file_langs := []string{}
+    $dir_indexes := []int{}
+    $base_names := []string{}
+    $dir_names := []string{}
+
+    for i in 0:entries.len {
+        e := &entries[i]
+        ino := i + 1
+        cpio_name := "./" + e.path
+        $nlink := 1
+        if e.kind == PKG_ENTRY_DIR { nlink = 2 }
+        pkg_write_cpio_newc_entry($&cpio, &cpio_name, ino, e.mode, nlink, &e.body)
+
+        abs_path := "/" + e.path
+        slash_idx := strings.last_index(&abs_path, "/")
+        $dir_part := "/"
+        $base_part := e.path + ""
+        if slash_idx >= 0 {
+            dir_part = abs_path[0:(slash_idx + 1)]
+            base_part = abs_path[(slash_idx + 1):abs_path.len]
+        }
+        d_idx := pkg_dir_index_of($&dir_names, &dir_part)
+        dir_indexes.push(d_idx)
+        base_names.push(base_part)
+        file_modes.push(e.mode)
+        file_rdevs.push(0)
+        file_mtimes.push(0)
+        file_flags.push(0)
+        file_unames.push("root")
+        file_gnames.push("root")
+        file_vflags.push(4294967295)
+        file_devices.push(1)
+        file_inodes.push(ino)
+        file_langs.push("")
+        if e.kind == PKG_ENTRY_FILE {
+            file_sizes.push(e.body.len)
+            file_digests.push(sha256.sum256(e.body + ""))
+            file_linktos.push("")
+        } else if e.kind == PKG_ENTRY_SYMLINK {
+            file_sizes.push(e.body.len)
+            file_digests.push("")
+            file_linktos.push(e.body + "")
+        } else {
+            file_sizes.push(0)
+            file_digests.push("")
+            file_linktos.push("")
+        }
+    }
+    empty := ""
+    trailer_name := "TRAILER!!!"
+    pkg_write_cpio_newc_entry($&cpio, &trailer_name, 0, 0, 1, &empty)
+    cpio_pad := pkg_align_len(cpio.len, 512)
+    if cpio_pad > 0 { cpio.push_str(pkg_zero_bytes(cpio_pad)) }
+
+    lvl := pkg_clamp_level(level, 1, 9)
+    payload_gz := pkg_gzip_deterministic(&cpio, lvl) >>>
+
+    // Build Metadata Header (tags sorted ascending inside finish()).
+    $meta := rpm_hb_new()
+    i18n_tbl := ["C"]
+    meta.add_str_array(100, &i18n_tbl, RPM_TYPE_STRING_ARRAY)
+    meta.add_string(1000, &pkg_name)
+    meta.add_string(1001, &rpm_ver)
+    meta.add_string(1002, &rpm_rel)
+    sum_arr := [short_desc + ""]
+    meta.add_str_array(1004, &sum_arr, RPM_TYPE_I18NSTRING)
+    desc_arr := [m.description + ""]
+    meta.add_str_array(1005, &desc_arr, RPM_TYPE_I18NSTRING)
+    bt_arr := [0]
+    meta.add_int32(1006, &bt_arr)
+    meta.add_string(1007, &"xu-setup")
+    sz_arr := [total_bytes]
+    meta.add_int32(1009, &sz_arr)
+    meta.add_string(1014, &license_name)
+    meta.add_string(1015, &maintainer)
+    grp_arr := ["Applications/Utilities"]
+    meta.add_str_array(1016, &grp_arr, RPM_TYPE_I18NSTRING)
+    if m.homepage.len > 0 {
+        hp := pkg_single_line(&m.homepage)
+        meta.add_string(1020, &hp)
+    }
+    meta.add_string(1021, &"linux")
+    meta.add_string(1022, &arch.rpm_arch)
+    meta.add_int32(1028, &file_sizes)
+    meta.add_int16(1030, &file_modes)
+    meta.add_int16(1033, &file_rdevs)
+    meta.add_int32(1034, &file_mtimes)
+    meta.add_str_array(1035, &file_digests, RPM_TYPE_STRING_ARRAY)
+    meta.add_str_array(1036, &file_linktos, RPM_TYPE_STRING_ARRAY)
+    meta.add_int32(1037, &file_flags)
+    meta.add_str_array(1039, &file_unames, RPM_TYPE_STRING_ARRAY)
+    meta.add_str_array(1040, &file_gnames, RPM_TYPE_STRING_ARRAY)
+    src_rpm := pkg_name + "-" + rpm_ver + "-" + rpm_rel + ".src.rpm"
+    meta.add_string(1044, &src_rpm)
+    meta.add_int32(1045, &file_vflags)
+    evr := rpm_ver + "-" + rpm_rel
+    prov_names := [pkg_name + ""]
+    prov_flags := [RPMSENSE_EQUAL]
+    prov_vers := [evr + ""]
+    meta.add_str_array(1047, &prov_names, RPM_TYPE_STRING_ARRAY)
+    req_flag := RPMSENSE_RPMLIB | RPMSENSE_LESS | RPMSENSE_EQUAL
+    req_flags := [req_flag, req_flag, req_flag]
+    req_names := ["rpmlib(CompressedFileNames)", "rpmlib(FileDigests)", "rpmlib(PayloadFilesHavePrefix)"]
+    req_vers := ["3.0.4-1", "4.6.0-1", "4.0-1"]
+    meta.add_int32(1048, &req_flags)
+    meta.add_str_array(1049, &req_names, RPM_TYPE_STRING_ARRAY)
+    meta.add_str_array(1050, &req_vers, RPM_TYPE_STRING_ARRAY)
+    meta.add_int32(1095, &file_devices)
+    meta.add_int32(1096, &file_inodes)
+    meta.add_str_array(1097, &file_langs, RPM_TYPE_STRING_ARRAY)
+    meta.add_int32(1112, &prov_flags)
+    meta.add_str_array(1113, &prov_vers, RPM_TYPE_STRING_ARRAY)
+    meta.add_int32(1116, &dir_indexes)
+    meta.add_str_array(1117, &base_names, RPM_TYPE_STRING_ARRAY)
+    meta.add_str_array(1118, &dir_names, RPM_TYPE_STRING_ARRAY)
+    meta.add_string(1124, &"cpio")
+    meta.add_string(1125, &"gzip")
+    lvl_s := str(lvl)
+    meta.add_string(1126, &lvl_s)
+    plat := arch.rpm_arch + "-linux"
+    meta.add_string(1132, &plat)
+    algo_arr := [PGPHASHALGO_SHA256]
+    meta.add_int32(5011, &algo_arr)
+    if recommends.len > 0 {
+        rec_names := strings.split(&recommends, ",")
+        $clean_recs := []string{}
+        $clean_rec_vers := []string{}
+        $clean_rec_flags := []int{}
+        for i in 0:rec_names.len {
+            rn := strings.trim_space(&rec_names[i])
+            if rn.len > 0 {
+                clean_recs.push(rn)
+                clean_rec_vers.push("")
+                clean_rec_flags.push(0)
+            }
+        }
+        if clean_recs.len > 0 {
+            meta.add_str_array(5046, &clean_recs, RPM_TYPE_STRING_ARRAY)
+            meta.add_str_array(5047, &clean_rec_vers, RPM_TYPE_STRING_ARRAY)
+            meta.add_int32(5048, &clean_rec_flags)
+        }
+    }
+    meta.add_string(5062, &"utf-8")
+    meta_bytes := meta.finish(RPM_REGION_IMMUTABLE)
+
+    // Compute signature digests without duplicating meta+payload buffer.
+    sha1_hdr := sha1.sum(meta_bytes + "")
+    sha256_hdr := sha256.sum256(meta_bytes + "")
+    $md := md5.new()
+    _ := md.write(&meta_bytes)
+    _ := md.write(&payload_gz)
+    md5_raw := md.sum_bytes()
+
+    $sig := rpm_hb_new()
+    sig.add_string(269, &sha1_hdr)
+    sig.add_string(273, &sha256_hdr)
+    sig_sz := [meta_bytes.len + payload_gz.len]
+    sig.add_int32(1000, &sig_sz)
+    sig.add_bin(1004, &md5_raw)
+    pl_sz := [cpio.len]
+    sig.add_int32(1007, &pl_sz)
+    $sig_bytes := sig.finish(RPM_REGION_SIG)
+    sig_pad := pkg_align_len(sig_bytes.len, 8)
+    if sig_pad > 0 { sig_bytes.push_str(pkg_zero_bytes(sig_pad)) }
+
+    // 96-byte RPM Lead.
+    $lead := ""
+    lead.push_byte(0xed)
+    lead.push_byte(0xab)
+    lead.push_byte(0xee)
+    lead.push_byte(0xdb)
+    lead.push_byte(3) // major
+    lead.push_byte(0) // minor
+    pkg_be16($&lead, 0) // binary package
+    pkg_be16($&lead, arch.archnum)
+    lead_name := pkg_name + "-" + rpm_ver + "-" + rpm_rel
+    lead.push_str(pkg_pad_right(&lead_name, 66, 0))
+    pkg_be16($&lead, 1) // osnum = Linux
+    pkg_be16($&lead, 5) // RPMSIGTYPE_HEADERSIG
+    lead.push_str(pkg_zero_bytes(16))
+
+    $rpm := ""
+    rpm.push_str(lead)
+    rpm.push_str(sig_bytes)
+    rpm.push_str(meta_bytes)
+    rpm.push_str(payload_gz)
+
+    pkg_write_file_atomic(out_path, &rpm) >>>
+    *raw_bytes_out = total_bytes
+    *file_count_out = fcount
+    *sha_out = sha256.sum256(rpm + "")
+    << 0
+}
+
+fn pkg_parse_deb_control(txt &string, info $&LinuxPkgInspect) {
+    lines := strings.split(txt, "\n")
+    $in_desc := false
+    for i in 0:lines.len {
+        line := strings.trim_right(&lines[i], "\r")
+        if in_desc && (strings.has_prefix(&line, " ") || strings.has_prefix(&line, "\t")) {
+            ->
+        }
+        in_desc = false
+        colon := strings.index_of(&line, ":")
+        if colon <= 0 { -> }
+        k_raw := line[0:colon]
+        v_raw := line[(colon + 1):line.len]
+        k := strings.trim_space(&k_raw)
+        v := strings.trim_space(&v_raw)
+        if k == "Package" { info.pkg_name = v }
+        else if k == "Version" { info.version = v }
+        else if k == "Architecture" { info.arch = v }
+        else if k == "Recommends" { info.recommends = v }
+        else if k == "Maintainer" { info.maintainer = v }
+        else if k == "Homepage" { info.homepage = v }
+        else if k == "Description" {
+            info.description = v
+            in_desc = true
+        } else if k == "Installed-Size" {
+            $kb := 0
+            for j in 0:v.len {
+                c := v[j] & 255
+                if c >= 48 && c <= 57 { kb = kb * 10 + (c - 48) }
+                else { <- }
+            }
+            info.installed_bytes = kb * 1024
+        }
+    }
+}
+
+fn pkg_parse_ar_int(s &string, off int, width int) int {
+    $val := 0
+    $seen := false
+    for i in 0:width {
+        c := s[off + i] & 255
+        if c == 32 {
+            if seen { <- }
+            ->
+        }
+        if c < 48 || c > 57 { << -1 }
+        val = val * 10 + (c - 48)
+        seen = true
+    }
+    if !seen { << -1 }
+    << val
+}
+
+fn pkg_count_tar_entries(tar_bytes &string, out_control $&string) int {
+    $tr := tar.new_reader(tar_bytes)
+    $cnt := 0
+    while true {
+        f := tr.next() >>> (err) {
+            if err.msg() == "EOF" { << cnt }
+            >> err
+        }
+        if f.typeflag == tar.TYPE_REG || f.typeflag == tar.TYPE_SYMLINK {
+            cnt += 1
+            if (f.name == "./control" || f.name == "control") && out_control.len == 0 {
+                *out_control = f.body + ""
+            }
+        }
+    }
+    << cnt
+}
+
+fn pkg_inspect_deb_bytes(data &string, verify bool) LinuxPkgInspect {
+    $info := LinuxPkgInspect{
+        format: "linux-deb",
+        pkg_name: "",
+        version: "",
+        arch: "",
+        installed_bytes: 0,
+        file_count: 0,
+        recommends: "",
+        maintainer: "",
+        homepage: "",
+        description: "",
+        verify_status: "skipped",
+        verify_ok: true
+    }
+    if data.len < 8 || data[0:8] != "!<arch>\n" {
+        info.verify_status = "FAILED: invalid ar magic"
+        info.verify_ok = false
+        << info
+    }
+    $pos := 8
+    $deb_bin_ok := false
+    $ctrl_gz := ""
+    $data_gz := ""
+    $saw_data_member := false
+    while pos + 60 <= data.len {
+        name_raw := data[pos:(pos + 16)]
+        name := strings.trim_right(&name_raw, " ")
+        sz := pkg_parse_ar_int(data, pos + 48, 10)
+        if sz < 0 || (data[pos + 58] & 255) != 96 || (data[pos + 59] & 255) != 10 {
+            info.verify_status = "FAILED: corrupt ar member header"
+            info.verify_ok = false
+            << info
+        }
+        body_start := pos + 60
+        if body_start + sz > data.len {
+            info.verify_status = "FAILED: truncated ar member"
+            info.verify_ok = false
+            << info
+        }
+        body := data[body_start:(body_start + sz)]
+        $clean_name := name + ""
+        if strings.has_suffix(&clean_name, "/") {
+            clean_name = clean_name[0:(clean_name.len - 1)]
+        }
+        if clean_name == "debian-binary" {
+            deb_bin_ok = strings.has_prefix(&body, "2.0")
+        } else if clean_name == "control.tar.gz" {
+            ctrl_gz = body
+        } else if clean_name == "data.tar.gz" {
+            data_gz = body
+            saw_data_member = true
+        } else if strings.has_prefix(&clean_name, "data.tar.") {
+            saw_data_member = true
+        }
+        pos = body_start + sz
+        if (sz % 2) == 1 { pos += 1 }
+    }
+    if !deb_bin_ok {
+        info.verify_status = "FAILED: missing or invalid debian-binary"
+        info.verify_ok = false
+        << info
+    }
+    if ctrl_gz.len > 0 {
+        ctrl_tar := gzip.decompress(&ctrl_gz) >>> (err) {
+            info.verify_status = "FAILED: control.tar.gz decompress: " + err.msg()
+            info.verify_ok = false
+            << info
+        }
+        $ctrl_txt := ""
+        _ := pkg_count_tar_entries(&ctrl_tar, $&ctrl_txt) >>> (err) {
+            info.verify_status = "FAILED: control.tar invalid: " + err.msg()
+            info.verify_ok = false
+            << info
+        }
+        if ctrl_txt.len > 0 { pkg_parse_deb_control(&ctrl_txt, $&info) }
+    }
+    if !saw_data_member {
+        info.verify_status = "FAILED: missing data.tar.* member"
+        info.verify_ok = false
+        << info
+    }
+    if verify {
+        if data_gz.len > 0 {
+            data_tar := gzip.decompress(&data_gz) >>> (err) {
+                info.verify_status = "FAILED: data.tar.gz decompress: " + err.msg()
+                info.verify_ok = false
+                << info
+            }
+            $dummy := ""
+            fc := pkg_count_tar_entries(&data_tar, $&dummy) >>> (err) {
+                info.verify_status = "FAILED: data.tar invalid: " + err.msg()
+                info.verify_ok = false
+                << info
+            }
+            info.file_count = fc
+            info.verify_status = "OK (" + str(fc) + " package entries)"
+        } else {
+            info.verify_status = "OK (non-gzip data archive present)"
+        }
+    }
+    << info
+}
+
+fn rpm_parse_header(data &string, off int) RpmParsedHeader {
+    $res := RpmParsedHeader{ok: false, end_off: off, store: "", tags: []RpmParsedTag{}}
+    if off < 0 || off + 16 > data.len { << res }
+    if (data[off] & 255) != 0x8e || (data[off + 1] & 255) != 0xad ||
+       (data[off + 2] & 255) != 0xe8 || (data[off + 3] & 255) != 0x01 {
+        << res
+    }
+    nidx := pkg_read_be32(data, off + 8)
+    hsize := pkg_read_be32(data, off + 12)
+    store_off := off + 16 + (nidx * 16)
+    if nidx < 0 || hsize < 0 || store_off + hsize > data.len { << res }
+    res.store = data[store_off:(store_off + hsize)]
+    res.end_off = store_off + hsize
+    for i in 0:nidx {
+        eoff := off + 16 + (i * 16)
+        res.tags.push(RpmParsedTag{
+            tag: pkg_read_be32(data, eoff),
+            typ: pkg_read_be32(data, eoff + 4),
+            offset: pkg_read_be32(data, eoff + 8),
+            count: pkg_read_be32(data, eoff + 12)
+        })
+    }
+    res.ok = true
+    << res
+}
+
+fn rpm_get_tag(h &RpmParsedHeader, tag int) int {
+    for i in 0:h.tags.len {
+        if h.tags[i].tag == tag { << i }
+    }
+    << -1
+}
+
+fn rpm_get_str(h &RpmParsedHeader, tag int) string {
+    idx := rpm_get_tag(h, tag)
+    if idx < 0 { << "" }
+    t := &h.tags[idx]
+    if (t.typ != RPM_TYPE_STRING && t.typ != RPM_TYPE_STRING_ARRAY && t.typ != RPM_TYPE_I18NSTRING) || t.offset < 0 || t.offset >= h.store.len {
+        << ""
+    }
+    $end := t.offset
+    while end < h.store.len && (h.store[end] & 255) != 0 { end += 1 }
+    << h.store[t.offset:end]
+}
+
+fn rpm_get_str_array(h &RpmParsedHeader, tag int) []string {
+    $out := []string{}
+    idx := rpm_get_tag(h, tag)
+    if idx < 0 { << out }
+    t := &h.tags[idx]
+    $pos := t.offset
+    for i in 0:t.count {
+        if pos >= h.store.len { <- }
+        $end := pos
+        while end < h.store.len && (h.store[end] & 255) != 0 { end += 1 }
+        out.push(h.store[pos:end])
+        pos = end + 1
+    }
+    << out
+}
+
+fn rpm_get_u32(h &RpmParsedHeader, tag int) int {
+    idx := rpm_get_tag(h, tag)
+    if idx < 0 { << -1 }
+    t := &h.tags[idx]
+    if t.typ != RPM_TYPE_INT32 || t.count < 1 || t.offset < 0 || t.offset + 4 > h.store.len {
+        << -1
+    }
+    << pkg_read_be32(&h.store, t.offset)
+}
+
+fn rpm_get_bin(h &RpmParsedHeader, tag int) string {
+    idx := rpm_get_tag(h, tag)
+    if idx < 0 { << "" }
+    t := &h.tags[idx]
+    if t.typ != RPM_TYPE_BIN || t.offset < 0 || t.offset + t.count > h.store.len {
+        << ""
+    }
+    << h.store[t.offset:(t.offset + t.count)]
+}
+
+fn pkg_count_cpio_newc_entries(cpio &string) int {
+    $pos := 0
+    $cnt := 0
+    while pos + 110 <= cpio.len {
+        if cpio[pos:(pos + 6)] != CPIO_NEWC_MAGIC {
+            >> errors.new("invalid CPIO newc magic at offset " + str(pos))
+        }
+        filesize := pkg_parse_hex_u(cpio, pos + 54, 8)
+        namesize := pkg_parse_hex_u(cpio, pos + 94, 8)
+        if filesize < 0 || namesize <= 0 || pos + 110 + namesize > cpio.len {
+            >> errors.new("corrupt CPIO newc header at offset " + str(pos))
+        }
+        name_start := pos + 110
+        $name_end := name_start + namesize - 1
+        while name_end > name_start && (cpio[name_end - 1] & 255) == 0 {
+            name_end -= 1
+        }
+        name := cpio[name_start:name_end]
+        if name == "TRAILER!!!" { << cnt }
+        cnt += 1
+        pos = name_start + namesize
+        pos += pkg_align_len(110 + namesize, 4)
+        if pos + filesize > cpio.len {
+            >> errors.new("truncated CPIO entry payload: " + name)
+        }
+        pos += filesize
+        pos += pkg_align_len(filesize, 4)
+    }
+    >> errors.new("missing CPIO TRAILER!!!")
+}
+
+fn pkg_inspect_rpm_bytes(data &string, verify bool) LinuxPkgInspect {
+    $info := LinuxPkgInspect{
+        format: "linux-rpm",
+        pkg_name: "",
+        version: "",
+        arch: "",
+        installed_bytes: 0,
+        file_count: 0,
+        recommends: "",
+        maintainer: "",
+        homepage: "",
+        description: "",
+        verify_status: "skipped",
+        verify_ok: true
+    }
+    if data.len < 96 || (data[0] & 255) != 0xed || (data[1] & 255) != 0xab ||
+       (data[2] & 255) != 0xee || (data[3] & 255) != 0xdb {
+        info.verify_status = "FAILED: invalid RPM lead magic"
+        info.verify_ok = false
+        << info
+    }
+    sig := rpm_parse_header(data, 96)
+    if !sig.ok {
+        info.verify_status = "FAILED: invalid RPM signature header"
+        info.verify_ok = false
+        << info
+    }
+    sig_pad := pkg_align_len(sig.end_off - 96, 8)
+    meta_off := sig.end_off + sig_pad
+    meta := rpm_parse_header(data, meta_off)
+    if !meta.ok {
+        info.verify_status = "FAILED: invalid RPM metadata header"
+        info.verify_ok = false
+        << info
+    }
+    info.pkg_name = rpm_get_str(&meta, 1000)
+    ver := rpm_get_str(&meta, 1001)
+    rel := rpm_get_str(&meta, 1002)
+    if rel.len > 0 { info.version = ver + "-" + rel }
+    else { info.version = ver }
+    info.arch = rpm_get_str(&meta, 1022)
+    sz := rpm_get_u32(&meta, 1009)
+    if sz >= 0 { info.installed_bytes = sz }
+    recs := rpm_get_str_array(&meta, 5046)
+    $rec_out := ""
+    for ri in 0:recs.len {
+        if ri > 0 { rec_out.push_str(", ") }
+        rec_out.push_str(recs[ri])
+    }
+    if rec_out.len > 0 { info.recommends = rec_out }
+    info.maintainer = rpm_get_str(&meta, 1015)
+    info.homepage = rpm_get_str(&meta, 1020)
+    info.description = rpm_get_str(&meta, 1004)
+    bn_idx := rpm_get_tag(&meta, 1117)
+    if bn_idx >= 0 { info.file_count = meta.tags[bn_idx].count }
+
+    if verify {
+        meta_bytes := data[meta_off:meta.end_off]
+        payload_bytes := data[meta.end_off:data.len]
+        want_sha1 := rpm_get_str(&sig, 269)
+        if want_sha1.len > 0 {
+            got_sha1 := sha1.sum(meta_bytes + "")
+            if got_sha1 != want_sha1 {
+                info.verify_status = "FAILED: SHA1HEADER mismatch"
+                info.verify_ok = false
+                << info
+            }
+        }
+        want_sha256 := rpm_get_str(&sig, 273)
+        if want_sha256.len > 0 {
+            got_sha256 := sha256.sum256(meta_bytes + "")
+            if got_sha256 != want_sha256 {
+                info.verify_status = "FAILED: SHA256HEADER mismatch"
+                info.verify_ok = false
+                << info
+            }
+        }
+        want_sz := rpm_get_u32(&sig, 1000)
+        if want_sz >= 0 && want_sz != (meta_bytes.len + payload_bytes.len) {
+            info.verify_status = "FAILED: SIGTAG_SIZE mismatch"
+            info.verify_ok = false
+            << info
+        }
+        want_md5 := rpm_get_bin(&sig, 1004)
+        if want_md5.len == 16 {
+            $md := md5.new()
+            _ := md.write(&meta_bytes)
+            _ := md.write(&payload_bytes)
+            if md.sum_bytes() != want_md5 {
+                info.verify_status = "FAILED: SIGTAG_MD5 mismatch"
+                info.verify_ok = false
+                << info
+            }
+        }
+        comp := rpm_get_str(&meta, 1125)
+        if comp == "gzip" {
+            cpio := gzip.decompress(&payload_bytes) >>> (err) {
+                info.verify_status = "FAILED: payload gzip decompress: " + err.msg()
+                info.verify_ok = false
+                << info
+            }
+            want_pl_sz := rpm_get_u32(&sig, 1007)
+            if want_pl_sz >= 0 && want_pl_sz != cpio.len {
+                info.verify_status = "FAILED: SIGTAG_PAYLOADSIZE mismatch"
+                info.verify_ok = false
+                << info
+            }
+            cnt := pkg_count_cpio_newc_entries(&cpio) >>> (err) {
+                info.verify_status = "FAILED: CPIO payload: " + err.msg()
+                info.verify_ok = false
+                << info
+            }
+            info.file_count = cnt
+            info.verify_status = "OK (" + str(cnt) + " CPIO entries, headers & MD5 verified)"
+        } else {
+            info.verify_status = "OK (header digests verified; compressor=" + comp + ")"
+        }
+    }
+    << info
+}

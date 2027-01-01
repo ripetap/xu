@@ -12,7 +12,7 @@ fn print_inspect_help() {
     println("Usage: xu-setup inspect <INSTALLER_PATH> [--verify] [--json]")
     println("")
     println("Inspect metadata, compression stats, and integrity of a packaged installer.")
-    println("Supports XUPACK02 binaries (.exe / ELF / Mach-O), macOS .app / .pkg / .dmg, and XUPACK01.")
+    println("Supports XUPACK02 binaries (.exe / ELF / Mach-O), macOS .app / .pkg / .dmg, Linux .deb / .rpm, and XUPACK01.")
 }
 
 fn pkg_json_esc(s &string) string {
@@ -33,7 +33,27 @@ fn pkg_detect_special_format(path &string) string {
     if setuppkg.is_dir(path) { << "" }
     info := os_stat(path + "") >>> (err) { << "" }
     fd := os_open(path + "", os.O_RDONLY) >>> (err) { << "" }
-    if info.size >= 4 {
+    if info.size >= 8 {
+        head8 := os_fd_read(fd, 8) >>> (err) {
+            setuppkg.close_fd(fd)
+            << ""
+        }
+        if head8 == "!<arch>\n" {
+            setuppkg.close_fd(fd)
+            << "linux-deb"
+        }
+        if head8.len >= 4 {
+            if (head8[0] & 255) == 0xed && (head8[1] & 255) == 0xab &&
+               (head8[2] & 255) == 0xee && (head8[3] & 255) == 0xdb {
+                setuppkg.close_fd(fd)
+                << "linux-rpm"
+            }
+            if head8[0:4] == "xar!" {
+                setuppkg.close_fd(fd)
+                << "macos-pkg"
+            }
+        }
+    } else if info.size >= 4 {
         head := os_fd_read(fd, 4) >>> (err) {
             setuppkg.close_fd(fd)
             << ""
@@ -118,6 +138,46 @@ fn run_setup_inspect(args []string) int {
         info := os_stat(abs_path) >>> (err) {
             eprintln("xu-setup inspect: " + err.msg())
             << 1
+        }
+        if special == "linux-deb" || special == "linux-rpm" {
+            pkg_bytes := os.read(abs_path) >>> (err) {
+                eprintln("xu-setup inspect: " + err.msg())
+                << 1
+            }
+            $linfo := pkg_inspect_deb_bytes(&pkg_bytes, verify)
+            if special == "linux-rpm" {
+                linfo = pkg_inspect_rpm_bytes(&pkg_bytes, verify)
+            }
+            if as_json {
+                $j := "{"
+                j.push_str("\"format\":\"" + pkg_json_esc(&linfo.format) + "\",")
+                j.push_str("\"path\":\"" + pkg_json_esc(&abs_path) + "\",")
+                j.push_str("\"name\":\"" + pkg_json_esc(&linfo.pkg_name) + "\",")
+                j.push_str("\"version\":\"" + pkg_json_esc(&linfo.version) + "\",")
+                j.push_str("\"arch\":\"" + pkg_json_esc(&linfo.arch) + "\",")
+                j.push_str("\"size\":" + str(info.size) + ",")
+                j.push_str("\"installed_bytes\":" + str(linfo.installed_bytes) + ",")
+                j.push_str("\"file_count\":" + str(linfo.file_count) + ",")
+                if linfo.recommends.len > 0 { j.push_str("\"recommends\":\"" + pkg_json_esc(&linfo.recommends) + "\",") }
+                if linfo.maintainer.len > 0 { j.push_str("\"maintainer\":\"" + pkg_json_esc(&linfo.maintainer) + "\",") }
+                if linfo.homepage.len > 0 { j.push_str("\"homepage\":\"" + pkg_json_esc(&linfo.homepage) + "\",") }
+                j.push_str("\"verify\":\"" + pkg_json_esc(&linfo.verify_status) + "\"")
+                j.push_str("}")
+                println(j)
+            } else {
+                println("Format:      " + linfo.format)
+                println("Path:        " + abs_path)
+                if linfo.pkg_name.len > 0 { println("Package:     " + linfo.pkg_name + " " + linfo.version + " (" + linfo.arch + ")") }
+                if linfo.maintainer.len > 0 { println("Maintainer:  " + linfo.maintainer) }
+                if linfo.recommends.len > 0 { println("Recommends:  " + linfo.recommends) }
+                if linfo.homepage.len > 0 { println("Homepage:    " + linfo.homepage) }
+                if linfo.installed_bytes > 0 { println("Installed:   " + setuppkg.format_bytes(linfo.installed_bytes)) }
+                if linfo.file_count > 0 { println("Entries:     " + str(linfo.file_count)) }
+                println("Size:        " + setuppkg.format_bytes(info.size))
+                if verify { println("Verify:      " + linfo.verify_status) }
+            }
+            if !linfo.verify_ok { << 1 }
+            << 0
         }
         $v_status := "skipped"
         $v_ok := true

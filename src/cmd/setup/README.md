@@ -24,7 +24,7 @@ xu-setup inspect <INSTALLER_PATH> [--verify] [--json]
 | --- | --- |
 | `-o, --output PATH` | Output installer path |
 | `--target TARGET` | `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `linux-riscv64`, `linux-loongarch64`, `windows-x64`, `windows-arm64` (default: host) |
-| `--format FMT` | `auto` (default), `app`, `pkg`, `dmg` (macOS only), `bin`, `exe` |
+| `--format FMT` | `auto` (default), `app`, `pkg`, `dmg` (macOS only), `deb`, `rpm` (Linux only, pure-Xu cross-platform), `bin`, `exe` |
 | `--stub PATH` | Explicit target `xu-setup` stub executable |
 | `--compression ALGO` | `zstd` (default), `gzip`, `zip`, `none` |
 | `--level N` | Compression level `0..9` (default: `3` for `zstd`, `6` for `gzip`/`zip`) |
@@ -44,6 +44,11 @@ xu-setup inspect <INSTALLER_PATH> [--verify] [--json]
 | `--category CAT` | Freedesktop `.desktop` category (default: `Utility`) |
 | `--env KEY=VAL` | Environment variable to set (`${PREFIX}` expands to install dir; repeatable) |
 | `--default-prefix DIR` | Override default install prefix for the host OS |
+| `--pkg-name NAME` | Override Linux `.deb`/`.rpm` package name (alias: `--linux-package`) |
+| `--install-dir DIR` | Override Linux `.deb`/`.rpm` install root (default: `/usr/lib/<pkg>`) |
+| `--recommends LIST` | Linux `.deb`/`.rpm` `Recommends` list (defaults to `xu-assets` when `shared_assets.id` is `org.xulang.assets`) |
+| `--maintainer TEXT` | Linux `.deb`/`.rpm` `Maintainer` / `Packager` metadata |
+| `--license-name SPDX` | RPM `License` header tag (e.g. `MIT`, `Apache-2.0`) |
 
 ## Built-In Pure-Xu Compression
 
@@ -94,7 +99,7 @@ prefix:
 | Platform | Formats | OS Integration |
 | --- | --- | --- |
 | **macOS** | `.app` (default, ad-hoc signed, `AppIcon.icns`), `.pkg` (`pkgbuild --nopayload` + `postinstall`), `.dmg` (`Setup.app` + optional drag-to-`Applications`), signed single-file Mach-O (`__XU_PKG/__package`) | Copies `app_bundle` to `~/Applications` (user) or `/Applications` (`--all-users`); manages app-scoped `# >>> xu-setup:<id> >>>` blocks in `~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, `~/.profile`, and `config.fish` (or `/etc/paths.d/<slug>` for `.pkg`). |
-| **Linux** | Single-file ELF (`XUPACK02`) | Installs Freedesktop `<id>.desktop` + `hicolor/256x256/apps/<id>.png` icon; manages app-scoped shell RC blocks for `PATH` and `env`. |
+| **Linux** | Single-file ELF (`XUPACK02`), native `.deb` (`deb(5)` / GNU `ar`), native `.rpm` (RPM v4 / gzip SVR4 `newc` CPIO) — zero external `dpkg-deb`/`rpmbuild` required, cross-platform | Installs binaries under `/usr/lib/<pkg>` with `/usr/bin/<bin>` symlinks, Freedesktop `<id>.desktop` + `hicolor/256x256/apps/<id>.png`, `/usr/share/doc/<pkg>/LICENSE`, and optional `Recommends` (or app-scoped shell RC blocks for single-file `-setup`). |
 | **Windows** | Single-file GUI `.exe` (`XUPACK02`; auto-built with `pack_windows_ui_oneexe.py` when MinGW is present) | Supports UAC elevation (`--all-users`), safe `HKCU`/`HKLM` `Path` and env registry updates, Add/Remove Programs (`Uninstall\<id>`), Start Menu / Desktop `.lnk` shortcuts, generated `uninstall.cmd`, and `WM_SETTINGCHANGE` broadcast. |
 
 ### Cross-Target Stub Resolution

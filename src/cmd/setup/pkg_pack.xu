@@ -673,6 +673,23 @@ fn pkg_default_output_path(m &setuppkg.Manifest, target &string, fmt &string, ba
     if *fmt == "dmg" {
         << filepath.join([base_dir + "", m.name + "-" + m.version + "-" + *target + ".dmg"])
     }
+    if *fmt == "deb" {
+        arch := pkg_linux_arch_info(target) >>> (err) {
+            << filepath.join([base_dir + "", setuppkg.slugify(&m.name) + "_" + m.version + ".deb"])
+        }
+        pkg_name := pkg_resolve_linux_pkg_name(m)
+        deb_ver := pkg_strip_leading_v(&m.version)
+        << filepath.join([base_dir + "", pkg_name + "_" + deb_ver + "_" + arch.deb_arch + ".deb"])
+    }
+    if *fmt == "rpm" {
+        arch := pkg_linux_arch_info(target) >>> (err) {
+            << filepath.join([base_dir + "", setuppkg.slugify(&m.name) + "-" + m.version + ".rpm"])
+        }
+        pkg_name := pkg_resolve_linux_pkg_name(m)
+        rpm_ver_raw := pkg_strip_leading_v(&m.version)
+        rpm_ver := strings.replace_all(&rpm_ver_raw, "-", "_")
+        << filepath.join([base_dir + "", pkg_name + "-" + rpm_ver + "-1." + arch.rpm_arch + ".rpm"])
+    }
     if *fmt == "exe" || strings.has_prefix(target, "windows-") {
         << filepath.join([base_dir + "", slug + "-" + m.version + "-" + *target + "-setup.exe"])
     }
@@ -689,7 +706,7 @@ fn print_pack_help() {
     println("  --target TARGET           Target platform (default: host)")
     println("                            macos-arm64, macos-x64, linux-x64, linux-arm64,")
     println("                            linux-riscv64, linux-loongarch64, windows-x64, windows-arm64")
-    println("  --format FMT              Output format: auto, app, pkg, dmg, bin, exe")
+    println("  --format FMT              Output format: auto, app, pkg, dmg, deb, rpm, bin, exe")
     println("  --stub PATH               Explicit target xu-setup stub executable")
     println("  --compression ALGO        Compression codec: zstd (default), gzip, zip, none")
     println("  --level N                 Compression level 0..9 (default: 3 zstd, 6 gzip/zip)")
@@ -713,6 +730,11 @@ fn print_pack_help() {
     println("  --category CAT            Linux .desktop category (default: Utility)")
     println("  --env KEY=VAL             Environment variable to configure (repeatable)")
     println("  --default-prefix DIR      Override default install prefix for current OS")
+    println("  --pkg-name NAME           Override Linux deb/rpm package name (alias: --linux-package)")
+    println("  --install-dir DIR         Override Linux deb/rpm install root (default: /usr/lib/<pkg>)")
+    println("  --recommends LIST         Linux deb/rpm Recommends list (comma-separated)")
+    println("  --maintainer TEXT         Linux deb/rpm Maintainer / Packager string")
+    println("  --license-name SPDX       RPM License tag (e.g. MIT, Apache-2.0)")
     println("  -h, --help                Show this help")
 }
 
@@ -758,6 +780,11 @@ fn run_setup_pack(args []string) int {
     $category := ""
     $extra_env := []setuppkg.EnvEntry{}
     $default_prefix := ""
+    $linux_pkg := ""
+    $linux_inst_dir := ""
+    $linux_recs := ""
+    $maintainer := ""
+    $license_name := ""
 
     $i := 0
     while i < args.len {
@@ -1017,6 +1044,51 @@ fn run_setup_pack(args []string) int {
             i += 2
             ->
         }
+        if a == "--pkg-name" || a == "--linux-package" {
+            if i + 1 >= args.len {
+                eprintln("xu-setup pack: " + a + " requires a value")
+                << 1
+            }
+            linux_pkg = args[i + 1] + ""
+            i += 2
+            ->
+        }
+        if a == "--install-dir" {
+            if i + 1 >= args.len {
+                eprintln("xu-setup pack: --install-dir requires a directory")
+                << 1
+            }
+            linux_inst_dir = args[i + 1] + ""
+            i += 2
+            ->
+        }
+        if a == "--recommends" {
+            if i + 1 >= args.len {
+                eprintln("xu-setup pack: --recommends requires a value")
+                << 1
+            }
+            linux_recs = args[i + 1] + ""
+            i += 2
+            ->
+        }
+        if a == "--maintainer" {
+            if i + 1 >= args.len {
+                eprintln("xu-setup pack: --maintainer requires a value")
+                << 1
+            }
+            maintainer = args[i + 1] + ""
+            i += 2
+            ->
+        }
+        if a == "--license-name" {
+            if i + 1 >= args.len {
+                eprintln("xu-setup pack: --license-name requires a value")
+                << 1
+            }
+            license_name = args[i + 1] + ""
+            i += 2
+            ->
+        }
         if strings.has_prefix(&a, "-") {
             eprintln("xu-setup pack: unknown option '" + a + "'")
             eprintln("run 'xu-setup pack --help' for usage")
@@ -1119,6 +1191,11 @@ fn run_setup_pack(args []string) int {
         else if xu_target_os() == 2 { m.prefix_windows_user = default_prefix }
         else { m.prefix_linux = default_prefix }
     }
+    if linux_pkg.len > 0 { m.linux_package = linux_pkg }
+    if linux_inst_dir.len > 0 { m.linux_install_dir = linux_inst_dir }
+    if linux_recs.len > 0 { m.linux_recommends = linux_recs }
+    if maintainer.len > 0 { m.maintainer = maintainer }
+    if license_name.len > 0 { m.license_name = license_name }
 
     if target.len > 0 { m.target = target }
     if m.target.len == 0 { m.target = setuppkg.detect_host_platform() }
@@ -1129,12 +1206,16 @@ fn run_setup_pack(args []string) int {
 
     if fmt.len > 0 { m.format = fmt }
     if m.format.len == 0 || m.format == "auto" { m.format = pkg_default_format(&m.target) }
-    if m.format != "app" && m.format != "pkg" && m.format != "dmg" && m.format != "bin" && m.format != "exe" {
-        eprintln("xu-setup pack: unsupported format '" + m.format + "' (expected: auto, app, pkg, dmg, bin, exe)")
+    if m.format != "app" && m.format != "pkg" && m.format != "dmg" && m.format != "deb" && m.format != "rpm" && m.format != "bin" && m.format != "exe" {
+        eprintln("xu-setup pack: unsupported format '" + m.format + "' (expected: auto, app, pkg, dmg, deb, rpm, bin, exe)")
         << 1
     }
     if (m.format == "app" || m.format == "pkg" || m.format == "dmg") && !strings.has_prefix(&m.target, "macos-") {
         eprintln("xu-setup pack: format '" + m.format + "' is only valid for macos-* targets (got " + m.target + ")")
+        << 1
+    }
+    if (m.format == "deb" || m.format == "rpm") && !strings.has_prefix(&m.target, "linux-") {
+        eprintln("xu-setup pack: format '" + m.format + "' is only valid for linux-* targets (got " + m.target + ")")
         << 1
     }
 
@@ -1207,6 +1288,37 @@ fn run_setup_pack(args []string) int {
     if items.len == 0 {
         eprintln("xu-setup pack: source contains no files to package")
         << 1
+    }
+    if m.format == "deb" || m.format == "rpm" {
+        $gz_lvl := 6
+        if level_set { gz_lvl = pkg_clamp_level(level, 1, 9) }
+        $raw_sz := 0
+        $fcnt := 0
+        $pkg_sha := ""
+        println("[pack] Building native Linux " + m.format + " package (" + m.target + ")...")
+        if m.format == "deb" {
+            pkg_write_linux_deb(&m, &items, &icon_bytes, &final_out, gz_lvl, $&raw_sz, $&fcnt, $&pkg_sha) >>> (err) {
+                eprintln("xu-setup pack: " + err.msg())
+                << 1
+            }
+        } else {
+            pkg_write_linux_rpm(&m, &items, &icon_bytes, &final_out, gz_lvl, $&raw_sz, $&fcnt, $&pkg_sha) >>> (err) {
+                eprintln("xu-setup pack: " + err.msg())
+                << 1
+            }
+        }
+        out_size := pkg_try_file_size(&final_out)
+        println("============================================================")
+        println("  Package created: " + final_out)
+        println("  App:         " + m.name + " v" + m.version + " (" + m.id + ")")
+        println("  Target:      " + m.target + "  Format: " + m.format)
+        println("  Compression: gzip level " + str(gz_lvl) + "  " + setuppkg.format_ratio(raw_sz, out_size))
+        println("  Entries:     " + str(fcnt))
+        println("  SHA-256:     " + pkg_sha)
+        if out_size > 0 { println("  Output size: " + setuppkg.format_bytes(out_size)) }
+        if loaded_manifest { println("  Manifest:    loaded from setup.xun") }
+        println("============================================================")
+        << 0
     }
     println("[pack] Compressing " + str(items.len) + " entries with " + m.compression + " (level " + str(m.compression_level) + ")...")
     archive := pkg_build_archive(&items, &m.compression, m.compression_level) >>> (err) {

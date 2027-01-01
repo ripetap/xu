@@ -51,6 +51,11 @@ pub struct Manifest {
     pub prefix_linux string
     pub prefix_windows_user string
     pub prefix_windows_system string
+    pub linux_package string
+    pub linux_install_dir string
+    pub linux_recommends string
+    pub maintainer string
+    pub license_name string
     pub shared_assets_id string
     pub shared_assets_version string
     pub shared_assets_url string
@@ -112,6 +117,11 @@ pub fn empty_manifest() Manifest {
         prefix_linux: "",
         prefix_windows_user: "",
         prefix_windows_system: "",
+        linux_package: "",
+        linux_install_dir: "",
+        linux_recommends: "",
+        maintainer: "",
+        license_name: "",
         shared_assets_id: "",
         shared_assets_version: "",
         shared_assets_url: "",
@@ -186,6 +196,11 @@ pub fn clone_manifest(m &Manifest) Manifest {
         prefix_linux: m.prefix_linux + "",
         prefix_windows_user: m.prefix_windows_user + "",
         prefix_windows_system: m.prefix_windows_system + "",
+        linux_package: m.linux_package + "",
+        linux_install_dir: m.linux_install_dir + "",
+        linux_recommends: m.linux_recommends + "",
+        maintainer: m.maintainer + "",
+        license_name: m.license_name + "",
         shared_assets_id: m.shared_assets_id + "",
         shared_assets_version: m.shared_assets_version + "",
         shared_assets_url: m.shared_assets_url + "",
@@ -609,6 +624,17 @@ pub fn parse_manifest(text &string) Manifest {
         if nws >= 0 { m.prefix_windows_system = doc.as_str(nws) }
     }
 
+    n_lpkg := doc.get(root, "linux_package")
+    if n_lpkg >= 0 { m.linux_package = doc.as_str(n_lpkg) }
+    n_linst := doc.get(root, "linux_install_dir")
+    if n_linst >= 0 { m.linux_install_dir = doc.as_str(n_linst) }
+    n_lrec := doc.get(root, "linux_recommends")
+    if n_lrec >= 0 { m.linux_recommends = doc.as_str(n_lrec) }
+    n_mnt := doc.get(root, "maintainer")
+    if n_mnt >= 0 { m.maintainer = doc.as_str(n_mnt) }
+    n_lcn := doc.get(root, "license_name")
+    if n_lcn >= 0 { m.license_name = doc.as_str(n_lcn) }
+
     n_sa := doc.get(root, "shared_assets")
     if n_sa >= 0 && doc.is_dict(n_sa) {
         nsa_id := doc.get(n_sa, "id")
@@ -695,6 +721,11 @@ pub fn encode_manifest(m &Manifest) string {
         if m.prefix_windows_user.len > 0 { doc.add_str(pd, "windows_user", m.prefix_windows_user + "") }
         if m.prefix_windows_system.len > 0 { doc.add_str(pd, "windows_system", m.prefix_windows_system + "") }
     }
+    if m.linux_package.len > 0 { doc.add_str(root, "linux_package", m.linux_package + "") }
+    if m.linux_install_dir.len > 0 { doc.add_str(root, "linux_install_dir", m.linux_install_dir + "") }
+    if m.linux_recommends.len > 0 { doc.add_str(root, "linux_recommends", m.linux_recommends + "") }
+    if m.maintainer.len > 0 { doc.add_str(root, "maintainer", m.maintainer + "") }
+    if m.license_name.len > 0 { doc.add_str(root, "license_name", m.license_name + "") }
     if m.shared_assets_id.len > 0 || m.shared_assets_url.len > 0 || m.shared_assets_version.len > 0 {
         sd := doc.add_dict(root, "shared_assets")
         if m.shared_assets_id.len > 0 { doc.add_str(sd, "id", m.shared_assets_id + "") }
