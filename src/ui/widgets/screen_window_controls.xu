@@ -32,6 +32,46 @@ pub fn (s $&Screen) set_window_controls_policy(id int, policy &WindowControlPoli
     << 0
 }
 
+pub fn (s $&Screen) set_window_controls_input_mode(id int, mode int) int {
+    node := s.node(id) >>>
+    if node.kind != SCREEN_WINDOW_CONTROLS || !s.controls.window_controls.has(id) {
+        >> errors.new("widgets: expected a window controls widget")
+    }
+    controls := $&s.controls
+    store := $&controls.window_controls
+    $item := store.take(id)
+    item.set_input_mode(mode)
+    store[id] = item
+    s.mark_node_dirty_quiet(id)
+    s.mark_paint_dirty()
+    << 0
+}
+
+pub fn (s &Screen) window_controls_popover_open(id int) bool {
+    if !s.controls.window_controls.has(id) { << false }
+    << s.controls.window_controls[id].is_popover_open()
+}
+
+pub fn (s $&Screen) dismiss_window_controls_popover(id int) bool {
+    if !s.controls.window_controls.has(id) { << false }
+    controls := $&s.controls
+    store := $&controls.window_controls
+    $item := store.take(id)
+    was_open := item.touch_st.dismiss()
+    if was_open {
+        item.revealed_val = false
+        item.hovered_btn_val = WIN_BTN_NONE
+        item.armed_btn = WIN_BTN_NONE
+        item.dirty = true
+    }
+    store[id] = item
+    if was_open {
+        s.mark_node_dirty_quiet(id)
+        s.mark_paint_dirty()
+    }
+    << was_open
+}
+
 pub fn (s $&Screen) set_window_controls_pinned(id int, pinned bool) int {
     node := s.node(id) >>>
     if node.kind != SCREEN_WINDOW_CONTROLS || !s.controls.window_controls.has(id) {
