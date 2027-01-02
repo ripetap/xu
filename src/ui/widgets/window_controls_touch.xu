@@ -1,0 +1,607 @@
+@ui/widgets
+
+#math
+#strings
+#ui/draw
+#ui/layout
+
+// Touch-safe floating popover, 120 ms mouse dwell guard, 44×44 touch hit slop,
+// and modal close touch glyph helpers shared by all XU desktop apps and XUOS.
+// Zero #os dependency so freestanding targets compile cleanly.
+
+pub const WIN_INPUT_AUTO = 0
+pub const WIN_INPUT_MOUSE = 1
+pub const WIN_INPUT_TOUCH = 2
+
+pub const WIN_CTRL_HOVER_DWELL_MS = 120
+pub const WIN_CTRL_TOUCH_SLOP = 44
+pub const WIN_CTRL_MODAL_SLOP = 44
+
+pub const WIN_CTRL_POP_PAD = 6
+pub const WIN_CTRL_POP_TILE = 48
+pub const WIN_CTRL_POP_TILE_HOVER = 50
+pub const WIN_CTRL_POP_GAP = 6
+pub const WIN_CTRL_POP_GRID = 102
+pub const WIN_CTRL_POP_SIZE = 114
+pub const WIN_CTRL_POP_RADIUS = 16
+pub const WIN_CTRL_POP_TILE_RADIUS = 11
+pub const WIN_CTRL_POP_CENTER_DOT = 12
+pub const WIN_CTRL_DRAG_THRESH_SQ = 144
+
+pub fn parse_window_input_mode(raw &string) int {
+    low := wc_ascii_lower_str(&strings.trim_space(raw))
+    if low == "touch" { << WIN_INPUT_TOUCH }
+    if low == "mouse" { << WIN_INPUT_MOUSE }
+    << WIN_INPUT_AUTO
+}
+
+pub fn window_control_hit_zone_slop(ox int, oy int, mx int, my int) bool {
+    << mx >= 0 && my >= 0 && mx < ox + 38 && my < oy + 38
+}
+
+pub fn window_control_popover_contains(px int, py int, mx int, my int) bool {
+    << mx >= px && mx < px + WIN_CTRL_POP_SIZE && my >= py && my < py + WIN_CTRL_POP_SIZE
+}
+
+pub fn window_control_popover_hit_button(p &WindowControlPolicy, px int, py int, mx int, my int) int {
+    gx0 := px + WIN_CTRL_POP_PAD
+    gy0 := py + WIN_CTRL_POP_PAD
+    if mx < gx0 || my < gy0 || mx >= gx0 + WIN_CTRL_POP_GRID || my >= gy0 + WIN_CTRL_POP_GRID {
+        << WIN_BTN_NONE
+    }
+    $col := 1
+    if mx < gx0 + WIN_CTRL_POP_GRID / 2 { col = 0 }
+    $row := 1
+    if my < gy0 + WIN_CTRL_POP_GRID / 2 { row = 0 }
+    slots := p.slots()
+    kind := slots[row * 2 + col]
+    if !p.slot_enabled(kind) { << WIN_BTN_NONE }
+    << kind
+}
+
+pub fn modal_close_hit_ex(bx int, by int, mx int, my int, touch_slop bool) bool {
+    if !touch_slop { << modal_close_hit(bx, by, mx, my) }
+    $x0 := bx - 11
+    if x0 < 0 { x0 = 0 }
+    $y0 := by - 11
+    if y0 < 0 { y0 = 0 }
+    << mx >= x0 && mx < x0 + WIN_CTRL_MODAL_SLOP && my >= y0 && my < y0 + WIN_CTRL_MODAL_SLOP
+}
+
+pub struct WindowControlTouchState {
+    pub input_mode int
+    pub hover_in_zone bool
+    pub hover_entered_ms i64
+    pub popover_open bool
+    pub popover_x int
+    pub popover_y int
+    pub dragging bool
+    pub active_btn int
+    pub down_x int
+    pub down_y int
+    pub down_ms i64
+}
+
+pub fn window_control_touch_state_new(input_mode int) WindowControlTouchState {
+    $m := input_mode
+    if m < WIN_INPUT_AUTO || m > WIN_INPUT_TOUCH { m = WIN_INPUT_AUTO }
+    << WindowControlTouchState{
+        input_mode: m,
+        hover_in_zone: false,
+        hover_entered_ms: i64(0),
+        popover_open: false,
+        popover_x: 0,
+        popover_y: 0,
+        dragging: false,
+        active_btn: WIN_BTN_NONE,
+        down_x: 0,
+        down_y: 0,
+        down_ms: i64(0)
+    }
+}
+
+pub fn (st $&WindowControlTouchState) set_input_mode(mode int) {
+    if mode >= WIN_INPUT_AUTO && mode <= WIN_INPUT_TOUCH {
+        st.input_mode = mode
+    }
+}
+
+pub fn (st &WindowControlTouchState) is_touch_mode() bool {
+    << st.input_mode == WIN_INPUT_TOUCH
+}
+
+pub fn (st &WindowControlTouchState) is_popover_open() bool {
+    << st.popover_open
+}
+
+pub fn (st &WindowControlTouchState) popover_bounds(out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    *out_x = st.popover_x
+    *out_y = st.popover_y
+    *out_w = WIN_CTRL_POP_SIZE
+    *out_h = WIN_CTRL_POP_SIZE
+}
+
+pub fn (st $&WindowControlTouchState) dismiss() bool {
+    if !st.popover_open && !st.dragging && st.active_btn == WIN_BTN_NONE {
+        << false
+    }
+    st.popover_open = false
+    st.dragging = false
+    st.active_btn = WIN_BTN_NONE
+    << true
+}
+
+pub fn (st $&WindowControlTouchState) on_blur() bool {
+    $dirty := st.popover_open || st.dragging || st.active_btn != WIN_BTN_NONE || st.hover_in_zone
+    st.hover_in_zone = false
+    st.hover_entered_ms = i64(0)
+    st.popover_open = false
+    st.dragging = false
+    st.active_btn = WIN_BTN_NONE
+    << dirty
+}
+
+pub fn (st $&WindowControlTouchState) on_move(
+    p &WindowControlPolicy,
+    ox int,
+    oy int,
+    mx int,
+    my int,
+    now_ms i64,
+    is_touch bool
+) bool {
+    $dirty := false
+    in_z := window_control_hit_zone(ox, oy, mx, my)
+    if !is_touch {
+        if in_z && !st.hover_in_zone {
+            st.hover_in_zone = true
+            $ts := now_ms
+            if ts <= i64(0) { ts = i64(1) }
+            st.hover_entered_ms = ts
+            dirty = true
+        } else if !in_z && st.hover_in_zone {
+            st.hover_in_zone = false
+            st.hover_entered_ms = i64(0)
+            dirty = true
+        }
+    }
+    if st.popover_open {
+        $next_act := WIN_BTN_NONE
+        if st.dragging {
+            dx := mx - st.down_x
+            dy := my - st.down_y
+            if dx * dx + dy * dy >= WIN_CTRL_DRAG_THRESH_SQ {
+                next_act = window_control_popover_hit_button(p, st.popover_x, st.popover_y, mx, my)
+            }
+        } else {
+            next_act = window_control_popover_hit_button(p, st.popover_x, st.popover_y, mx, my)
+        }
+        if st.active_btn != next_act {
+            st.active_btn = next_act
+            dirty = true
+        }
+    }
+    << dirty
+}
+
+pub fn (st $&WindowControlTouchState) on_down(
+    p &WindowControlPolicy,
+    ox int,
+    oy int,
+    mx int,
+    my int,
+    now_ms i64,
+    is_touch bool,
+    out_btn $&int
+) bool {
+    *out_btn = WIN_BTN_NONE
+    if st.popover_open {
+        if window_control_popover_contains(st.popover_x, st.popover_y, mx, my) {
+            hit := window_control_popover_hit_button(p, st.popover_x, st.popover_y, mx, my)
+            if hit >= 0 {
+                st.popover_open = false
+                st.dragging = false
+                st.active_btn = WIN_BTN_NONE
+                *out_btn = hit
+            }
+            << true
+        }
+        st.popover_open = false
+        st.dragging = false
+        st.active_btn = WIN_BTN_NONE
+        << true
+    }
+
+    use_slop := is_touch || st.input_mode == WIN_INPUT_TOUCH
+    in_tight := window_control_hit_zone(ox, oy, mx, my)
+    $in_hit := in_tight
+    if use_slop { in_hit = window_control_hit_zone_slop(ox, oy, mx, my) }
+    if !in_hit { << false }
+
+    direct_mouse := st.input_mode == WIN_INPUT_MOUSE && !is_touch && in_tight
+    dwell_ok := st.hover_in_zone && st.hover_entered_ms > i64(0) && (now_ms - st.hover_entered_ms) >= i64(WIN_CTRL_HOVER_DWELL_MS)
+    direct_auto := st.input_mode == WIN_INPUT_AUTO && !is_touch && in_tight && dwell_ok
+    if direct_mouse || direct_auto {
+        *out_btn = window_control_hit_button(p, ox, oy, mx, my)
+        << true
+    }
+
+    st.popover_open = true
+    st.popover_x = ox
+    st.popover_y = oy
+    st.dragging = true
+    st.down_x = mx
+    st.down_y = my
+    st.down_ms = now_ms
+    st.active_btn = WIN_BTN_NONE
+    *out_btn = WIN_BTN_NONE
+    << true
+}
+
+pub fn (st $&WindowControlTouchState) on_up(
+    p &WindowControlPolicy,
+    mx int,
+    my int,
+    now_ms i64,
+    out_btn $&int
+) bool {
+    _ := now_ms
+    *out_btn = WIN_BTN_NONE
+    if !st.dragging { << false }
+    st.dragging = false
+    dx := mx - st.down_x
+    dy := my - st.down_y
+    if dx * dx + dy * dy >= WIN_CTRL_DRAG_THRESH_SQ {
+        hit := window_control_popover_hit_button(p, st.popover_x, st.popover_y, mx, my)
+        st.popover_open = false
+        st.active_btn = WIN_BTN_NONE
+        *out_btn = hit
+        << true
+    }
+    << true
+}
+
+fn wc_draw_glyph_scaled_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    scale f64,
+    kind int,
+    cx f64,
+    cy f64,
+    fg int,
+    alpha int,
+    pinned bool,
+    maximized bool
+) {
+    _ := pinned
+    lw := math.max(1.2, 1.35 * scale)
+    if kind == WIN_BTN_CLOSE {
+        r := 3.0 * scale
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy - r, cx + r, cy + r, lw, fg, alpha)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + r, cy - r, cx - r, cy + r, lw, fg, alpha)
+    } else if kind == WIN_BTN_MIN {
+        r := 3.0 * scale
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy, cx + r, cy, lw, fg, alpha)
+    } else if kind == WIN_BTN_MAX {
+        if maximized {
+            tl := math.max(1.0, 1.15 * scale)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 1.4 * scale, cy - 3.0 * scale, cx + 3.2 * scale, cy - 3.0 * scale, tl, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + 3.2 * scale, cy - 3.0 * scale, cx + 3.2 * scale, cy + 1.5 * scale, tl, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * scale, cy - 1.2 * scale, cx + 1.4 * scale, cy - 1.2 * scale, tl, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * scale, cy + 3.2 * scale, cx + 1.4 * scale, cy + 3.2 * scale, tl, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * scale, cy - 1.2 * scale, cx - 3.2 * scale, cy + 3.2 * scale, tl, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + 1.4 * scale, cy - 1.2 * scale, cx + 1.4 * scale, cy + 3.2 * scale, tl, fg, alpha)
+        } else {
+            r := 3.0 * scale
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy, cx + r, cy, lw, fg, alpha)
+            wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx, cy - r, cx, cy + r, lw, fg, alpha)
+        }
+    } else if kind == WIN_BTN_PIN {
+        hw := wc_clamp_i(int(math.round(3.6 * scale)), 1, 32)
+        hh := wc_clamp_i(int(math.round(2.4 * scale)), 1, 32)
+        wc_fill_rect_ptr(base, fb_w, fb_h, stride, int(math.round(cx - 1.8 * scale)), int(math.round(cy - 3.0 * scale)), hw, hh, fg, alpha)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - 3.2 * scale, cy, cx + 3.2 * scale, cy, math.max(1.1, 1.25 * scale), fg, alpha)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx, cy + 0.2 * scale, cx, cy + 3.2 * scale, math.max(1.1, 1.2 * scale), fg, alpha)
+    }
+}
+
+pub fn paint_window_controls_popover_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    px int,
+    py int,
+    dark bool,
+    mx int,
+    my int,
+    policy &WindowControlPolicy,
+    pinned bool,
+    maximized bool,
+    active_btn int
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    sz := WIN_CTRL_POP_SIZE
+    rad := WIN_CTRL_POP_RADIUS
+    // Soft ambient shadow + subtle floating card frame
+    wc_fill_rrect_ptr_a(base, fb_w, fb_h, stride, (px - 2) * sc, (py + 2) * sc, (sz + 4) * sc, (sz + 4) * sc, (rad + 2) * sc, 0x000000, wc_clamp_i(64, 0, 255))
+    wc_fill_rrect_ptr_a(base, fb_w, fb_h, stride, (px - 1) * sc, (py + 1) * sc, (sz + 2) * sc, (sz + 2) * sc, (rad + 1) * sc, 0x000000, wc_clamp_i(42, 0, 255))
+    $card_bg := 0x16181F
+    $card_bdr := 0x2E3444
+    if !dark {
+        card_bg = 0xF8FAFC
+        card_bdr = 0xCBD5E1
+    }
+    wc_fill_rrect_ptr(base, fb_w, fb_h, stride, px * sc, py * sc, sz * sc, sz * sc, rad * sc, card_bdr)
+    wc_fill_rrect_ptr(base, fb_w, fb_h, stride, (px + 1) * sc, (py + 1) * sc, (sz - 2) * sc, (sz - 2) * sc, (rad - 1) * sc, card_bg)
+
+    gx := px + WIN_CTRL_POP_PAD
+    gy := py + WIN_CTRL_POP_PAD
+    gsize := WIN_CTRL_POP_GRID
+    pcx := (gx + gsize / 2) * sc
+    pcy := (gy + gsize / 2) * sc
+    prad := (WIN_CTRL_POP_CENTER_DOT / 2) * sc
+    pbox := prad + 2
+    pbw := pbox * 2
+    cbg := wc_save_bg_rect_ptr(base, fb_w, fb_h, stride, pcx - pbox, pcy - pbox, pbw, pbw)
+
+    hov_kind := window_control_popover_hit_button(policy, px, py, mx, my)
+    slots := policy.slots()
+    for si in 0:4 {
+        kind := slots[si]
+        enabled := policy.slot_enabled(kind)
+        col := si % 2
+        row := si / 2
+        $mask := 4
+        if si == 0 { mask = 1 }
+        else if si == 1 { mask = 2 }
+        else if si == 2 { mask = 8 }
+        hot := enabled && (active_btn == kind || (active_btn == WIN_BTN_NONE && hov_kind == kind))
+        $tw := WIN_CTRL_POP_TILE
+        if hot { tw = WIN_CTRL_POP_TILE_HOVER }
+        $tx := gx
+        if col == 1 { tx = gx + gsize - tw }
+        $ty := gy
+        if row == 1 { ty = gy + gsize - tw }
+        fill := window_control_tile_rgb(kind, dark, hot, enabled, pinned)
+        wc_fill_shaded_quad_tile_ptr(base, fb_w, fb_h, stride, tx * sc, ty * sc, tw * sc, tw * sc, WIN_CTRL_POP_TILE_RADIUS * sc, mask, fill)
+        if enabled {
+            fg := window_control_glyph_rgb(kind, pinned)
+            $alpha := 224
+            if hot { alpha = 248 }
+            gcx := (f64(tx) + f64(tw) * 0.5) * f64(sc)
+            gcy := (f64(ty) + f64(tw) * 0.5) * f64(sc)
+            wc_draw_glyph_scaled_ptr(base, fb_w, fb_h, stride, 2.6 * f64(sc), kind, gcx, gcy, fg, alpha, pinned, maximized)
+        }
+    }
+    wc_restore_circle_cutout_ptr(base, fb_w, fb_h, stride, &cbg, pcx - pbox, pcy - pbox, pbw, pbw, pcx, pcy, prad)
+}
+
+fn wc_fill_rrect_ptr_a(base *raw u32, fb_w int, fb_h int, stride int, x int, y int, w int, h int, rad int, rgb int, alpha int) {
+    if w <= 0 || h <= 0 || alpha <= 0 { << }
+    $py := y
+    while py < y + h {
+        if py >= 0 && py < fb_h {
+            $px := x
+            while px < x + w {
+                if px >= 0 && px < fb_w {
+                    cov := wc_ssaa_corner_cov(px, py, x, y, w, h, rad, 15)
+                    if cov > 0 {
+                        eff_a := (alpha * cov + 8) / 16
+                        if eff_a > 0 {
+                            wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, eff_a)
+                        }
+                    }
+                }
+                px += 1
+            }
+        }
+        py += 1
+    }
+}
+
+pub fn paint_window_controls_popover_argb(
+    pixels $&[]u32,
+    fb_w int,
+    fb_h int,
+    px int,
+    py int,
+    dark bool,
+    mx int,
+    my int,
+    policy &WindowControlPolicy,
+    pinned bool,
+    maximized bool,
+    active_btn int
+) {
+    if fb_w <= 0 || fb_h <= 0 || pixels.len < fb_w * fb_h { << }
+    unsafe {
+        base := (&pixels[0]) as *raw u32
+        paint_window_controls_popover_argb_ptr(base, fb_w, fb_h, fb_w, 1, px, py, dark, mx, my, policy, pinned, maximized, active_btn)
+    }
+}
+
+pub fn paint_modal_close_touch_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    bx int,
+    by int,
+    dark bool,
+    hovered bool,
+    touch_mode bool
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    fill := modal_close_rgb(dark, hovered)
+    wc_fill_shaded_quad_tile_ptr(base, fb_w, fb_h, stride, bx * sc, by * sc, 22 * sc, 22 * sc, 5 * sc, 15, fill)
+    if hovered || touch_mode {
+        cx := f64(bx + 11) * f64(sc)
+        cy := f64(by + 11) * f64(sc)
+        r := 4.0 * f64(sc)
+        lw := 1.45 * f64(sc)
+        $alpha := 210
+        if hovered { alpha = 242 }
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx - r, cy - r, cx + r, cy + r, lw, 0x4D0000, alpha)
+        wc_draw_seg_ptr(base, fb_w, fb_h, stride, cx + r, cy - r, cx - r, cy + r, lw, 0x4D0000, alpha)
+    }
+}
+
+pub fn paint_modal_close_touch_argb(
+    pixels $&[]u32,
+    fb_w int,
+    fb_h int,
+    bx int,
+    by int,
+    dark bool,
+    hovered bool,
+    touch_mode bool
+) {
+    if fb_w <= 0 || fb_h <= 0 || pixels.len < fb_w * fb_h { << }
+    unsafe {
+        base := (&pixels[0]) as *raw u32
+        paint_modal_close_touch_argb_ptr(base, fb_w, fb_h, fb_w, 1, bx, by, dark, hovered, touch_mode)
+    }
+}
+
+fn build_wc_pop_quadrant_path(si int, gx f64, gy f64, hovered bool) draw.Path {
+    $tw := f64(WIN_CTRL_POP_TILE)
+    if hovered { tw = f64(WIN_CTRL_POP_TILE_HOVER) }
+    $gap := 3.0
+    if hovered { gap = 1.0 }
+    gsize := f64(WIN_CTRL_POP_GRID)
+    cx := gx + gsize * 0.5
+    cy := gy + gsize * 0.5
+    cr := f64(WIN_CTRL_POP_CENTER_DOT) * 0.5
+    orad := f64(WIN_CTRL_POP_TILE_RADIUS)
+    off := math.sqrt(math.max(0.0, cr * cr - gap * gap))
+    pi := 3.141592653589793
+    $p := draw.new_path(256)
+    if si == 0 {
+        tx0 := gx
+        ty0 := gy
+        tx1 := gx + tw
+        ty1 := gy + tw
+        a_start := math.atan2(ty1 - off - cy, tx1 - cx)
+        a_end := math.atan2(ty1 - cy, tx1 - off - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0 + orad, ty0)
+        _ := p.line_to(tx1, ty0)
+        _ := p.line_to(tx1, ty1 - off)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx0, ty1)
+        _ := p.line_to(tx0, ty0 + orad)
+        _ := wc_append_arc($&p, tx0 + orad, ty0 + orad, orad, pi, 1.5 * pi)
+        _ := p.close()
+    } else if si == 1 {
+        tx0 := gx + gsize - tw
+        ty0 := gy
+        tx1 := gx + gsize
+        ty1 := gy + tw
+        a_start := math.atan2(ty1 - cy, tx0 + off - cx)
+        a_end := math.atan2(ty1 - off - cy, tx0 - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0, ty0)
+        _ := p.line_to(tx1 - orad, ty0)
+        _ := wc_append_arc($&p, tx1 - orad, ty0 + orad, orad, 1.5 * pi, 2.0 * pi)
+        _ := p.line_to(tx1, ty1)
+        _ := p.line_to(tx0 + off, ty1)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx0, ty0)
+        _ := p.close()
+    } else if si == 2 {
+        tx0 := gx
+        ty0 := gy + gsize - tw
+        tx1 := gx + tw
+        ty1 := gy + gsize
+        a_start := math.atan2(ty0 - cy, tx1 - off - cx)
+        a_end := math.atan2(ty0 + off - cy, tx1 - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0, ty0)
+        _ := p.line_to(tx1 - off, ty0)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx1, ty1)
+        _ := p.line_to(tx0 + orad, ty1)
+        _ := wc_append_arc($&p, tx0 + orad, ty1 - orad, orad, 0.5 * pi, pi)
+        _ := p.close()
+    } else {
+        tx0 := gx + gsize - tw
+        ty0 := gy + gsize - tw
+        tx1 := gx + gsize
+        ty1 := gy + gsize
+        a_start := math.atan2(ty0 + off - cy, tx0 - cx)
+        a_end := math.atan2(ty0 - cy, tx0 + off - cx)
+        $sw_end := a_end
+        if sw_end > a_start { sw_end = sw_end - 2.0 * pi }
+        _ := p.move_to(tx0 + off, ty0)
+        _ := p.line_to(tx1, ty0)
+        _ := p.line_to(tx1, ty1 - orad)
+        _ := wc_append_arc($&p, tx1 - orad, ty1 - orad, orad, 0.0, 0.5 * pi)
+        _ := p.line_to(tx0, ty1)
+        _ := p.line_to(tx0, ty0 + off)
+        _ := wc_append_arc($&p, cx, cy, cr, a_start, sw_end)
+        _ := p.line_to(tx0 + off, ty0)
+        _ := p.close()
+    }
+    << p
+}
+
+pub fn paint_window_controls_popover_frame(
+    frame $&draw.Frame,
+    ox f64,
+    oy f64,
+    styles &Styles,
+    policy &WindowControlPolicy,
+    active_btn int,
+    pinned bool,
+    maximized bool
+) int {
+    dark := token_color_luma(styles.background) <= 128.0
+    sz := f64(WIN_CTRL_POP_SIZE)
+    rad := f64(WIN_CTRL_POP_RADIUS)
+    $card_bg := 0x16181F
+    $card_bdr := 0x2E3444
+    if !dark {
+        card_bg = 0xF8FAFC
+        card_bdr = 0xCBD5E1
+    }
+    frame.fill_round_rect(ox - 2.0, oy + 2.0, sz + 4.0, sz + 4.0, rad + 2.0, draw.rgba(0, 0, 0, 64)) >>>
+    frame.fill_round_rect(ox, oy, sz, sz, rad, wc_rgb_to_color(card_bdr, 255)) >>>
+    frame.fill_round_rect(ox + 1.0, oy + 1.0, sz - 2.0, sz - 2.0, rad - 1.0, wc_rgb_to_color(card_bg, 255)) >>>
+    gx := ox + f64(WIN_CTRL_POP_PAD)
+    gy := oy + f64(WIN_CTRL_POP_PAD)
+    gsize := f64(WIN_CTRL_POP_GRID)
+    slots := policy.slots()
+    for si in 0:4 {
+        kind := slots[si]
+        enabled := policy.slot_enabled(kind)
+        hot := enabled && active_btn == kind
+        qp := build_wc_pop_quadrant_path(si, gx, gy, hot)
+        base_rgb := window_control_tile_rgb(kind, dark, hot, enabled, pinned)
+        frame.fill_path(&qp, wc_rgb_to_color(base_rgb, 255), draw.FILL_NONZERO) >>>
+        if enabled {
+            col := si % 2
+            row := si / 2
+            $tw := f64(WIN_CTRL_POP_TILE)
+            if hot { tw = f64(WIN_CTRL_POP_TILE_HOVER) }
+            $tx := gx
+            if col == 1 { tx = gx + gsize - tw }
+            $ty := gy
+            if row == 1 { ty = gy + gsize - tw }
+            fg_rgb := window_control_glyph_rgb(kind, pinned)
+            $alpha := 224
+            if hot { alpha = 248 }
+            wc_paint_glyph_frame(frame, kind, tx + tw * 0.5, ty + tw * 0.5, 2.6, wc_rgb_to_color(fg_rgb, alpha), pinned, maximized) >>>
+        }
+    }
+    << 0
+}

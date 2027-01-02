@@ -481,6 +481,7 @@ pub struct WindowControls {
     armed_btn int
     focused_val bool
     dirty bool
+    touch_st WindowControlTouchState
     logo []draw.Image
 }
 
@@ -490,7 +491,7 @@ pub fn window_controls(identity &ui.CanvasEvent, id int, bounds &layout.Rect, po
         policy_val: WindowControlPolicy{show_min: policy.show_min, show_max: policy.show_max, show_pin: policy.show_pin},
         pinned_val: false, maximized_val: false, enabled_val: true,
         revealed_val: false, hovered_btn_val: WIN_BTN_NONE, armed_btn: WIN_BTN_NONE,
-        focused_val: false, dirty: true, logo: []draw.Image{}
+        focused_val: false, dirty: true, touch_st: window_control_touch_state_new(WIN_INPUT_AUTO), logo: []draw.Image{}
     }
 }
 
@@ -501,6 +502,9 @@ pub fn (wc &WindowControls) is_pinned() bool { << wc.pinned_val }
 pub fn (wc &WindowControls) is_maximized() bool { << wc.maximized_val }
 pub fn (wc &WindowControls) is_enabled() bool { << wc.enabled_val }
 pub fn (wc &WindowControls) is_revealed() bool { << wc.revealed_val || wc.focused_val }
+pub fn (wc &WindowControls) is_popover_open() bool { << wc.touch_st.is_popover_open() }
+pub fn (wc $&WindowControls) set_input_mode(mode int) { wc.touch_st.set_input_mode(mode)
+    wc.dirty = true }
 pub fn (wc &WindowControls) hovered_button() int { << wc.hovered_btn_val }
 pub fn (wc &WindowControls) needs_paint() bool { << wc.dirty }
 pub fn (wc $&WindowControls) painted() { wc.dirty = false }
@@ -592,12 +596,19 @@ pub fn (wc &WindowControls) cursor_at(x f64, y f64) int {
 
 pub fn (wc $&WindowControls) input(event &ui.InputEvent) Action {
     if !wc.enabled_val || !belongs(&wc.identity, event) { << no_action(wc.id_val, wc.dirty) }
+    ox := int(wc.rect.x)
+    oy := int(wc.rect.y)
+    ex := int(event.x)
+    ey := int(event.y)
+    $now_ms := i64(event.time_ns / 1000000)
+    if now_ms <= i64(0) { now_ms = i64(1) }
     inside := wc.rect.contains(event.x, event.y)
     if event.kind == ui.EV_POINTER_MOVE || event.kind == ui.EV_POINTER_ENTER || event.kind == ui.EV_POINTER_LEAVE {
         rev := event.kind != ui.EV_POINTER_LEAVE && inside
         $hb := WIN_BTN_NONE
         if rev { hb = wc.hit_button_local(event.x, event.y) }
-        if wc.revealed_val != rev || wc.hovered_btn_val != hb {
+        td := wc.touch_st.on_move(&wc.policy_val, ox, oy, ex, ey, now_ms, false)
+        if wc.revealed_val != rev || wc.hovered_btn_val != hb || td {
             wc.revealed_val = rev
             wc.hovered_btn_val = hb
             wc.dirty = true
@@ -605,31 +616,35 @@ pub fn (wc $&WindowControls) input(event &ui.InputEvent) Action {
         << no_action(wc.id_val, wc.dirty)
     }
     if event.kind == ui.EV_POINTER_CANCEL {
-        if wc.armed_btn >= 0 || wc.revealed_val || wc.hovered_btn_val >= 0 {
-            wc.armed_btn = WIN_BTN_NONE
-            wc.revealed_val = false
-            wc.hovered_btn_val = WIN_BTN_NONE
-            wc.dirty = true
-        }
+        _ := wc.touch_st.on_blur()
+        wc.armed_btn = WIN_BTN_NONE
+        wc.revealed_val = false
+        wc.hovered_btn_val = WIN_BTN_NONE
+        wc.dirty = true
         << no_action(wc.id_val, wc.dirty)
     }
-    if event.kind == ui.EV_POINTER_DOWN && event.button == ui.BUTTON_LEFT && inside {
-        hb := wc.hit_button_local(event.x, event.y)
-        wc.revealed_val = true
-        wc.hovered_btn_val = hb
-        wc.armed_btn = hb
-        wc.dirty = true
-        << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: hb >= 0, consumed: true, value: f64(hb)}
-    }
-    if event.kind == ui.EV_POINTER_UP && event.button == ui.BUTTON_LEFT && wc.armed_btn >= 0 {
-        hit := wc.hit_button_local(event.x, event.y)
-        armed := wc.armed_btn
-        wc.armed_btn = WIN_BTN_NONE
-        wc.dirty = true
-        if hit == armed && hit >= 0 {
-            << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(hit)}
+    if event.kind == ui.EV_POINTER_DOWN && event.button == ui.BUTTON_LEFT {
+        $btn := WIN_BTN_NONE
+        if wc.touch_st.on_down(&wc.policy_val, ox, oy, ex, ey, now_ms, false, $&btn) {
+            wc.dirty = true
+            if btn >= 0 {
+                wc.revealed_val = true
+                wc.hovered_btn_val = btn
+                wc.armed_btn = WIN_BTN_NONE
+                << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(btn)}
+            }
+            << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: wc.touch_st.is_popover_open(), consumed: true, value: 0.0}
         }
-        << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+    }
+    if event.kind == ui.EV_POINTER_UP && event.button == ui.BUTTON_LEFT {
+        $btn := WIN_BTN_NONE
+        if wc.touch_st.on_up(&wc.policy_val, ex, ey, now_ms, $&btn) {
+            wc.dirty = true
+            if btn >= 0 {
+                << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(btn)}
+            }
+            << Action{kind: ACTION_NONE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: 0.0}
+        }
     }
     if event.kind == ui.EV_KEY_DOWN && wc.focused_val {
         if event.key == ui.KEY_ENTER || event.key == 32 {
@@ -639,6 +654,7 @@ pub fn (wc $&WindowControls) input(event &ui.InputEvent) Action {
             << Action{kind: ACTION_ACTIVATE, id: wc.id_val, needs_paint: true, request_focus: false, consumed: true, value: f64(act_btn)}
         }
         if event.key == ui.KEY_ESCAPE {
+            _ := wc.touch_st.dismiss()
             wc.revealed_val = false
             wc.hovered_btn_val = WIN_BTN_NONE
             wc.dirty = true

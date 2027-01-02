@@ -137,11 +137,15 @@ fn (s $&Screen) wc_place(id int, bounds &layout.Rect) int {
 }
 
 fn (s $&Screen) wc_paint(id int, frame $&draw.Frame, styles &Styles, popup bool) int {
-    if popup { << 0 }
-    if s.controls.window_controls.has(id) {
-        << s.controls.window_controls[id].paint_styled(frame, styles) >>>
+    if !s.controls.window_controls.has(id) { << 0 }
+    if popup {
+        item := &s.controls.window_controls[id]
+        if item.is_popover_open() {
+            << paint_window_controls_popover_frame(frame, f64(item.touch_st.popover_x), f64(item.touch_st.popover_y), styles, &item.policy_val, item.touch_st.active_btn, item.pinned_val, item.maximized_val) >>>
+        }
+        << 0
     }
-    << 0
+    << s.controls.window_controls[id].paint_styled(frame, styles) >>>
 }
 
 fn (s $&Screen) wc_input(id int, route int, event &ui.InputEvent) Action {
@@ -153,6 +157,7 @@ fn (s $&Screen) wc_input(id int, route int, event &ui.InputEvent) Action {
         if route == ROUTE_FOCUS { item.focused_val = true
             item.dirty = true }
         else if route == ROUTE_BLUR || route == ROUTE_CANCEL { item.focused_val = false
+            _ := item.touch_st.on_blur()
             item.revealed_val = false
             item.hovered_btn_val = WIN_BTN_NONE
             item.armed_btn = WIN_BTN_NONE
