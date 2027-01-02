@@ -428,12 +428,76 @@ fn x64_blk_guards_local_nz(f &mir.MFn, ra &RaInfo, pbi int, target int, loc int)
     << false
 }
 
+fn x64_val_proven_pos_i64(f &mir.MFn, bi int, ii int, v int, cold &[]bool) bool {
+    if v <= -2 {
+        ci := 0 - v - 2
+        << ci >= 0 && ci < f.consts.len && f.consts[ci] >= 1
+    }
+    if v < 0 { << false }
+    $cur_b := bi
+    $cur_ii := ii
+    $di := -1
+    for _ in 0:3 {
+        di = x64_blk_last_def(f, cur_b, v, cur_ii)
+        if di >= 0 { <- }
+        if x64_blk_redefs_before(f, cur_b, cur_ii, v, -1) { <- }
+        np := x64_live_single_pred(f, cold, cur_b)
+        if np < 0 || np == cur_b { <- }
+        cur_b = np
+        cur_ii = -1
+    }
+    if di >= 0 {
+        if f.instrs[di].kind == mir.MI_COPY && f.instrs[di].b >= 0 && !x64_blk_redefs_after(f, cur_b, di, v, f.instrs[di].b, -1) {
+            di = x64_blk_last_def(f, cur_b, f.instrs[di].b, di)
+        }
+        if di >= 0 && f.instrs[di].kind == mir.MI_SELECT {
+            sins := &f.instrs[di]
+            for side in 0:2 {
+                $cv_op := sins.c
+                $v_op := sins.d
+                if side == 1 { cv_op = sins.d  v_op = sins.c }
+                if sins.b >= 0 && cv_op <= -2 && 0 - cv_op - 2 < f.consts.len && f.consts[0 - cv_op - 2] >= 1 {
+                    ci := x64_blk_last_def(f, cur_b, sins.b, di)
+                    if ci >= 0 && f.instrs[ci].kind == mir.MI_BIN && !mir.mfn_sval_eq(f, f.instrs[ci].sym, "u") {
+                        cins := &f.instrs[ci]
+                        if cins.c == v_op && cins.d <= -2 && 0 - cins.d - 2 < f.consts.len {
+                            cv := f.consts[0 - cins.d - 2]
+                            if (side == 0 && ((cins.b == mir.BIN_LT && cv >= 1) || (cins.b == mir.BIN_LE && cv >= 0))) ||
+                               (side == 1 && ((cins.b == mir.BIN_GE && cv >= 1) || (cins.b == mir.BIN_GT && cv >= 0))) { << true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if x64_blk_redefs_before(f, bi, ii, v, -1) { << false }
+    p0 := x64_live_single_pred(f, cold, bi)
+    if p0 < 0 || p0 == bi || f.blocks[p0].tkind != mir.TKIND_BRANCH || f.blocks[p0].tb == f.blocks[p0].tc {
+        << false
+    }
+    on_true := f.blocks[p0].tb == bi
+    if !on_true && f.blocks[p0].tc != bi { << false }
+    t_z := f.blocks[p0].ta
+    if t_z < 0 { << false }
+    tz_ii := x64_blk_last_def(f, p0, t_z, -1)
+    if tz_ii < 0 || x64_blk_redefs_after(f, p0, tz_ii, t_z, v, -1) { << false }
+    tins := &f.instrs[tz_ii]
+    if tins.kind != mir.MI_BIN || mir.mfn_sval_eq(f, tins.sym, "u") || mir.mfn_sval_eq(f, tins.sym, "u32") { << false }
+    if tins.c == v && tins.d <= -2 && 0 - tins.d - 2 < f.consts.len {
+        cv := f.consts[0 - tins.d - 2]
+        if on_true { << (tins.b == mir.BIN_GT && cv >= 0) || (tins.b == mir.BIN_GE && cv >= 1) }
+        << (tins.b == mir.BIN_LE && cv >= 0) || (tins.b == mir.BIN_LT && cv >= 1)
+    }
+    << false
+}
+
 fn x64_udiv_is_nonzero_guarded(f &mir.MFn, ra &RaInfo, bi int, ii int, ins &mir.MInstr, cold &[]bool) bool {
     if ins.d <= -2 {
         ci := 0 - ins.d - 2
         << ci >= 0 && ci < f.consts.len && f.consts[ci] != 0
     }
     if ins.d < 0 { << false }
+    if x64_val_proven_pos_i64(f, bi, ii, ins.d, cold) { << true }
     is_u32 := mir.mfn_sval_eq(f, ins.sym, "u32")
     // Offset-from-base nonzero check for `u32` (e.g. unrolled `d = base + k`, `1 <= k <= 64`, `base` >= 1).
     $chk_d := ins.d
@@ -515,6 +579,7 @@ fn x64_div_is_guarded(f &mir.MFn, ra &RaInfo, bi int, ii int, ins &mir.MInstr, c
         << false
     }
     if ins.d < 0 { << false }
+    if x64_val_proven_pos_i64(f, bi, ii, ins.d, cold) { << true }
     if ins.c <= -2 {
         ci := 0 - ins.c - 2
         if ci < 0 || ci >= f.consts.len || f.consts[ci] == -9223372036854775807 - 1 {

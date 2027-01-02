@@ -1058,6 +1058,26 @@ fn ver_match_scaled_iv_expr(
     sdef := loop_def(f, lp, sh_t)
     if sdef < 0 { << false }
     sins := &f.instrs[sdef]
+    if sins.kind == mir.MI_BIN && (sins.b == mir.BIN_SHR || sins.b == mir.BIN_DIV) &&
+       (mir.mfn_sval_len(f, sins.sym) == 0 || mir.mfn_sval_eq(f, sins.sym, "u")) &&
+       c_off == 0 && post_t < 0 && post_l < 0 && sins.c >= 0 && sins.d <= -2 {
+        $sh_r := f.consts[0 - sins.d - 2]
+        if sins.b == mir.BIN_DIV {
+            if sh_r >= 2 && (sh_r & (sh_r - 1)) == 0 {
+                $k := 0
+                $tmp_d := sh_r
+                while tmp_d > 1 { tmp_d = tmp_d >> 1  k += 1 }
+                sh_r = k
+            } else {
+                sh_r = 0
+            }
+        }
+        if sh_r >= 1 && sh_r <= 62 && ver_is_iv_load_before_step(f, lp, sins.c, iv, step_blk, step_store_ii) {
+            *out_sh = 0 - sh_r
+            *out_off = 0
+            << true
+        }
+    }
     if sins.kind != mir.MI_BIN || sins.b != mir.BIN_SHL || sins.c < 0 || sins.d > -2 { << false }
     sh := f.consts[0 - sins.d - 2]
     if sh < 1 || sh > 3 { << false }

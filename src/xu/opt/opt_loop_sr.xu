@@ -227,7 +227,7 @@ fn clone_loop(f $&mir.MFn, lp &mir.LoopInfo, checks &[]BceCheck, iv int, hv int,
     }
     $has_scaled := false
     for ci in 0:checks.len {
-        if checks[ci].idx_scale_shift > 0 || checks[ci].inv_base2_temp >= 0 || checks[ci].inv_base2_local >= 0 || checks[ci].post_inv_temp >= 0 || checks[ci].post_inv_local >= 0 {
+        if checks[ci].idx_scale_shift != 0 || checks[ci].inv_base2_temp >= 0 || checks[ci].inv_base2_local >= 0 || checks[ci].post_inv_temp >= 0 || checks[ci].post_inv_local >= 0 {
             has_scaled = true
             <-
         }
@@ -451,7 +451,7 @@ fn clone_loop(f $&mir.MFn, lp &mir.LoopInfo, checks &[]BceCheck, iv int, hv int,
         if !ck.lower_only && ck.inv_base_temp < 0 && ck.inv_base_local < 0 && ck.inv_base_field_off < 0 && ck.desc_deref_off < 0 && ck.inv_len_temp == -1 && ck.idx_scale_shift == 0 && ck.inv_base2_temp < 0 && ck.inv_base2_local < 0 && ck.post_inv_temp < 0 && ck.post_inv_local < 0 && ck.dom_hi_temp < 0 && ck.dom_hi_local < 0 {
             ->
         }
-        if ck.idx_scale_shift > 0 || ck.inv_base2_temp >= 0 || ck.inv_base2_local >= 0 || ck.post_inv_temp >= 0 || ck.post_inv_local >= 0 {
+        if ck.idx_scale_shift != 0 || ck.inv_base2_temp >= 0 || ck.inv_base2_local >= 0 || ck.post_inv_temp >= 0 || ck.post_inv_local >= 0 {
             $bval := mir.alloc_const(f, 0)
             $has_inv := false
             if ck.inv_base_temp >= 0 || ck.inv_base_local >= 0 {
@@ -509,6 +509,9 @@ fn clone_loop(f $&mir.MFn, lp &mir.LoopInfo, checks &[]BceCheck, iv int, hv int,
             if ck.idx_scale_shift > 0 {
                 lo_sc = mir.alloc_temp(f)
                 add_instr(f, g_load, new_instr(mir.MI_BIN, lo_sc, mir.BIN_SHL, lo_sum, mir.alloc_const(f, ck.idx_scale_shift), line))
+            } else if ck.idx_scale_shift < 0 {
+                lo_sc = mir.alloc_temp(f)
+                add_instr(f, g_load, new_instr(mir.MI_BIN, lo_sc, mir.BIN_SHR, lo_sum, mir.alloc_const(f, 0 - ck.idx_scale_shift), line))
             }
             $post_v := -1
             if ck.post_inv_temp >= 0 || ck.post_inv_local >= 0 {
@@ -558,6 +561,9 @@ fn clone_loop(f $&mir.MFn, lp &mir.LoopInfo, checks &[]BceCheck, iv int, hv int,
                 if ck.idx_scale_shift > 0 {
                     hi_sc = mir.alloc_temp(f)
                     add_instr(f, g_load, new_instr(mir.MI_BIN, hi_sc, mir.BIN_SHL, hi_sum, mir.alloc_const(f, ck.idx_scale_shift), line))
+                } else if ck.idx_scale_shift < 0 {
+                    hi_sc = mir.alloc_temp(f)
+                    add_instr(f, g_load, new_instr(mir.MI_BIN, hi_sc, mir.BIN_SHR, hi_sum, mir.alloc_const(f, 0 - ck.idx_scale_shift), line))
                 }
                 $max_idx := hi_sc
                 if post_v >= 0 {

@@ -1684,7 +1684,7 @@ fn x64_pop_gpr(cb $&mc.CodeBuffer, r int) {
     xb(cb, 0x58 + (r & 7))
 }
 
-fn x64_fma_kind(f &mir.MFn, bi int, ins &mir.MInstr, ra &RaInfo, uses &[]int, idx_mode &[]int, fp_fold_ld &[]int, out_nx $&int) int {
+fn x64_fma_kind(f &mir.MFn, bi int, ins &mir.MInstr, ra &RaInfo, uses &[]int, idx_mode &[]int, fp_fold_ld &[]int, out_nx $&int, unfuse_serial bool) int {
     *out_nx = -1
     if ins.a < 0 || ins.a >= uses.len || uses[ins.a] != 1 || ins.next < 0 {
         << 0
@@ -1717,7 +1717,7 @@ fn x64_fma_kind(f &mir.MFn, bi int, ins &mir.MInstr, ra &RaInfo, uses &[]int, id
     }
     nx := &f.instrs[cur]
     if ins.kind == mir.MI_BIN && ins.b == mir.BIN_FMUL && nx.kind == mir.MI_BIN {
-        if codegen_is_serial_fp_fma(f, bi, ra, uses, ins, cur) { << 0 }
+        if unfuse_serial && codegen_is_serial_fp_fma(f, bi, ra, uses, ins, cur) { << 0 }
         if nx.b == mir.BIN_FADD && ((nx.c == ins.a && nx.d != ins.a) || (nx.d == ins.a && nx.c != ins.a)) {
             *out_nx = cur
             << 1

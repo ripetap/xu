@@ -915,7 +915,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                 $fk := 0
                 $fma_nx := -1
                 if use_fma {
-                    fk = x64_fma_kind(f, bi, &ins, &ra, &uses, &idx_mode, &fp_fold_ld, $&fma_nx)
+                    fk = x64_fma_kind(f, bi, &ins, &ra, &uses, &idx_mode, &fp_fold_ld, $&fma_nx, tgt_os != target.OS_MACOS)
                 }
                 if (fk == 1 || fk == 2) && fma_nx >= 0 {
                     nx := ~f.instrs[fma_nx]
@@ -1175,7 +1175,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                     $fk := 0
                     $fma_nx := -1
                     if use_fma {
-                        fk = x64_fma_kind(f, bi, &ins, &ra, &uses, &idx_mode, &fp_fold_ld, $&fma_nx)
+                        fk = x64_fma_kind(f, bi, &ins, &ra, &uses, &idx_mode, &fp_fold_ld, $&fma_nx, tgt_os != target.OS_MACOS)
                     }
                     $did_fma := false
                     if (fk >= 3) && fma_nx >= 0 {

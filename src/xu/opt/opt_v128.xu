@@ -526,25 +526,35 @@ fn sc_v16b_word(f $&mir.MFn, bb int, op int, lw int, rw int, line int) int {
 pub fn opt_v128_scalarize(f $&mir.MFn) bool {
     nt := f.temps.len
     $has_v := false
-    $is_vec := []bool{}
     for t in 0:nt {
-        v := t < f.temps_nslots.len && f.temps_nslots[t] == 2
-        is_vec.push(v)
-        if v { has_v = true }
-    }
-    for ii in 0:f.instrs.len {
-        k := f.instrs[ii].kind
-        if k == mir.MI_VLOAD128 || k == mir.MI_VSTORE128 || k == mir.MI_VBIN128 ||
-           k == mir.MI_VPACK128 || k == mir.MI_VEXTRACT ||
-           ((k == mir.MI_LOAD_LOCAL || k == mir.MI_STORE_LOCAL) && f.instrs[ii].d == 16) {
+        if t < f.temps_nslots.len && f.temps_nslots[t] == 2 {
             has_v = true
-            if (k == mir.MI_VLOAD128 || k == mir.MI_VBIN128 || k == mir.MI_VPACK128 || (k == mir.MI_LOAD_LOCAL && f.instrs[ii].d == 16)) &&
-               f.instrs[ii].a >= 0 && f.instrs[ii].a < nt {
-                is_vec[f.instrs[ii].a] = true
+            <-
+        }
+    }
+    if !has_v {
+        for ii in 0:f.instrs.len {
+            k := f.instrs[ii].kind
+            if k == mir.MI_VLOAD128 || k == mir.MI_VSTORE128 || k == mir.MI_VBIN128 ||
+               k == mir.MI_VPACK128 || k == mir.MI_VEXTRACT ||
+               ((k == mir.MI_LOAD_LOCAL || k == mir.MI_STORE_LOCAL) && f.instrs[ii].d == 16) {
+                has_v = true
+                <-
             }
         }
     }
     if !has_v { << false }
+    $is_vec := []bool{}
+    for t in 0:nt {
+        is_vec.push(t < f.temps_nslots.len && f.temps_nslots[t] == 2)
+    }
+    for ii in 0:f.instrs.len {
+        k := f.instrs[ii].kind
+        if (k == mir.MI_VLOAD128 || k == mir.MI_VBIN128 || k == mir.MI_VPACK128 || (k == mir.MI_LOAD_LOCAL && f.instrs[ii].d == 16)) &&
+           f.instrs[ii].a >= 0 && f.instrs[ii].a < nt {
+            is_vec[f.instrs[ii].a] = true
+        }
+    }
 
     // Propagate vector classification across MI_COPY chains.
     for _ in 0:8 {

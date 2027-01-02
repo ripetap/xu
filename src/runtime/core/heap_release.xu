@@ -492,7 +492,13 @@ fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
     cur_bytes := gword(G_MEDIUM_BYTES)
     if cur_cnt < med_lim && cur_bytes + sz <= med_bytes_max {
         new_bytes := cur_bytes + sz
-        need_adv := !lazy_rel && !df && sz >= 131072 && ((cur_cnt >= 1 && new_bytes > rel_thresh) || new_bytes > rel_thresh * 2)
+        bin_idx := medium_bin_of(sz)
+        bin_empty := gword(G_MEDIUM_BINS + bin_idx) == 0
+        $adv_ok := (cur_cnt >= 1 && new_bytes > rel_thresh) || new_bytes > rel_thresh * 2
+        if bin_empty && sz <= 1048576 && cur_cnt < 2 && new_bytes <= med_bytes_max - 524288 {
+            adv_ok = false
+        }
+        need_adv := !lazy_rel && !df && sz >= 131072 && adv_ok
         set_gword(G_MEDIUM_COUNT, cur_cnt + 1)
         set_gword(G_MEDIUM_BYTES, new_bytes)
         if need_adv {
@@ -504,7 +510,7 @@ fn medium_cache_put(p int, sz int, df bool, mt bool) bool {
                 release_medium_pages(p, sz)
             }
         }
-        slot := G_MEDIUM_BINS + medium_bin_of(sz)
+        slot := G_MEDIUM_BINS + bin_idx
         rt_store(p, 8, gword(slot))
         set_gword(slot, p)
         if mt_on { spin_unlock(G_HEAP_LOCK) }

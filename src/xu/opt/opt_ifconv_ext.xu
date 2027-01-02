@@ -797,6 +797,78 @@ fn ifc_proven_pos_i64(f &mir.MFn, bi int, w $&IfcWork, v int, depth int) bool {
     << false
 }
 
+fn ifc_max_abs_i64(f &mir.MFn, w &IfcWork, v int, depth int) int {
+    lim := 1 << 62
+    if depth >= 5 { << -1 }
+    if v <= -2 {
+        cv := fold_cval(f, v)
+        if cv >= 0 && cv <= lim { << cv }
+        if cv < 0 && cv >= 0 - lim { << 0 - cv }
+        << -1
+    }
+    if v < 0 || v >= w.nt || w.ndef[v] != 1 || w.defi[v] < 0 { << -1 }
+    dv := w.defi[v]
+    dins := &f.instrs[dv]
+    k := dins.kind
+    if k == mir.MI_COPY { << ifc_max_abs_i64(f, w, dins.b, depth + 1) }
+    if k == mir.MI_LOAD_PTR || k == mir.MI_VOLATILE_LOAD {
+        dw := dins.d
+        if dw == 1 { << 255 }
+        if dw == -1 { << 128 }
+        if dw == 2 { << 65535 }
+        if dw == -2 { << 32768 }
+        if dw == 4 { << 4294967295 }
+        if dw == -4 { << 2147483648 }
+        << -1
+    }
+    if k == mir.MI_SELECT {
+        bc := ifc_max_abs_i64(f, w, dins.c, depth + 1)
+        bd := ifc_max_abs_i64(f, w, dins.d, depth + 1)
+        if bc >= 0 && bd >= 0 {
+            if bc > bd { << bc }
+            << bd
+        }
+        << -1
+    }
+    if k != mir.MI_BIN { << -1 }
+    op := dins.b
+    if op == mir.BIN_AND {
+        for side in 0:2 {
+            $mop := dins.d
+            if side == 1 { mop = dins.c }
+            if mop <= -2 {
+                m := fold_cval(f, mop)
+                if m >= 0 && m <= lim { << m }
+            }
+        }
+        << -1
+    }
+    if op == mir.BIN_SHR && dins.d <= -2 {
+        sh := fold_cval(f, dins.d)
+        if sh >= 1 && sh <= 62 { << 1 << (63 - sh) }
+        << -1
+    }
+    if op == mir.BIN_MOD && dins.d <= -2 {
+        m := fold_cval(f, dins.d)
+        if m > 0 && m <= lim { << m - 1 }
+        if m < 0 && m >= 0 - lim { << (0 - m) - 1 }
+        << -1
+    }
+    if op == mir.BIN_ADD || op == mir.BIN_SUB {
+        bl := ifc_max_abs_i64(f, w, dins.c, depth + 1)
+        br := ifc_max_abs_i64(f, w, dins.d, depth + 1)
+        if bl >= 0 && br >= 0 && bl <= lim - br { << bl + br }
+        << -1
+    }
+    if op == mir.BIN_MUL {
+        bl := ifc_max_abs_i64(f, w, dins.c, depth + 1)
+        br := ifc_max_abs_i64(f, w, dins.d, depth + 1)
+        if bl == 0 || br == 0 { << 0 }
+        if bl > 0 && br > 0 && bl <= lim / br { << bl * br }
+    }
+    << -1
+}
+
 fn ifc_is_div_sym_ok(f &mir.MFn, ins &mir.MInstr) bool {
     << mir.mfn_sval_len(f, ins.sym) == 0 || mir.mfn_sval_eq(f, ins.sym, "u")
 }
@@ -809,8 +881,11 @@ fn ifc_has_sdiv_diamond(f &mir.MFn) bool {
         tb := blk.tb
         tc := blk.tc
         if tb < 0 || tc < 0 || tb >= nb || tc >= nb || tb == tc { -> }
-        if f.blocks[tb].tkind != mir.TKIND_JUMP || f.blocks[tc].tkind != mir.TKIND_JUMP { -> }
-        if f.blocks[tb].ta != f.blocks[tc].ta { -> }
+        t_tk := f.blocks[tb].tkind
+        c_tk := f.blocks[tc].tkind
+        both_jmp := t_tk == mir.TKIND_JUMP && c_tk == mir.TKIND_JUMP && f.blocks[tb].ta == f.blocks[tc].ta
+        both_ret := t_tk == mir.TKIND_RETURN && c_tk == mir.TKIND_RETURN && f.blocks[tb].tb == -1 && f.blocks[tc].tb == -1
+        if !both_jmp && !both_ret { -> }
         $has_div := false
         for side in 0:2 {
             $arm := tb
@@ -837,11 +912,10 @@ fn ifc_has_sdiv_diamond(f &mir.MFn) bool {
 
 // Fold sign-normalizing truncating signed-division diamonds:
 //   br (x >= 0), T, E
-//   T: q1 = div x, d [u]; store l, q1; jump J
-//   E: nx = sub 0, x; q2 = div nx, d u; qn = sub 0, q2; store l, qn; jump J
-// into signed `q = div x, d; store l, q; jump J` whenever d is proven >= 1.
-// The negative arm's q2 MUST be unsigned [u] so that at x == INT64_MIN,
-// 0 - (2^63 /u d) == INT64_MIN /s d bit-for-bit for all d in [1, INT64_MAX].
+//   T: q1 = div x, d [u]; (store l, q1; jump J) | (ret q1)
+//   E: nx = sub 0, x; q2 = div nx, d [u]; qn = sub 0, q2; (store l, qn; jump J) | (ret qn)
+// into signed `q = div x, d` whenever d is proven >= 1 and either eq2 is unsigned [u]
+// (exact even at INT64_MIN), d == 1, or x is provably > INT64_MIN.
 fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
     blk := &f.blocks[bi]
     if blk.tkind != mir.TKIND_BRANCH { << false }
@@ -877,9 +951,15 @@ fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
     nb := f.blocks.len
     if tarm < 0 || earm < 0 || tarm >= nb || earm >= nb || tarm == earm || tarm == bi || earm == bi { << false }
     if w.npred[tarm] != 1 || w.npred[earm] != 1 { << false }
-    if f.blocks[tarm].tkind != mir.TKIND_JUMP || f.blocks[earm].tkind != mir.TKIND_JUMP { << false }
-    j := f.blocks[tarm].ta
-    if j != f.blocks[earm].ta || j < 0 || j == bi || j == tarm || j == earm { << false }
+    t_tk := f.blocks[tarm].tkind
+    e_tk := f.blocks[earm].tkind
+    is_ret := t_tk == mir.TKIND_RETURN && e_tk == mir.TKIND_RETURN && f.blocks[tarm].tb == -1 && f.blocks[earm].tb == -1
+    $j := -1
+    if !is_ret {
+        if t_tk != mir.TKIND_JUMP || e_tk != mir.TKIND_JUMP { << false }
+        j = f.blocks[tarm].ta
+        if j != f.blocks[earm].ta || j < 0 || j == bi || j == tarm || j == earm { << false }
+    }
 
     $t_ids := []int{}
     $ii := f.blocks[tarm].head
@@ -890,18 +970,26 @@ fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
         }
         ii = f.instrs[ii].next
     }
-    if t_ids.len != 2 { << false }
+    $want_t := 2
+    if is_ret { want_t = 1 }
+    if t_ids.len != want_t { << false }
     ti0 := t_ids[0]
-    ti1 := t_ids[1]
     tq := &f.instrs[ti0]
-    ts := &f.instrs[ti1]
     if tq.kind != mir.MI_BIN || tq.b != mir.BIN_DIV || !ifc_is_div_sym_ok(f, tq) || tq.c != x { << false }
     d := tq.d
-    if ts.kind != mir.MI_STORE_LOCAL || ts.c != 0 || ts.b != tq.a { << false }
-    dst_loc := ts.a
-    ts_d := ts.d
-    if dst_loc < 0 || dst_loc >= f.locals_nslots.len || f.locals_nslots[dst_loc] != 1 { << false }
-    if dst_loc >= w.cand.len || !w.cand[dst_loc] { << false }
+    $dst_loc := -1
+    $ts_d := 0
+    if is_ret {
+        if f.blocks[tarm].ta != tq.a { << false }
+    } else {
+        ti1 := t_ids[1]
+        ts := &f.instrs[ti1]
+        if ts.kind != mir.MI_STORE_LOCAL || ts.c != 0 || ts.b != tq.a { << false }
+        dst_loc = ts.a
+        ts_d = ts.d
+        if dst_loc < 0 || dst_loc >= f.locals_nslots.len || f.locals_nslots[dst_loc] != 1 { << false }
+        if dst_loc >= w.cand.len || !w.cand[dst_loc] { << false }
+    }
     if tq.a < 0 || tq.a >= w.nt || w.ndef[tq.a] != 1 || (w.ub[tq.a] != tarm && w.ub[tq.a] != -1) { << false }
 
     $e_ids := []int{}
@@ -913,40 +1001,67 @@ fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
         }
         ii = f.instrs[ii].next
     }
-    if e_ids.len != 4 { << false }
+    $want_e := 4
+    if is_ret { want_e = 3 }
+    if e_ids.len != want_e { << false }
     ei0 := e_ids[0]
     ei1 := e_ids[1]
     ei2 := e_ids[2]
-    ei3 := e_ids[3]
     enx := &f.instrs[ei0]
     eq2 := &f.instrs[ei1]
     eqn := &f.instrs[ei2]
-    es := &f.instrs[ei3]
     if enx.kind != mir.MI_BIN || enx.b != mir.BIN_SUB || enx.c > -2 || fold_cval(f, enx.c) != 0 || enx.d != x { << false }
-    if eq2.kind != mir.MI_BIN || eq2.b != mir.BIN_DIV || !mir.mfn_sval_eq(f, eq2.sym, "u") || eq2.c != enx.a || eq2.d != d { << false }
+    eq2_u := mir.mfn_sval_eq(f, eq2.sym, "u")
+    eq2_s := mir.mfn_sval_len(f, eq2.sym) == 0
+    if eq2.kind != mir.MI_BIN || eq2.b != mir.BIN_DIV || (!eq2_u && !eq2_s) || eq2.c != enx.a || eq2.d != d { << false }
     if eqn.kind != mir.MI_BIN || eqn.b != mir.BIN_SUB || eqn.c > -2 || fold_cval(f, eqn.c) != 0 || eqn.d != eq2.a { << false }
-    if es.kind != mir.MI_STORE_LOCAL || es.c != 0 || es.a != dst_loc || es.b != eqn.a { << false }
+    if is_ret {
+        if f.blocks[earm].ta != eqn.a { << false }
+    } else {
+        ei3 := e_ids[3]
+        es := &f.instrs[ei3]
+        if es.kind != mir.MI_STORE_LOCAL || es.c != 0 || es.a != dst_loc || es.b != eqn.a { << false }
+    }
     if enx.a < 0 || enx.a >= w.nt || w.ndef[enx.a] != 1 || (w.ub[enx.a] != earm && w.ub[enx.a] != -1) { << false }
     if eq2.a < 0 || eq2.a >= w.nt || w.ndef[eq2.a] != 1 || (w.ub[eq2.a] != earm && w.ub[eq2.a] != -1) { << false }
     if eqn.a < 0 || eqn.a >= w.nt || w.ndef[eqn.a] != 1 || (w.ub[eqn.a] != earm && w.ub[eqn.a] != -1) { << false }
 
     if !ifc_proven_pos_i64(f, bi, w, d, 0) { << false }
+    if !eq2_u {
+        d_is_one := d <= -2 && fold_cval(f, d) == 1
+        if !d_is_one && ifc_max_abs_i64(f, w, x, 0) < 0 { << false }
+    }
 
     q := mir.alloc_temp(f)
     q_ii := ifc_new(f, mir.MI_BIN, q, mir.BIN_DIV, x, d)
-    st_ii := ifc_new(f, mir.MI_STORE_LOCAL, dst_loc, q, 0, ts_d)
-    f.instrs[q_ii].next = st_ii
-    f.instrs[st_ii].next = -1
-    if f.blocks[bi].tail >= 0 {
-        f.instrs[f.blocks[bi].tail].next = q_ii
+    if is_ret {
+        f.instrs[q_ii].next = -1
+        if f.blocks[bi].tail >= 0 {
+            f.instrs[f.blocks[bi].tail].next = q_ii
+        } else {
+            f.blocks[bi].head = q_ii
+        }
+        f.blocks[bi].tail = q_ii
+        f.blocks[bi].tkind = mir.TKIND_RETURN
+        f.blocks[bi].ta = q
+        f.blocks[bi].tb = -1
+        f.blocks[bi].tc = -1
     } else {
-        f.blocks[bi].head = q_ii
+        st_ii := ifc_new(f, mir.MI_STORE_LOCAL, dst_loc, q, 0, ts_d)
+        f.instrs[q_ii].next = st_ii
+        f.instrs[st_ii].next = -1
+        if f.blocks[bi].tail >= 0 {
+            f.instrs[f.blocks[bi].tail].next = q_ii
+        } else {
+            f.blocks[bi].head = q_ii
+        }
+        f.blocks[bi].tail = st_ii
+        f.blocks[bi].tkind = mir.TKIND_JUMP
+        f.blocks[bi].ta = j
+        f.blocks[bi].tb = -1
+        f.blocks[bi].tc = -1
+        w.touched[j] = true
     }
-    f.blocks[bi].tail = st_ii
-    f.blocks[bi].tkind = mir.TKIND_JUMP
-    f.blocks[bi].ta = j
-    f.blocks[bi].tb = -1
-    f.blocks[bi].tc = -1
     for side in 0:2 {
         $arm := tarm
         if side == 1 { arm = earm }
@@ -960,6 +1075,5 @@ fn ifc_try_fold_sdiv_diamond(f $&mir.MFn, bi int, w $&IfcWork) bool {
     w.touched[bi] = true
     w.touched[tarm] = true
     w.touched[earm] = true
-    w.touched[j] = true
     << true
 }

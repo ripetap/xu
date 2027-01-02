@@ -1284,10 +1284,10 @@ fn version_loop_dbg_c(f $&mir.MFn, lp &mir.LoopInfo, addr_taken &[]bool, vec boo
                 idx_off -= 1
             }
             hi_off = idx_off - hdr_off
-            if multi_step && (idx_scale_shift > 0 || inv_base2_temp >= 0 || inv_base2_local >= 0 || post_inv_temp >= 0 || post_inv_local >= 0) {
+            if multi_step && (idx_scale_shift != 0 || inv_base2_temp >= 0 || inv_base2_local >= 0 || post_inv_temp >= 0 || post_inv_local >= 0) {
                 ->
             }
-            if hdr_off > 0 && (lower_only || idx_scale_shift > 0 || inv_base_temp >= 0 || inv_base_local >= 0 || inv_base_field_off >= 0 || inv_base2_temp >= 0 || inv_base2_local >= 0 || post_inv_temp >= 0 || post_inv_local >= 0) {
+            if hdr_off > 0 && (lower_only || idx_scale_shift != 0 || inv_base_temp >= 0 || inv_base_local >= 0 || inv_base_field_off >= 0 || inv_base2_temp >= 0 || inv_base2_local >= 0 || post_inv_temp >= 0 || post_inv_local >= 0) {
                 if dbg { bce_log(f, h, dline, "SKIP_CHK:b=" + str(b) + " line=" + str(f.blocks[b].line) + " hdr_off_conflict") }
                 ->
             }
