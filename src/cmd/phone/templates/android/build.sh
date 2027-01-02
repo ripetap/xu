@@ -13,11 +13,11 @@ for path in "$android" "$cmake" "$tools/aapt2" "$tools/d8" "$tools/zipalign" "$t
   if [ ! -f "$path" ]; then printf 'Missing Phone build prerequisite: %s\n' "$path" >&2; exit 1; fi
 done
 if ! command -v zip >/dev/null 2>&1; then printf 'Missing Phone build prerequisite: zip in PATH\n' >&2; exit 1; fi
-mkdir -p build/classes build/dex build/apk/assets build/apk/lib/arm64-v8a
+mkdir -p build/classes build/dex build/apk/assets build/apk/lib/@ANDROID_ABI@
 "$cmake" -S app/src/main/cpp -B build/native -G Ninja \
   -DCMAKE_MAKE_PROGRAM="$sdk/cmake/3.22.1/bin/ninja" \
   -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+  -DANDROID_ABI=@ANDROID_ABI@ -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
 "$cmake" --build build/native
 "$JAVA_HOME/bin/javac" --release 17 -classpath "$android" -d build/classes \
   app/src/main/java/org/xulang/phone/MainActivity.java
@@ -36,7 +36,7 @@ else
 fi
 cp canvas.html build/apk/assets/
 if [ -d resources ]; then mkdir -p build/apk/assets/resources && cp -R resources/. build/apk/assets/resources/; fi
-cp build/native/libxuphone.so build/apk/lib/arm64-v8a/
+cp build/native/libxuphone.so build/apk/lib/@ANDROID_ABI@/
 cp build/dex/classes.dex build/apk/
 (cd build/apk && zip -q -r ../unsigned.apk assets lib classes.dex)
 "$tools/zipalign" -P 16 -f 4 build/unsigned.apk build/aligned.apk

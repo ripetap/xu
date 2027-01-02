@@ -36,3 +36,36 @@ pub fn emit_phone_arm64_runtime(cb $&mc.CodeBuffer, syms $&mc.SymbolTable,
         emit_arm64_ffi_tramps(cb, syms, relocs, os)
     }
 }
+
+pub fn emit_phone_arm32_runtime(cb $&mc.CodeBuffer, syms $&mc.SymbolTable,
+    relocs $&[]mc.Reloc, uses_ffi bool, no_fp bool) {
+    syms.define_label("xu_app_start", cb.len())
+    syms.define_label("__xu_start", cb.len())
+    a32_push(cb, 0x4FF0) // r4..r11, lr
+    a32_add_imm(cb, A32_SP, A32_SP, -4)
+    a32_mov(cb, A32_T4, A32_R0)
+    a32_mov(cb, A32_T5, A32_R1)
+    a32_mov(cb, A32_FP, A32_R2)
+    a32_call(cb, relocs, "xu_phone_state")
+    a32_mov(cb, A32_STATE, A32_R0)
+    a32_str(cb, A32_T4, A32_STATE, 0)
+    a32_str(cb, A32_T5, A32_STATE, 8)
+    a32_str(cb, A32_FP, A32_STATE, 32)
+    a32_li(cb, A32_R0, 1)
+    a32_str(cb, A32_R0, A32_STATE, rtabi.UI_STATE_OFFSET)
+    a32_movz(cb, A32_FP)
+    a32_call(cb, relocs, "_xu_main")
+    a32_call(cb, relocs, "xu_phone_finish")
+    a32_add_imm(cb, A32_SP, A32_SP, 4)
+    a32_pop(cb, 0x4FF0)
+    a32_bx_lr(cb)
+
+    emit_arm32_ui_dispatch(cb, syms, relocs)
+    emit_arm32_pseudo_calls(cb, syms, relocs, true, true, uses_ffi, false)
+    emit_arm32_globals(cb, syms)
+    emit_arm32_task_stubs(cb, syms)
+    emit_arm32_atomic_stubs(cb, syms, false, true)
+    if uses_ffi {
+        emit_arm32_ffi_obj_tramps(cb, syms, relocs)
+    }
+}

@@ -92,7 +92,7 @@ fn p29_prs_is_known_tag_ref(tag &string) bool {
     b0 := core.str_byte_fast(tag, 0)
     if n == 3 {
         if b0 == 120 { << *tag == "x64" }
-        << *tag == "arm"
+        << *tag == "arm" || *tag == "a32"
     }
     if n == 4 {
         if b0 == 110 { << *tag == "none" }
@@ -140,7 +140,10 @@ fn p29_prs_tag_matches_span(s &string, lo int, hi int, os &string, arch &string)
     b0 := core.str_byte_fast(s, lo)
     if n == 3 {
         if b0 == 120 && p29_prs_span_eq_lit(s, lo, hi, "x64") { << *arch == "x64" }
-        if b0 == 97 && p29_prs_span_eq_lit(s, lo, hi, "arm") { << *arch == "arm32" }
+        if b0 == 97 {
+            if p29_prs_span_eq_lit(s, lo, hi, "arm") { << *arch == "arm32" || *arch == "thumb" }
+            if p29_prs_span_eq_lit(s, lo, hi, "a32") { << *arch == "arm32" }
+        }
         << false
     }
     if n == 4 {
@@ -164,10 +167,10 @@ fn p29_prs_tag_matches_span(s &string, lo int, hi int, os &string, arch &string)
         if b0 == 97 {
             if p29_prs_span_eq_lit(s, lo, hi, "arm64") { << *arch == "arm64" }
             if p29_prs_span_eq_lit(s, lo, hi, "amd64") { << *arch == "x64" }
-            if p29_prs_span_eq_lit(s, lo, hi, "arm32") || p29_prs_span_eq_lit(s, lo, hi, "armv7") { << *arch == "arm32" }
+            if p29_prs_span_eq_lit(s, lo, hi, "arm32") || p29_prs_span_eq_lit(s, lo, hi, "armv7") { << *arch == "arm32" || *arch == "thumb" }
             << false
         }
-        if b0 == 116 && p29_prs_span_eq_lit(s, lo, hi, "thumb") { << *arch == "arm32" }
+        if b0 == 116 && p29_prs_span_eq_lit(s, lo, hi, "thumb") { << *arch == "thumb" }
         << false
     }
     if n == 6 {

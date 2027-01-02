@@ -1505,8 +1505,8 @@ fn collect_dfe_roots(tp &types.TypedProgram, wasm_exports &[]string, wasm_roots 
     if tgt_os == target.OS_XUOS {
         dfe_roots.push(rtabi.RT_XUOS_SYS)
     }
-    if tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_XTENSA {
-        sf_helpers := ["sf_add", "sf_sub", "sf_mul", "sf_div", "sf_eq", "sf_lt", "sf_le", "sf_from_int", "sf_to_int", "sf_div64", "sf_mod64"]
+    if tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32 || tgt_arch == target.ARCH_XTENSA {
+        sf_helpers := ["sf_add", "sf_sub", "sf_mul", "sf_div", "sf_eq", "sf_lt", "sf_le", "sf_from_int", "sf_to_int", "sf_div64", "sf_mod64", "sf_f32_to_f64", "sf_f64_to_f32", "sf_sqrt", "sf_floor", "sf_ceil", "sf_trunc", "sf_rintn"]
         for sfi in 0:sf_helpers.len {
             dfe_roots.push(rtabi.CORE_PREFIX + sf_helpers[sfi])
         }
@@ -1747,9 +1747,13 @@ fn object_import(r &mc.Reloc, tgt_os int, arch int, link_ui bool, link_phone boo
     if r.symbol_name == codegen.FFI_STATE_LABEL {
         if arch == target.ARCH_ARM64 && (r.kind == mc.RELOC_ARM64_ADR_PAGE21 || r.kind == mc.RELOC_ARM64_ADD_LO12 || r.kind == mc.RELOC_ARM64_PCREL) { << true }
         if arch == target.ARCH_X64 && r.kind == mc.RELOC_X64_DATA_PC32 { << true }
+        if arch == target.ARCH_ARM32 && r.kind == mc.RELOC_ARM32_PCREL { << true }
         << false
     }
     if arch == target.ARCH_ARM64 && r.kind != mc.RELOC_ARM64_CALL26 {
+        << false
+    }
+    if arch == target.ARCH_ARM32 && r.kind != mc.RELOC_ARM32_CALL && r.kind != mc.RELOC_ARM32_JUMP && r.kind != mc.RELOC_ARM32_PCREL {
         << false
     }
     if arch == target.ARCH_X64 && r.kind != mc.RELOC_X64_PC32 {

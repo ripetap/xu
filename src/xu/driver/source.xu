@@ -302,7 +302,7 @@ fn is_core_file_excluded_for_os(path &string, tgt_os_code int, tgt_arch_code int
             << true
         }
     }
-    if tgt_arch_code != target.ARCH_THUMB && tgt_arch_code != target.ARCH_RISCV32 && tgt_arch_code != target.ARCH_XTENSA {
+    if tgt_arch_code != target.ARCH_ARM32 && tgt_arch_code != target.ARCH_THUMB && tgt_arch_code != target.ARCH_RISCV32 && tgt_arch_code != target.ARCH_XTENSA {
         if bn == "softfloat.xu" {
             << true
         }

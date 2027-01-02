@@ -112,7 +112,9 @@
       "src/xu/target/chips/x86_64_v3",
       "src/xu/target/chips/esp32_c3",
       "src/xu/target/chips/esp32_lx6",
-      "src/xu/target/chips/esp32_p4"
+      "src/xu/target/chips/esp32_p4",
+      "src/xu/target/chips/cortex_a7",
+      "src/xu/target/chips/armv5te"
     ],
     "main_first": "src/cmd/compile/main.xu",
     "stdlib_root": "src",

@@ -1,0 +1,107 @@
+@runtime/core
+// 32-bit Linux EABI (ARM A32) runtime helpers.
+// Kept in a separate file so host_proc.xu / host_fs.xu / host_net.xu / core.xu
+// remain under the 2000-line file limit.
+
+fn arch_arm32() bool {
+    << xu_target_arch() == ARCH_ARM32
+}
+
+fn linux_32bit() bool {
+    << host_linux() && (xu_target_arch() == ARCH_ARM32 || xu_target_arch() == ARCH_THUMB)
+}
+
+fn host_c_ptr_size() int {
+    if linux_32bit() { << 4 }
+    << 8
+}
+
+fn host_c_ptr_load(p int) int {
+    if linux_32bit() { << rt_load(p, 4) & 4294967295 }
+    << rt_load(p, 8)
+}
+
+fn host_c_ptr_store(p int, v int) {
+    if linux_32bit() {
+        rt_store(p, 4, v)
+    } else {
+        rt_store(p, 8, v)
+    }
+}
+
+fn host_ts_write(p int, sec int, nsec int) {
+    if linux_32bit() {
+        rt_store(p, 4, sec)
+        rt_store(p + 4, 4, nsec)
+    } else {
+        rt_store(p, 8, sec)
+        rt_store(p + 8, 8, nsec)
+    }
+}
+
+fn host_ts_sec(p int) int {
+    if linux_32bit() { << rt_load(p, 4) }
+    << rt_load(p, 8)
+}
+
+fn host_ts_nsec(p int) int {
+    if linux_32bit() { << rt_load(p + 4, 4) }
+    << rt_load(p + 8, 8)
+}
+
+fn host_timeval_size() int {
+    if linux_32bit() { << 8 }
+    << 16
+}
+
+fn host_utimens_write(p int, asec int, ansec int, msec int, mnsec int) {
+    if linux_32bit() {
+        rt_store(p, 4, asec)
+        rt_store(p + 4, 4, ansec)
+        rt_store(p + 8, 4, msec)
+        rt_store(p + 12, 4, mnsec)
+    } else {
+        rt_store(p, 8, asec)
+        rt_store(p + 8, 8, ansec)
+        rt_store(p + 16, 8, msec)
+        rt_store(p + 24, 8, mnsec)
+    }
+}
+
+// Decode Linux ARM32 struct stat64 (104 bytes).
+fn host_stat_ex_decode_arm32(buf int) HostStatEx {
+    mode := rt_load(buf + 16, 4) & 65535
+    nlink := rt_load(buf + 20, 4)
+    uid := rt_load(buf + 24, 4)
+    gid := rt_load(buf + 28, 4)
+    size := rt_load(buf + 48, 8)
+    atime_ns := rt_load(buf + 72, 4) * 1000000000 + rt_load(buf + 76, 4)
+    mod_time_ns := rt_load(buf + 80, 4) * 1000000000 + rt_load(buf + 84, 4)
+    ino := rt_load(buf + 96, 8)
+    << HostStatEx{
+        err: "",
+        size: size,
+        is_dir: (mode & 61440) == 16384,
+        mode: mode,
+        mod_time_ns: mod_time_ns,
+        atime_ns: atime_ns,
+        ino: ino,
+        uid: uid,
+        gid: gid,
+        nlink: nlink
+    }
+}
+
+fn host_auxv_pagesize(buf int, r int) int {
+    step := host_c_ptr_size()
+    stride := step * 2
+    $i := 0
+    while i + stride <= r {
+        k := host_c_ptr_load(buf + i)
+        v := host_c_ptr_load(buf + i + step)
+        if k == 0 { << -1 }
+        if k == 6 && v > 0 { << v }
+        i += stride
+    }
+    << 0
+}

@@ -12,11 +12,11 @@ for path in "$android" "$cmake_bin" "$tools/aapt2" "$tools/d8" "$tools/zipalign"
   if [ ! -f "$path" ]; then printf 'Missing game build prerequisite: %s\n' "$path" >&2; exit 1; fi
 done
 if ! command -v zip >/dev/null 2>&1; then printf 'Missing game build prerequisite: zip in PATH\n' >&2; exit 1; fi
-mkdir -p build/classes build/dex build/apk/lib/arm64-v8a
+mkdir -p build/classes build/dex build/apk/lib/@ANDROID_ABI@
 "$cmake_bin" -S . -B build/native -G Ninja \
   -DCMAKE_MAKE_PROGRAM="$ANDROID_HOME/cmake/3.22.1/bin/ninja" \
   -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+  -DANDROID_ABI=@ANDROID_ABI@ -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
 "$cmake_bin" --build build/native --parallel "${XU_BUILD_JOBS:-4}"
 readelf_bin=""
 for cand in "$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
@@ -24,7 +24,11 @@ for cand in "$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
 done
 if [ -z "$readelf_bin" ]; then printf 'Missing llvm-readelf under %s/toolchains/llvm/prebuilt\n' "$ndk" >&2; exit 1; fi
 "$readelf_bin" -lW build/native/libmain.so > build/elf-alignment.txt
-awk '$1=="LOAD" { count++; if ($NF!="0x4000") bad=1 } END { exit (!count || bad) }' build/elf-alignment.txt
+if [ "@ANDROID_ABI@" = "armeabi-v7a" ]; then
+  awk '$1=="LOAD" { count++; if ($NF!="0x1000" && $NF!="0x4000") bad=1 } END { exit (!count || bad) }' build/elf-alignment.txt
+else
+  awk '$1=="LOAD" { count++; if ($NF!="0x4000") bad=1 } END { exit (!count || bad) }' build/elf-alignment.txt
+fi
 printf '%s\n' MainActivity.java > build/java-sources.txt
 "$JAVA_HOME/bin/javac" --release 17 -classpath "$android" -d build/classes @build/java-sources.txt
 (cd build/classes && zip -q -r ../classes.jar .)
@@ -39,7 +43,7 @@ else
   "$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml -A build/assets \
     --version-code '@VERSION_CODE@' --version-name '@APP_VERSION@' -o build/unsigned.apk
 fi
-cp build/native/libmain.so build/apk/lib/arm64-v8a/
+cp build/native/libmain.so build/apk/lib/@ANDROID_ABI@/
 cp build/dex/classes.dex build/apk/
 (cd build/apk && zip -q -r ../unsigned.apk lib classes.dex)
 "$tools/zipalign" -P 16 -f 4 build/unsigned.apk build/aligned.apk

@@ -40,7 +40,7 @@
 #endif
 
 extern "C" void xu_app_start(int, char **, char **);
-extern "C" [[noreturn]] void xu_phone_finish(long);
+extern "C" [[noreturn]] void xu_phone_finish(int64_t);
 extern char **environ;
 #ifndef XU_PHONE_GAME
 extern "C" void xu_draw_text_init();
@@ -53,8 +53,8 @@ extern "C" void *xu_phone_state() {
   if (!state) abort();
   return state;
 }
-extern "C" [[noreturn]] void xu_phone_finish(long status) {
-  fprintf(stderr, "Xu Phone worker finished: %ld\n", status);
+extern "C" [[noreturn]] void xu_phone_finish(int64_t status) {
+  fprintf(stderr, "Xu Phone worker finished: %lld\n", (long long)status);
   free(state); state = nullptr;
   free_environ(worker_env); worker_env = nullptr;
   pthread_exit(nullptr);
@@ -97,8 +97,8 @@ static void android_log_stdio(int fd, const void *buf, ssize_t count) {
 #endif
 // No private iOS system-call instructions. The runtime's Unix ABI is translated
 // to public libc APIs here; unsupported services fail with -ENOSYS.
-extern "C" long xu_phone_syscall(long nr, long a, long b, long c, long d, long e, long f) {
-  long result = -1;
+extern "C" int64_t xu_phone_syscall(int64_t nr, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f) {
+  int64_t result = -1;
 #ifdef __APPLE__
   switch (nr) {
     case -12: result = clock_gettime(CLOCK_MONOTONIC, (timespec *)a); break;
@@ -219,43 +219,43 @@ extern "C" long xu_phone_syscall(long nr, long a, long b, long c, long d, long e
   switch (nr) {
     case 17: {
       if (!a || !b) return -EFAULT;
-      if (!getcwd((char *)a, (size_t)b)) return -errno;
-      return (long)(strlen((char *)a) + 1);
+      if (!getcwd((char *)(uintptr_t)a, (size_t)b)) return -errno;
+      return (int64_t)(strlen((char *)(uintptr_t)a) + 1);
     }
     case 19: result = eventfd((unsigned int)a, (int)b); break;
     case 20: result = epoll_create1((int)a); break;
-    case 21: result = epoll_ctl((int)a, (int)b, (int)c, (struct epoll_event *)d); break;
-    case 22: result = epoll_pwait((int)a, (struct epoll_event *)b, (int)c, (int)d, (const sigset_t *)e); break;
+    case 21: result = epoll_ctl((int)a, (int)b, (int)c, (struct epoll_event *)(uintptr_t)d); break;
+    case 22: result = epoll_pwait((int)a, (struct epoll_event *)(uintptr_t)b, (int)c, (int)d, (const sigset_t *)(uintptr_t)e); break;
     case 24: result = c ? dup3((int)a, (int)b, (int)c) : dup2((int)a, (int)b); break;
-    case 25: result = fcntl((int)a, (int)b, c); break;
-    case 29: result = ioctl((int)a, (unsigned long)b, c); break;
+    case 25: result = fcntl((int)a, (int)b, (intptr_t)c); break;
+    case 29: result = ioctl((int)a, (unsigned long)b, (void *)(uintptr_t)c); break;
     case 32: result = flock((int)a, (int)b); break;
-    case 34: result = mkdirat((int)a, (const char *)b, (mode_t)c); break;
-    case 35: result = unlinkat((int)a, (const char *)b, (int)c); break;
-    case 36: result = symlinkat((const char *)a, (int)b, (const char *)c); break;
-    case 38: result = renameat((int)a, (const char *)b, (int)c, (const char *)d); break;
-    case 49: result = chdir((const char *)a); break;
-    case 53: result = fchmodat((int)a, (const char *)b, (mode_t)c, (int)d); break;
-    case 56: result = openat((int)a, (const char *)b, (int)c, (mode_t)d); break;
+    case 34: result = mkdirat((int)a, (const char *)(uintptr_t)b, (mode_t)c); break;
+    case 35: result = unlinkat((int)a, (const char *)(uintptr_t)b, (int)c); break;
+    case 36: result = symlinkat((const char *)(uintptr_t)a, (int)b, (const char *)(uintptr_t)c); break;
+    case 38: result = renameat((int)a, (const char *)(uintptr_t)b, (int)c, (const char *)(uintptr_t)d); break;
+    case 49: result = chdir((const char *)(uintptr_t)a); break;
+    case 53: result = fchmodat((int)a, (const char *)(uintptr_t)b, (mode_t)c, (int)d); break;
+    case 56: result = openat((int)a, (const char *)(uintptr_t)b, (int)c, (mode_t)d); break;
     case 57: result = close((int)a); break;
-    case 59: result = pipe2((int *)a, (int)b); break;
-    case 61: result = syscall(SYS_getdents64, (int)a, (void *)b, (size_t)c); break;
+    case 59: result = pipe2((int *)(uintptr_t)a, (int)b); break;
+    case 61: result = syscall(SYS_getdents64, (int)a, (void *)(uintptr_t)b, (size_t)c); break;
     case 62: result = lseek((int)a, (off_t)b, (int)c); break;
-    case 63: result = read((int)a, (void *)b, (size_t)c); break;
+    case 63: result = read((int)a, (void *)(uintptr_t)b, (size_t)c); break;
     case 64:
-      result = write((int)a, (const void *)b, (size_t)c);
+      result = write((int)a, (const void *)(uintptr_t)b, (size_t)c);
 #ifdef __ANDROID__
-      if (result > 0) android_log_stdio((int)a, (const void *)b, result);
+      if (result > 0) android_log_stdio((int)a, (const void *)(uintptr_t)b, (ssize_t)result);
 #endif
       break;
-    case 73: result = ppoll((struct pollfd *)a, (nfds_t)b, (const struct timespec *)c, (const sigset_t *)d); break;
-    case 78: result = readlinkat((int)a, (const char *)b, (char *)c, (size_t)d); break;
-    case 79: result = fstatat((int)a, (const char *)b, (struct stat *)c, (int)d); break;
+    case 73: result = ppoll((struct pollfd *)(uintptr_t)a, (nfds_t)b, (const struct timespec *)(uintptr_t)c, (const sigset_t *)(uintptr_t)d); break;
+    case 78: result = readlinkat((int)a, (const char *)(uintptr_t)b, (char *)(uintptr_t)c, (size_t)d); break;
+    case 79: result = fstatat((int)a, (const char *)(uintptr_t)b, (struct stat *)(uintptr_t)c, (int)d); break;
     case 93: case 94: xu_phone_finish(a);
-    case 101: result = nanosleep((const timespec *)a, (timespec *)b); break;
-    case 113: result = clock_gettime((clockid_t)a, (timespec *)b); break;
+    case 101: result = nanosleep((const timespec *)(uintptr_t)a, (timespec *)(uintptr_t)b); break;
+    case 113: result = clock_gettime((clockid_t)a, (timespec *)(uintptr_t)b); break;
     case 129: result = kill((pid_t)a, (int)b); break;
-    case 160: result = uname((struct utsname *)a); break;
+    case 160: result = uname((struct utsname *)(uintptr_t)a); break;
     case 172: result = getpid(); break;
     case 173: result = getppid(); break;
     case 174: result = getuid(); break;
@@ -263,40 +263,40 @@ extern "C" long xu_phone_syscall(long nr, long a, long b, long c, long d, long e
     case 176: result = getgid(); break;
     case 177: result = getegid(); break;
     case 198: result = socket((int)a, (int)b, (int)c); break;
-    case 200: result = bind((int)a, (const struct sockaddr *)b, (socklen_t)c); break;
+    case 200: result = bind((int)a, (const struct sockaddr *)(uintptr_t)b, (socklen_t)c); break;
     case 201: result = listen((int)a, (int)b); break;
-    case 202: result = accept((int)a, (struct sockaddr *)b, (socklen_t *)c); break;
-    case 203: result = connect((int)a, (const struct sockaddr *)b, (socklen_t)c); break;
-    case 204: result = getsockname((int)a, (struct sockaddr *)b, (socklen_t *)c); break;
-    case 205: result = getpeername((int)a, (struct sockaddr *)b, (socklen_t *)c); break;
-    case 206: result = sendto((int)a, (const void *)b, (size_t)c, (int)d, (const struct sockaddr *)e, (socklen_t)f); break;
-    case 207: result = recvfrom((int)a, (void *)b, (size_t)c, (int)d, (struct sockaddr *)e, (socklen_t *)f); break;
-    case 208: result = setsockopt((int)a, (int)b, (int)c, (const void *)d, (socklen_t)e); break;
-    case 209: result = getsockopt((int)a, (int)b, (int)c, (void *)d, (socklen_t *)e); break;
+    case 202: result = accept((int)a, (struct sockaddr *)(uintptr_t)b, (socklen_t *)(uintptr_t)c); break;
+    case 203: result = connect((int)a, (const struct sockaddr *)(uintptr_t)b, (socklen_t)c); break;
+    case 204: result = getsockname((int)a, (struct sockaddr *)(uintptr_t)b, (socklen_t *)(uintptr_t)c); break;
+    case 205: result = getpeername((int)a, (struct sockaddr *)(uintptr_t)b, (socklen_t *)(uintptr_t)c); break;
+    case 206: result = sendto((int)a, (const void *)(uintptr_t)b, (size_t)c, (int)d, (const struct sockaddr *)(uintptr_t)e, (socklen_t)f); break;
+    case 207: result = recvfrom((int)a, (void *)(uintptr_t)b, (size_t)c, (int)d, (struct sockaddr *)(uintptr_t)e, (socklen_t *)(uintptr_t)f); break;
+    case 208: result = setsockopt((int)a, (int)b, (int)c, (const void *)(uintptr_t)d, (socklen_t)e); break;
+    case 209: result = getsockopt((int)a, (int)b, (int)c, (void *)(uintptr_t)d, (socklen_t *)(uintptr_t)e); break;
     case 210: result = shutdown((int)a, (int)b); break;
-    case 215: result = munmap((void *)a, (size_t)b);
+    case 215: result = munmap((void *)(uintptr_t)a, (size_t)b);
 #ifdef XU_PHONE_GAME
-      if (!result) xu_phone_game_unmapped((void *)a, (size_t)b);
+      if (!result) xu_phone_game_unmapped((void *)(uintptr_t)a, (size_t)b);
 #endif
       break;
-    case 222: { void *p = mmap((void *)a, (size_t)b, (int)c, (int)d, (int)e, (off_t)f);
+    case 222: { void *p = mmap((void *)(uintptr_t)a, (size_t)b, (int)c, (int)d, (int)e, (off_t)f);
 #ifdef XU_PHONE_GAME
       if (p != MAP_FAILED) xu_phone_game_mapped(p, (size_t)b);
 #endif
-      return p == MAP_FAILED ? -errno : (long)p; }
-    case 226: result = mprotect((void *)a, (size_t)b, (int)c); break;
-    case 276: result = e ? -ENOSYS : renameat((int)a, (const char *)b, (int)c, (const char *)d); break;
+      return p == MAP_FAILED ? -errno : (int64_t)(uintptr_t)p; }
+    case 226: result = mprotect((void *)(uintptr_t)a, (size_t)b, (int)c); break;
+    case 276: result = e ? -ENOSYS : renameat((int)a, (const char *)(uintptr_t)b, (int)c, (const char *)(uintptr_t)d); break;
     case 278: {
       if (!a && b) return -EFAULT;
-      long r = syscall(SYS_getrandom, (void *)a, (size_t)b, (unsigned int)c);
-      if (r >= 0) return r;
+      long r = syscall(SYS_getrandom, (void *)(uintptr_t)a, (size_t)b, (unsigned int)c);
+      if (r >= 0) return (int64_t)r;
       if (errno != ENOSYS) return -errno;
       int ufd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
       if (ufd < 0) return -errno;
-      ssize_t rd = read(ufd, (void *)a, (size_t)b);
+      ssize_t rd = read(ufd, (void *)(uintptr_t)a, (size_t)b);
       int saved = errno;
       close(ufd);
-      return rd < 0 ? -saved : (long)rd;
+      return rd < 0 ? -saved : (int64_t)rd;
     }
     default: return -ENOSYS;
   }

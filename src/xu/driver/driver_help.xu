@@ -689,7 +689,7 @@ pub fn print_tags_help() {
     println("  OS / Host:     linux, macos, darwin, windows, none, uefi, xuos, wasi, unix, hosted")
     println("  Profile:       freestanding, baremetal (matches none | uefi | xuos)")
     println("  Arch:          arm64, aarch64, x64, amd64, x86_64, loong64, loongarch64,")
-    println("                 riscv64, thumb, arm32, armv7, arm, riscv32, xtensa, wasm, wasm32")
+    println("                 riscv64, thumb, arm32, armv7, arm, a32, riscv32, xtensa, wasm, wasm32")
     println("")
     println("Module release gate:")
     println("  @prototype     marks a module as experimental; release builds reject @prototype")

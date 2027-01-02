@@ -26,6 +26,7 @@ fn native_assembly(code &mc.CodeBuffer, calls &[]mc.Reloc, syms &mc.SymbolTable,
     unit &NativeUnit, entry_offset int, os int, arch int) string {
     $out := ".text\n.p2align 4\n"
     if arch == target.ARCH_RISCV64 { out.push_str(".option norvc\n.option norelax\n") }
+    if arch == target.ARCH_ARM32 { out.push_str(".arm\n") }
     $entry := "xu_app_start"
     if os == target.OS_MACOS { entry = "_xu_app_start" }
     $heads := []int{}
@@ -126,6 +127,21 @@ fn native_assembly(code &mc.CodeBuffer, calls &[]mc.Reloc, syms &mc.SymbolTable,
             } else if arch == target.ARCH_RISCV64 {
                 out.push_str("call " + quoted + "\n")
                 pos += 8
+            } else if arch == target.ARCH_ARM32 {
+                if r.kind == mc.RELOC_ARM32_CALL {
+                    out.push_str("bl " + quoted + "\n")
+                    pos += 4
+                } else if r.kind == mc.RELOC_ARM32_JUMP {
+                    out.push_str("b " + quoted + "\n")
+                    pos += 4
+                } else if r.kind == mc.RELOC_ARM32_PCREL {
+                    rd := (int(code.bytes[pos + 1]) >> 4) & 15
+                    rn := "r" + str(rd)
+                    out.push_str("ldr " + rn + ", [pc, #4]\nadd " + rn + ", pc, " + rn + "\nb .+8\n.word " + quoted + " - .\n")
+                    pos += 16
+                } else {
+                    >> errors.new("native link: unsupported arm32 relocation kind")
+                }
             } else {
                 out.push_str("bl " + quoted + "\nnop\n")
                 pos += 8

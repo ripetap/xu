@@ -144,11 +144,13 @@ const OS_UEFI = 5
 const OS_XUOS = 6
 const ARCH_ARM64 = 0
 const ARCH_X64 = 1
+const ARCH_THUMB = 2
 const ARCH_RISCV32 = 3
 const ARCH_RISCV64 = 4
 const ARCH_LOONG64 = 5
 const ARCH_XTENSA = 6
 const ARCH_WASM = 7
+const ARCH_ARM32 = 8
 const HEAP_CHUNK = 4194304
 // 25 fine-grained size classes up to 16KB (span); larger requests are mapped alone.
 const NCLASS = 25

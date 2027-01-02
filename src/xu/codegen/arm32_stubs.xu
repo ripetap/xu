@@ -1,0 +1,1225 @@
+@xu/codegen
+// Classic ARM (A32) runtime stubs for linux-arm32 (EABI), arm32-none
+// (QEMU virt PL011 UART0 + semihosting), and android-arm32 (phone host).
+//
+// Core stubs remain ARMv5TE-safe. ARMv7-A LDREX/STREX/LDREXD/STREXD + DMB
+// atomics are emitted by default and fall back to IRQ-mask / kuser helpers
+// when is_armv5 is true. VFP d0..d7/d8..d15 instructions are emitted only
+// inside the -8 FFI call trampoline and FFI callback thunks when use_vfp is true.
+
+#xu/rtabi
+#xu/mc
+#xu/target
+
+const A32_PL011_UART0 = 0x09000000
+const A32_KUSER_CMPXCHG = 0xFFFF0FC0
+const A32_KUSER_DMB = 0xFFFF0FA0
+
+struct A32Fix {
+    pos int
+    cond int
+    label string
+}
+
+fn a32_b_to(cb $&mc.CodeBuffer, fx $&[]A32Fix, cond int, label string) {
+    fx.push(A32Fix{pos: cb.len(), cond: cond, label: label + ""})
+    e32(cb, 0)
+}
+
+fn a32_fix_all(cb $&mc.CodeBuffer, syms &mc.SymbolTable, fx &[]A32Fix) {
+    for i in 0:fx.len {
+        target := syms.lookup_offset(fx[i].label)
+        a32_b_patch(cb, fx[i].pos, fx[i].cond, target)
+    }
+}
+
+fn a32_on_nr(cb $&mc.CodeBuffer, fx $&[]A32Fix, nr int, label string) {
+    a32_cmp_imm(cb, A32_R0, nr)
+    a32_b_to(cb, fx, A32_EQ, label)
+}
+
+fn a32_ret_pair(cb $&mc.CodeBuffer, v int) {
+    a32_li(cb, A32_R0, v)
+    a32_li(cb, A32_R1, v >> 32)
+    a32_bx_lr(cb)
+}
+
+// Push/pop register list (bitmask).
+fn a32_push(cb $&mc.CodeBuffer, mask int) {
+    e32(cb, 0xE92D0000 | (mask & 0xffff))
+}
+
+fn a32_pop(cb $&mc.CodeBuffer, mask int) {
+    e32(cb, 0xE8BD0000 | (mask & 0xffff))
+}
+
+fn a32_syscall_ret(cb $&mc.CodeBuffer) {
+    // Valid Linux pointers may exceed 2 GiB, so check [-4096, -1] explicitly.
+    a32_movz(cb, A32_R1)
+    a32_dp_imm(cb, A32_OP_CMN, true, 0, A32_R0, (10 << 8) | 1) // cmn r0, #4096
+    e32(cb, (A32_CS << 28) | 0x03E01000) // mvncs r1, #0
+}
+
+pub fn emit_arm32_globals(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
+    syms.define_label("__xu_globals", cb.len())
+    a32_mov(cb, A32_R0, A32_STATE)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+}
+
+pub fn emit_arm32_ffi_slots(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
+    while cb.len() % 8 != 0 { a32_nop(cb) }
+    // Three 8-byte GOT slots match runtime/core ffi_loader stride (got + i*8).
+    syms.define_label(FFI_GOT_LABEL, cb.len())
+    syms.define_label(FFI_STATE_LABEL, cb.len() + 24)
+    for _ in 0:8 { e32(cb, 0) }
+}
+
+fn a32_emit_mem_ops(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, fx $&[]A32Fix, pfx string) {
+    // memset(a=r2, b=[sp+0]): zero b bytes at a
+    syms.define_label(pfx + ".memset", cb.len())
+    a32_ldr(cb, A32_T4, A32_SP, 0)
+    a32_movz(cb, A32_T5)
+    syms.define_label(pfx + ".memset_w", cb.len())
+    a32_dp_imm(cb, A32_OP_TST, true, 0, A32_R2, 3)
+    a32_b_to(cb, fx, A32_NE, pfx + ".memset_b")
+    a32_cmp_imm(cb, A32_T4, 4)
+    a32_b_to(cb, fx, A32_LT, pfx + ".memset_b")
+    a32_str(cb, A32_T5, A32_R2, 0)
+    a32_add_imm(cb, A32_R2, A32_R2, 4)
+    a32_add_imm(cb, A32_T4, A32_T4, -4)
+    a32_b_to(cb, fx, -1, pfx + ".memset_w")
+    syms.define_label(pfx + ".memset_b", cb.len())
+    a32_cmp_imm(cb, A32_T4, 0)
+    a32_b_to(cb, fx, A32_EQ, pfx + ".zero")
+    a32_mem(cb, true, 1, A32_T5, A32_R2, 0)
+    a32_add_imm(cb, A32_R2, A32_R2, 1)
+    a32_add_imm(cb, A32_T4, A32_T4, -1)
+    a32_b_to(cb, fx, -1, pfx + ".memset_b")
+
+    // memcpy(a=r2, b=[sp+0], c=[sp+8]): copy c bytes forward from b to a
+    syms.define_label(pfx + ".memcpy", cb.len())
+    a32_ldr(cb, A32_T4, A32_SP, 0)
+    a32_ldr(cb, A32_AT, A32_SP, 8)
+    a32_dp_rr(cb, A32_OP_ORR, false, A32_T5, A32_R2, A32_T4)
+    a32_dp_imm(cb, A32_OP_TST, true, 0, A32_T5, 3)
+    a32_b_to(cb, fx, A32_NE, pfx + ".memcpy_b")
+    syms.define_label(pfx + ".memcpy_w", cb.len())
+    a32_cmp_imm(cb, A32_AT, 4)
+    a32_b_to(cb, fx, A32_LT, pfx + ".memcpy_b")
+    a32_ldr(cb, A32_T5, A32_T4, 0)
+    a32_str(cb, A32_T5, A32_R2, 0)
+    a32_add_imm(cb, A32_R2, A32_R2, 4)
+    a32_add_imm(cb, A32_T4, A32_T4, 4)
+    a32_add_imm(cb, A32_AT, A32_AT, -4)
+    a32_b_to(cb, fx, -1, pfx + ".memcpy_w")
+    syms.define_label(pfx + ".memcpy_b", cb.len())
+    a32_cmp_imm(cb, A32_AT, 0)
+    a32_b_to(cb, fx, A32_EQ, pfx + ".zero")
+    a32_mem(cb, false, 1, A32_T5, A32_T4, 0)
+    a32_mem(cb, true, 1, A32_T5, A32_R2, 0)
+    a32_add_imm(cb, A32_R2, A32_R2, 1)
+    a32_add_imm(cb, A32_T4, A32_T4, 1)
+    a32_add_imm(cb, A32_AT, A32_AT, -1)
+    a32_b_to(cb, fx, -1, pfx + ".memcpy_b")
+}
+
+fn emit_arm32_task_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable) {
+    syms.define_label("__xu_task_switch", cb.len())
+    a32_movz(cb, A32_T4)
+    a32_st_pair(cb, A32_STATE, A32_T4, A32_R0, 72)
+    a32_st_pair(cb, A32_FP, A32_T4, A32_R0, 80)
+    a32_st_pair(cb, A32_LR, A32_T4, A32_R0, 88)
+    a32_mov(cb, A32_T5, A32_SP)
+    a32_st_pair(cb, A32_T5, A32_T4, A32_R0, 96)
+    a32_ldr(cb, A32_STATE, A32_R1, 72)
+    a32_ldr(cb, A32_FP, A32_R1, 80)
+    a32_ldr(cb, A32_LR, A32_R1, 88)
+    a32_ldr(cb, A32_T5, A32_R1, 96)
+    a32_mov(cb, A32_SP, A32_T5)
+    a32_bx_lr(cb)
+
+    syms.define_label("__xu_task_entry", cb.len())
+    a32_add_imm(cb, A32_SP, A32_SP, -128)
+    a32_str(cb, A32_R1, A32_SP, 112)
+    a32_ldr(cb, A32_AT, A32_R1, 16)
+    for i in 2:16 {
+        a32_ld_pair(cb, A32_AL, A32_AH, A32_AT, i * 8)
+        a32_st_pair(cb, A32_AL, A32_AH, A32_SP, (i - 2) * 8)
+    }
+    a32_ld_pair(cb, A32_R2, A32_R3, A32_AT, 8)
+    a32_ld_pair(cb, A32_R0, A32_R1, A32_AT, 0)
+    a32_ldr(cb, A32_T4, A32_SP, 112)
+    a32_ldr(cb, A32_T4, A32_T4, 8)
+    a32_blx(cb, A32_T4)
+    a32_ldr(cb, A32_T4, A32_SP, 112)
+    a32_add_imm(cb, A32_SP, A32_SP, 128)
+    a32_ldr(cb, A32_R0, A32_T4, 0)
+    a32_movz(cb, A32_R1)
+    a32_ldr(cb, A32_T4, A32_T4, 24)
+    a32_blx(cb, A32_T4)
+    a32_trap(cb)
+}
+
+pub fn emit_arm32_ui_dispatch(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc) {
+    // UI run-loop tick trampoline: saves callee-saved r10/lr, installs Xu state from r0, calls r1.
+    syms.define_label("__xu_ui_tick", cb.len())
+    a32_push(cb, 0x4400) // r10, lr (8B aligned)
+    a32_mov(cb, A32_STATE, A32_R0)
+    a32_blx(cb, A32_R1)
+    a32_pop(cb, 0x4400)
+    a32_bx_lr(cb)
+
+    syms.define_label("__xu_syscall", cb.len())
+    ui_nrs := [4]int{rtabi.UI_RUN, rtabi.UI_READ_LEN, rtabi.UI_READ_COPY, rtabi.UI_WRITE}
+    ui_syms := [4]string{"xu_ui_host_run_cooperative", "xu_ui_mem_try_read_len", "xu_ui_mem_try_read_copy", "xu_ui_mem_try_write"}
+    for i in 0:4 {
+        a32_cmp_imm(cb, A32_R0, ui_nrs[i])
+        sk := a32_b_here(cb)
+        // Forward a=r2, b=[sp+0], c=[sp+8], d=[sp+16] into C r0..r3.
+        a32_mov(cb, A32_R0, A32_R2)
+        a32_ldr(cb, A32_R1, A32_SP, 0)
+        a32_ldr(cb, A32_R2, A32_SP, 8)
+        a32_ldr(cb, A32_R3, A32_SP, 16)
+        if ui_nrs[i] == rtabi.UI_RUN {
+            a32_mov(cb, A32_R3, A32_R1)
+            a32_adr(cb, relocs, A32_R1, "__xu_ui_tick", 0)
+        }
+        a32_push(cb, 0x4010) // r4, lr (8B aligned)
+        a32_call(cb, relocs, ui_syms[i] + "")
+        a32_pop(cb, 0x4010)
+        a32_shi(cb, 2, A32_R1, A32_R0, 31) // sign-extend C int result
+        a32_bx_lr(cb)
+        a32_b_patch(cb, sk, A32_NE, cb.len())
+    }
+}
+
+pub fn emit_arm32_ffi_obj_tramps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc) {
+    names := ["dlopen", "dlsym", "dlerror"]
+    for i in 0:names.len {
+        while cb.len() % 4 != 0 { a32_nop(cb) }
+        syms.define_label("__xu_ffi_tramp_" + names[i], cb.len())
+        a32_push(cb, 0x4010) // r4, lr (8B aligned)
+        a32_call(cb, relocs, names[i] + "")
+        a32_pop(cb, 0x4010)
+        a32_bx_lr(cb)
+    }
+}
+
+pub fn emit_arm32_ffi_tramps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, emit_object bool, use_vfp bool) {
+    // -8: call fp=r2 with call block blk=[sp+0]
+    a32_cmp_imm(cb, A32_R0, -8)
+    skip8 := a32_b_here(cb)
+    a32_push(cb, 0x4FF0) // r4..r11, lr (36B)
+    a32_add_imm(cb, A32_SP, A32_SP, -4) // align to 40B -> wait: 36+64=100, so -4 makes 40B (8B aligned!)
+    if use_vfp {
+        e32(cb, 0xED2D8B10) // vpush {d8-d15} (64B)
+    }
+    a32_mov(cb, A32_FP, A32_SP) // save SP so dynamic outgoing stack args unwind cleanly
+    // Load original caller stack args before SP changes: fp is below pushed regs.
+    $pushed := 40
+    if use_vfp { pushed = 104 }
+    a32_ldr(cb, A32_R4, A32_SP, pushed) // r4 = blk
+    a32_mov(cb, A32_R5, A32_R2) // r5 = fn ptr
+    a32_adr(cb, relocs, A32_AT, FFI_STATE_LABEL, 0)
+    a32_str(cb, A32_STATE, A32_AT, 0)
+    // Copy nstack bytes from [blk+136] onto 8-byte-aligned SP.
+    a32_ldr(cb, A32_R6, A32_R4, 128)
+    a32_add_imm(cb, A32_R6, A32_R6, 7)
+    a32_dp_imm(cb, A32_OP_BIC, false, A32_R6, A32_R6, 7)
+    a32_dp_rr(cb, A32_OP_SUB, false, A32_SP, A32_SP, A32_R6)
+    a32_ldr(cb, A32_R7, A32_R4, 136)
+    a32_mov(cb, A32_R8, A32_SP)
+    loop_cp := cb.len()
+    a32_cmp_imm(cb, A32_R6, 0)
+    done_cp := a32_b_here(cb)
+    a32_ldr(cb, A32_R9, A32_R7, 0)
+    a32_str(cb, A32_R9, A32_R8, 0)
+    a32_add_imm(cb, A32_R7, A32_R7, 4)
+    a32_add_imm(cb, A32_R8, A32_R8, 4)
+    a32_add_imm(cb, A32_R6, A32_R6, -4)
+    a32_b_patch(cb, a32_b_here(cb), -1, loop_cp)
+    a32_b_patch(cb, done_cp, A32_EQ, cb.len())
+    if use_vfp {
+        for i in 0:8 { a32_vldr_d(cb, i, A32_R4, 64 + i * 8) }
+    }
+    a32_ldr(cb, A32_R0, A32_R4, 0)
+    a32_ldr(cb, A32_R1, A32_R4, 8)
+    a32_ldr(cb, A32_R2, A32_R4, 16)
+    a32_ldr(cb, A32_R3, A32_R4, 24)
+    a32_blx(cb, A32_R5)
+    // Zero-extend r0 and r1 into 8-byte slots FB_RET (152) and FB_RET+8 (160).
+    a32_movz(cb, A32_R6)
+    a32_str(cb, A32_R0, A32_R4, 152)
+    a32_str(cb, A32_R6, A32_R4, 156)
+    a32_str(cb, A32_R1, A32_R4, 160)
+    a32_str(cb, A32_R6, A32_R4, 164)
+    if use_vfp {
+        a32_vstr_d(cb, 0, A32_R4, 168)
+        a32_vstr_d(cb, 1, A32_R4, 176)
+        a32_vstr_d(cb, 2, A32_R4, 184)
+        a32_vstr_d(cb, 3, A32_R4, 192)
+    }
+    a32_mov(cb, A32_SP, A32_FP)
+    if use_vfp {
+        e32(cb, 0xECBD8B10) // vpop {d8-d15}
+    }
+    a32_add_imm(cb, A32_SP, A32_SP, 4)
+    a32_pop(cb, 0x4FF0)
+    a32_movz(cb, A32_R0)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+    a32_b_patch(cb, skip8, A32_NE, cb.len())
+
+    // -9: save state pointer and return FFI_GOT_LABEL (or object GOT inside state block).
+    a32_cmp_imm(cb, A32_R0, -9)
+    skip9 := a32_b_here(cb)
+    a32_adr(cb, relocs, A32_AT, FFI_STATE_LABEL, 0)
+    a32_str(cb, A32_STATE, A32_AT, 0)
+    if emit_object {
+        a32_movz(cb, A32_R1)
+        a32_adr(cb, relocs, A32_AT, "__xu_ffi_tramp_dlopen", 0)
+        a32_str(cb, A32_AT, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET)
+        a32_str(cb, A32_R1, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET + 4)
+        a32_adr(cb, relocs, A32_AT, "__xu_ffi_tramp_dlsym", 0)
+        a32_str(cb, A32_AT, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET + 8)
+        a32_str(cb, A32_R1, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET + 12)
+        a32_adr(cb, relocs, A32_AT, "__xu_ffi_tramp_dlerror", 0)
+        a32_str(cb, A32_AT, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET + 16)
+        a32_str(cb, A32_R1, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET + 20)
+        a32_add_imm(cb, A32_R0, A32_STATE, rtabi.FFI_OBJ_GOT_OFFSET)
+    } else {
+        a32_adr(cb, relocs, A32_R0, FFI_GOT_LABEL, 0)
+        a32_movz(cb, A32_R1)
+    }
+    a32_bx_lr(cb)
+    a32_b_patch(cb, skip9, A32_NE, cb.len())
+}
+
+fn emit_arm32_ffi_thunk_one(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, label string, adapter string, is_clos bool, use_vfp bool, long_calls bool) {
+    // Frame 320B (16B aligned): [0..207]=call block, [208..239]=r4..r11, [240]=lr, [248..311]=d8..d15.
+    while cb.len() % 16 != 0 { a32_nop(cb) }
+    syms.define_label(label + "", cb.len())
+    a32_add_imm(cb, A32_SP, A32_SP, -320)
+    for i in 0:8 { a32_str(cb, 4 + i, A32_SP, 208 + i * 4) }
+    a32_str(cb, A32_LR, A32_SP, 240)
+    if use_vfp {
+        for i in 0:8 { a32_vstr_d(cb, 8 + i, A32_SP, 248 + i * 8) }
+    }
+    if is_clos {
+        a32_mov(cb, A32_R4, A32_AT) // preserve closure slot index across adr
+    }
+    a32_movz(cb, A32_R5)
+    for i in 0:4 {
+        a32_str(cb, i, A32_SP, i * 8)
+        a32_str(cb, A32_R5, A32_SP, i * 8 + 4)
+    }
+    if use_vfp {
+        for i in 0:8 { a32_vstr_d(cb, i, A32_SP, 64 + i * 8) }
+    }
+    a32_add_imm(cb, A32_R6, A32_SP, 320)
+    a32_str(cb, A32_R6, A32_SP, 136)
+    a32_str(cb, A32_R5, A32_SP, 140)
+    a32_adr(cb, relocs, A32_STATE, FFI_STATE_LABEL, 0)
+    a32_ldr(cb, A32_STATE, A32_STATE, 0)
+    if is_clos {
+        a32_li(cb, A32_R5, 24)
+        a32_mul(cb, A32_R5, A32_R4, A32_R5)
+        a32_add_imm(cb, A32_R6, A32_STATE, rtabi.FFI_CLOS_SLOTS_OFFSET)
+        a32_dp_rr(cb, A32_OP_ADD, false, A32_R6, A32_R6, A32_R5)
+        a32_add_imm(cb, A32_R7, A32_R6, 8)
+        a32_str(cb, A32_R7, A32_SP, 200)
+        a32_movz(cb, A32_R7)
+        a32_str(cb, A32_R7, A32_SP, 204)
+        a32_ldr(cb, A32_R7, A32_R6, 0)
+        a32_mov(cb, A32_R0, A32_SP)
+        a32_movz(cb, A32_R1)
+        a32_blx(cb, A32_R7)
+    } else {
+        a32_mov(cb, A32_R0, A32_SP)
+        a32_movz(cb, A32_R1)
+        a32_call_opt(cb, relocs, adapter + "", long_calls)
+    }
+    a32_ldr(cb, A32_R0, A32_SP, 152)
+    a32_ldr(cb, A32_R1, A32_SP, 160)
+    if use_vfp {
+        for i in 0:4 { a32_vldr_d(cb, i, A32_SP, 168 + i * 8) }
+        for i in 0:8 { a32_vldr_d(cb, 8 + i, A32_SP, 248 + i * 8) }
+    }
+    a32_ldr(cb, A32_LR, A32_SP, 240)
+    for i in 0:8 { a32_ldr(cb, 4 + i, A32_SP, 208 + i * 4) }
+    a32_add_imm(cb, A32_SP, A32_SP, 320)
+    a32_bx_lr(cb)
+}
+
+pub fn emit_arm32_ffi_thunks(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, thunks &[]string, adapters &[]string, emit_object bool, emit_clos bool, use_vfp bool, long_calls bool) {
+    _ := emit_object
+    for t in 0:thunks.len {
+        emit_arm32_ffi_thunk_one(cb, syms, relocs, thunks[t] + "", adapters[t] + "", false, use_vfp, long_calls)
+    }
+    if emit_clos {
+        emit_arm32_ffi_thunk_one(cb, syms, relocs, "__xu_ffi_clos_dispatch", "", true, use_vfp, long_calls)
+        while cb.len() % 16 != 0 { a32_nop(cb) }
+        syms.define_label("__xu_ffi_clos_stubs", cb.len())
+        for k in 0:64 {
+            a32_dp_imm(cb, A32_OP_MOV, false, A32_AT, 0, k)
+            a32_jump(cb, relocs, "__xu_ffi_clos_dispatch")
+            a32_nop(cb)
+            a32_nop(cb)
+        }
+    }
+}
+
+pub fn emit_arm32_pseudo_calls(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, is_phone bool, emit_object bool, uses_ffi bool, use_vfp bool) {
+    $fx := []A32Fix{}
+    a32_on_nr(cb, $&fx, -5, "__xu_a32.memset")
+    a32_on_nr(cb, $&fx, -4, "__xu_a32.memcpy")
+    a32_on_nr(cb, $&fx, -15, "__xu_a32.pause")
+    a32_on_nr(cb, $&fx, -2, "__xu_a32.fp")
+    a32_on_nr(cb, $&fx, -3, "__xu_a32.start")
+    a32_on_nr(cb, $&fx, -18, "__xu_a32.zero")
+    a32_on_nr(cb, $&fx, -1, "__xu_a32.switch")
+    a32_b_to(cb, $&fx, -1, "__xu_a32.os")
+
+    syms.define_label("__xu_a32.pause", cb.len())
+    e32(cb, 0xE320F001)
+    syms.define_label("__xu_a32.zero", cb.len())
+    a32_ret_pair(cb, 0)
+    a32_emit_mem_ops(cb, syms, $&fx, "__xu_a32")
+    syms.define_label("__xu_a32.fp", cb.len())
+    a32_mov(cb, A32_R0, A32_FP)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+    syms.define_label("__xu_a32.start", cb.len())
+    a32_adr(cb, relocs, A32_R0, "__xu_start", 0)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+    syms.define_label("__xu_a32.switch", cb.len())
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 0)
+    a32_jump(cb, relocs, "__xu_task_switch")
+
+    syms.define_label("__xu_a32.os", cb.len())
+    if uses_ffi {
+        emit_arm32_ffi_tramps(cb, syms, relocs, emit_object, use_vfp)
+    }
+    if is_phone {
+        a32_jump(cb, relocs, "xu_phone_syscall")
+    }
+    a32_fix_all(cb, syms, &fx)
+}
+
+fn a32_nr_entry(tbl $&[]int, logical int, arm32_nr int) {
+    if logical >= 0 && logical < tbl.len {
+        tbl[logical] = arm32_nr
+    }
+}
+
+fn emit_arm32_linux_syscall_body(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc) {
+    $fx := []A32Fix{}
+    // Special 64-bit / ABI-divergent Linux ARM32 syscalls.
+    a32_on_nr(cb, $&fx, 222, "__xu_a32.mmap2")
+    a32_on_nr(cb, $&fx, 62, "__xu_a32.llseek")
+    a32_on_nr(cb, $&fx, 46, "__xu_a32.ftrunc64")
+    a32_on_nr(cb, $&fx, 67, "__xu_a32.pread64")
+    a32_on_nr(cb, $&fx, 68, "__xu_a32.pwrite64")
+    a32_on_nr(cb, $&fx, 73, "__xu_a32.ppoll")
+    a32_b_to(cb, $&fx, -1, "__xu_a32.table")
+
+    // mmap(addr=r2, len=[sp+0], prot=[sp+8], flags=[sp+16], fd=[sp+24], off=[sp+32..39]) -> mmap2(192)
+    syms.define_label("__xu_a32.mmap2", cb.len())
+    a32_push(cb, 0x00B0) // r4, r5, r7 (12B)
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 12)
+    a32_ldr(cb, A32_R2, A32_SP, 20)
+    a32_ldr(cb, A32_R3, A32_SP, 28)
+    a32_ldr(cb, A32_R4, A32_SP, 36)
+    a32_ldr(cb, A32_R5, A32_SP, 44)
+    a32_ldr(cb, A32_AT, A32_SP, 48)
+    a32_shi(cb, 1, A32_R5, A32_R5, 12)
+    e32(cb, 0xE1855A0C) // orr r5, r5, r12, lsl #20
+    a32_li(cb, 7, 192)
+    e32(cb, 0xEF000000)
+    a32_syscall_ret(cb)
+    a32_pop(cb, 0x00B0)
+    a32_bx_lr(cb)
+
+    // lseek(fd=r2, off=[sp+0..7], whence=[sp+8]) -> _llseek(140)
+    syms.define_label("__xu_a32.llseek", cb.len())
+    a32_push(cb, 0x0090) // r4, r7 (8B)
+    a32_add_imm(cb, A32_SP, A32_SP, -8) // &res64 at sp
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 20) // off_hi
+    a32_ldr(cb, A32_R2, A32_SP, 16) // off_lo
+    a32_mov(cb, A32_R3, A32_SP)
+    a32_ldr(cb, A32_R4, A32_SP, 24) // whence
+    a32_li(cb, 7, 140)
+    e32(cb, 0xEF000000)
+    a32_cmp_imm(cb, A32_R0, 0)
+    ll_err := a32_b_here(cb)
+    a32_ldr(cb, A32_R0, A32_SP, 0)
+    a32_ldr(cb, A32_R1, A32_SP, 4)
+    ll_done := a32_b_here(cb)
+    a32_b_patch(cb, ll_err, A32_LT, cb.len())
+    a32_li(cb, A32_R1, -1)
+    a32_b_patch(cb, ll_done, -1, cb.len())
+    a32_add_imm(cb, A32_SP, A32_SP, 8)
+    a32_pop(cb, 0x0090)
+    a32_bx_lr(cb)
+
+    // ftruncate(fd=r2, len=[sp+0..7]) -> ftruncate64(194, r0=fd, r1=0, r2=lo, r3=hi)
+    syms.define_label("__xu_a32.ftrunc64", cb.len())
+    a32_push(cb, 0x0080) // r7 (4B)
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_movz(cb, A32_R1)
+    a32_ldr(cb, A32_R2, A32_SP, 4)
+    a32_ldr(cb, A32_R3, A32_SP, 8)
+    a32_li(cb, 7, 194)
+    e32(cb, 0xEF000000)
+    a32_syscall_ret(cb)
+    a32_pop(cb, 0x0080)
+    a32_bx_lr(cb)
+
+    // pread64 / pwrite64(fd=r2, buf=[sp+0], count=[sp+8], off=[sp+16..23])
+    syms.define_label("__xu_a32.pread64", cb.len())
+    a32_li(cb, A32_AT, 180)
+    a32_b_to(cb, $&fx, -1, "__xu_a32.prw64")
+    syms.define_label("__xu_a32.pwrite64", cb.len())
+    a32_li(cb, A32_AT, 181)
+    syms.define_label("__xu_a32.prw64", cb.len())
+    a32_push(cb, 0x00B0) // r4, r5, r7 (12B)
+    a32_mov(cb, 7, A32_AT)
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 12)
+    a32_ldr(cb, A32_R2, A32_SP, 20)
+    a32_movz(cb, A32_R3)
+    a32_ldr(cb, A32_R4, A32_SP, 28)
+    a32_ldr(cb, A32_R5, A32_SP, 32)
+    e32(cb, 0xEF000000)
+    a32_syscall_ret(cb)
+    a32_pop(cb, 0x00B0)
+    a32_bx_lr(cb)
+
+    // ppoll(fds=r2, nfds=[sp+0], tmo=[sp+8], sig=[sp+16]) -> ppoll(336, sigsetsize=8)
+    syms.define_label("__xu_a32.ppoll", cb.len())
+    a32_push(cb, 0x0090) // r4, r7 (8B)
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 8)
+    a32_ldr(cb, A32_R2, A32_SP, 16)
+    a32_ldr(cb, A32_R3, A32_SP, 24)
+    a32_li(cb, A32_R4, 8)
+    a32_li(cb, 7, 336)
+    e32(cb, 0xEF000000)
+    a32_syscall_ret(cb)
+    a32_pop(cb, 0x0090)
+    a32_bx_lr(cb)
+
+    // General lookup table for logical Linux ARM64 syscall numbers 0..292.
+    syms.define_label("__xu_a32.table", cb.len())
+    a32_cmp_imm(cb, A32_R0, 292)
+    a32_b_to(cb, $&fx, A32_HI, "__xu_a32.enosys")
+    a32_push(cb, 0x00B0) // r4, r5, r7 (12B)
+    a32_adr(cb, relocs, A32_AT, "__xu_a32_nr", 0)
+    e32(cb, 0xE08CC080) // add r12, r12, r0, lsl #1
+    e32(cb, 0xE1DC70B0) // ldrh r7, [r12, #0]
+    a32_cmp_imm(cb, 7, 0)
+    no_nr := a32_b_here(cb)
+    a32_mov(cb, A32_R0, A32_R2)
+    a32_ldr(cb, A32_R1, A32_SP, 12)
+    a32_ldr(cb, A32_R2, A32_SP, 20)
+    a32_ldr(cb, A32_R3, A32_SP, 28)
+    a32_ldr(cb, A32_R4, A32_SP, 36)
+    a32_ldr(cb, A32_R5, A32_SP, 44)
+    e32(cb, 0xEF000000)
+    a32_syscall_ret(cb)
+    a32_pop(cb, 0x00B0)
+    a32_bx_lr(cb)
+    a32_b_patch(cb, no_nr, A32_EQ, cb.len())
+    a32_pop(cb, 0x00B0)
+    syms.define_label("__xu_a32.enosys", cb.len())
+    a32_ret_pair(cb, -38)
+
+    a32_fix_all(cb, syms, &fx)
+
+    // 293 uint16 entries (padded to 4-byte multiple).
+    $tbl := []int{}
+    for _ in 0:294 { tbl.push(0) }
+    a32_nr_entry($&tbl, 17, 183)
+    a32_nr_entry($&tbl, 19, 356)
+    a32_nr_entry($&tbl, 20, 357)
+    a32_nr_entry($&tbl, 21, 251)
+    a32_nr_entry($&tbl, 22, 346)
+    a32_nr_entry($&tbl, 23, 41)
+    a32_nr_entry($&tbl, 24, 358)
+    a32_nr_entry($&tbl, 25, 221)
+    a32_nr_entry($&tbl, 29, 54)
+    a32_nr_entry($&tbl, 32, 143)
+    a32_nr_entry($&tbl, 34, 323)
+    a32_nr_entry($&tbl, 35, 328)
+    a32_nr_entry($&tbl, 36, 331)
+    a32_nr_entry($&tbl, 37, 330)
+    a32_nr_entry($&tbl, 38, 329)
+    a32_nr_entry($&tbl, 43, 266)
+    a32_nr_entry($&tbl, 48, 334)
+    a32_nr_entry($&tbl, 49, 12)
+    a32_nr_entry($&tbl, 50, 133)
+    a32_nr_entry($&tbl, 52, 94)
+    a32_nr_entry($&tbl, 53, 333)
+    a32_nr_entry($&tbl, 54, 325)
+    a32_nr_entry($&tbl, 55, 207)
+    a32_nr_entry($&tbl, 56, 322)
+    a32_nr_entry($&tbl, 57, 6)
+    a32_nr_entry($&tbl, 59, 359)
+    a32_nr_entry($&tbl, 61, 217)
+    a32_nr_entry($&tbl, 63, 3)
+    a32_nr_entry($&tbl, 64, 4)
+    a32_nr_entry($&tbl, 65, 145)
+    a32_nr_entry($&tbl, 66, 146)
+    a32_nr_entry($&tbl, 72, 335)
+    a32_nr_entry($&tbl, 78, 332)
+    a32_nr_entry($&tbl, 79, 327)
+    a32_nr_entry($&tbl, 80, 197)
+    a32_nr_entry($&tbl, 82, 118)
+    a32_nr_entry($&tbl, 83, 148)
+    a32_nr_entry($&tbl, 88, 348)
+    a32_nr_entry($&tbl, 93, 1)
+    a32_nr_entry($&tbl, 94, 248)
+    a32_nr_entry($&tbl, 96, 256)
+    a32_nr_entry($&tbl, 98, 240)
+    a32_nr_entry($&tbl, 101, 162)
+    a32_nr_entry($&tbl, 113, 263)
+    a32_nr_entry($&tbl, 114, 264)
+    a32_nr_entry($&tbl, 129, 37)
+    a32_nr_entry($&tbl, 131, 268)
+    a32_nr_entry($&tbl, 134, 174)
+    a32_nr_entry($&tbl, 135, 175)
+    a32_nr_entry($&tbl, 139, 173)
+    a32_nr_entry($&tbl, 140, 97)
+    a32_nr_entry($&tbl, 141, 96)
+    a32_nr_entry($&tbl, 160, 122)
+    a32_nr_entry($&tbl, 166, 60)
+    a32_nr_entry($&tbl, 167, 172)
+    a32_nr_entry($&tbl, 169, 78)
+    a32_nr_entry($&tbl, 172, 20)
+    a32_nr_entry($&tbl, 173, 64)
+    a32_nr_entry($&tbl, 174, 199)
+    a32_nr_entry($&tbl, 175, 201)
+    a32_nr_entry($&tbl, 176, 200)
+    a32_nr_entry($&tbl, 177, 202)
+    a32_nr_entry($&tbl, 178, 224)
+    a32_nr_entry($&tbl, 198, 281)
+    a32_nr_entry($&tbl, 199, 288)
+    a32_nr_entry($&tbl, 200, 282)
+    a32_nr_entry($&tbl, 201, 284)
+    a32_nr_entry($&tbl, 202, 285)
+    a32_nr_entry($&tbl, 203, 283)
+    a32_nr_entry($&tbl, 204, 286)
+    a32_nr_entry($&tbl, 205, 287)
+    a32_nr_entry($&tbl, 206, 290)
+    a32_nr_entry($&tbl, 207, 292)
+    a32_nr_entry($&tbl, 208, 294)
+    a32_nr_entry($&tbl, 209, 295)
+    a32_nr_entry($&tbl, 210, 293)
+    a32_nr_entry($&tbl, 211, 296)
+    a32_nr_entry($&tbl, 212, 297)
+    a32_nr_entry($&tbl, 214, 45)
+    a32_nr_entry($&tbl, 215, 91)
+    a32_nr_entry($&tbl, 216, 163)
+    a32_nr_entry($&tbl, 220, 120)
+    a32_nr_entry($&tbl, 221, 11)
+    a32_nr_entry($&tbl, 226, 125)
+    a32_nr_entry($&tbl, 233, 220)
+    a32_nr_entry($&tbl, 242, 366)
+    a32_nr_entry($&tbl, 260, 114)
+    a32_nr_entry($&tbl, 261, 369)
+    a32_nr_entry($&tbl, 276, 382)
+    a32_nr_entry($&tbl, 278, 384)
+    a32_nr_entry($&tbl, 291, 397)
+    while cb.len() % 4 != 0 { a32_nop(cb) }
+    syms.define_label("__xu_a32_nr", cb.len())
+    for i in 0:147 {
+        w := (tbl[i * 2] & 65535) | ((tbl[i * 2 + 1] & 65535) << 16)
+        e32(cb, w)
+    }
+}
+
+fn emit_arm32_atomic_v7_op(cb $&mc.CodeBuffer, name string, op int) {
+    syms := 0
+    _ := syms
+    a32_dmb_sy(cb)
+    lp := cb.len()
+    a32_ldrex(cb, A32_R1, A32_R0)
+    a32_dp_rr(cb, op, false, A32_AT, A32_R1, A32_R2)
+    a32_strex(cb, A32_R3, A32_AT, A32_R0)
+    a32_cmp_imm(cb, A32_R3, 0)
+    a32_b_patch(cb, a32_b_here(cb), A32_NE, lp)
+    a32_dmb_sy(cb)
+    a32_mov(cb, A32_R0, A32_R1)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+    _ := name
+}
+
+fn emit_arm32_barrier(cb $&mc.CodeBuffer, is_armv5 bool) {
+    if is_armv5 {
+        // CP15 Data Memory Barrier (ARMv5/v6-safe).
+        e32(cb, 0xEE070FBA)
+    } else {
+        a32_dmb_sy(cb)
+    }
+}
+
+fn emit_arm32_atomic_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, is_armv5 bool, is_linux bool) {
+    $fx := []A32Fix{}
+    syms.define_label("atomic_load_u32", cb.len())
+    a32_ldr(cb, A32_R0, A32_R0, 0)
+    emit_arm32_barrier(cb, is_armv5)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    syms.define_label("atomic_load_relaxed_u32", cb.len())
+    a32_ldr(cb, A32_R0, A32_R0, 0)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    syms.define_label("atomic_store_u32", cb.len())
+    syms.define_label("atomic_store_seqcst_u32", cb.len())
+    emit_arm32_barrier(cb, is_armv5)
+    a32_str(cb, A32_R2, A32_R0, 0)
+    emit_arm32_barrier(cb, is_armv5)
+    a32_bx_lr(cb)
+
+    syms.define_label("atomic_store_relaxed_u32", cb.len())
+    a32_str(cb, A32_R2, A32_R0, 0)
+    a32_bx_lr(cb)
+
+    syms.define_label("atomic_load_u8", cb.len())
+    a32_mem(cb, false, 1, A32_R0, A32_R0, 0)
+    emit_arm32_barrier(cb, is_armv5)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    syms.define_label("atomic_store_u8", cb.len())
+    emit_arm32_barrier(cb, is_armv5)
+    a32_mem(cb, true, 1, A32_R2, A32_R0, 0)
+    a32_bx_lr(cb)
+
+    if !is_armv5 {
+        syms.define_label("atomic_xchg_u32", cb.len())
+        a32_dmb_sy(cb)
+        lp_x := cb.len()
+        a32_ldrex(cb, A32_R1, A32_R0)
+        a32_strex(cb, A32_R3, A32_R2, A32_R0)
+        a32_cmp_imm(cb, A32_R3, 0)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, lp_x)
+        a32_dmb_sy(cb)
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        syms.define_label("atomic_cas_u32", cb.len())
+        a32_ldr(cb, A32_T4, A32_SP, 0)
+        a32_dmb_sy(cb)
+        lp_c := cb.len()
+        a32_ldrex(cb, A32_R1, A32_R0)
+        a32_cmp_rr(cb, A32_R1, A32_R2)
+        c_ne := a32_b_here(cb)
+        a32_strex(cb, A32_R3, A32_T4, A32_R0)
+        a32_cmp_imm(cb, A32_R3, 0)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, lp_c)
+        a32_b_patch(cb, c_ne, A32_NE, cb.len())
+        a32_dmb_sy(cb)
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        syms.define_label("atomic_fetch_add_u32", cb.len())
+        emit_arm32_atomic_v7_op(cb, "add", A32_OP_ADD)
+        syms.define_label("atomic_fetch_sub_u32", cb.len())
+        emit_arm32_atomic_v7_op(cb, "sub", A32_OP_SUB)
+        syms.define_label("atomic_fetch_and_u32", cb.len())
+        emit_arm32_atomic_v7_op(cb, "and", A32_OP_AND)
+        syms.define_label("atomic_fetch_or_u32", cb.len())
+        emit_arm32_atomic_v7_op(cb, "or", A32_OP_ORR)
+        syms.define_label("atomic_fetch_xor_u32", cb.len())
+        emit_arm32_atomic_v7_op(cb, "xor", A32_OP_EOR)
+
+        syms.define_label("atomic_xchg_u8", cb.len())
+        a32_dp_imm(cb, A32_OP_AND, false, A32_R2, A32_R2, 255)
+        a32_dmb_sy(cb)
+        lp_x8 := cb.len()
+        a32_ldrexb(cb, A32_R1, A32_R0)
+        a32_strexb(cb, A32_R3, A32_R2, A32_R0)
+        a32_cmp_imm(cb, A32_R3, 0)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, lp_x8)
+        a32_dmb_sy(cb)
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        syms.define_label("atomic_cas_u8", cb.len())
+        a32_ldr(cb, A32_T4, A32_SP, 0)
+        a32_dp_imm(cb, A32_OP_AND, false, A32_R2, A32_R2, 255)
+        a32_dp_imm(cb, A32_OP_AND, false, A32_T4, A32_T4, 255)
+        a32_dmb_sy(cb)
+        lp_c8 := cb.len()
+        a32_ldrexb(cb, A32_R1, A32_R0)
+        a32_cmp_rr(cb, A32_R1, A32_R2)
+        c8_ne := a32_b_here(cb)
+        a32_strexb(cb, A32_R3, A32_T4, A32_R0)
+        a32_cmp_imm(cb, A32_R3, 0)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, lp_c8)
+        a32_b_patch(cb, c8_ne, A32_NE, cb.len())
+        a32_dmb_sy(cb)
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        // 64-bit atomics using LDREXD/STREXD (even pairs r4:r5 and r6:r7).
+        syms.define_label("atomic_cas_u64", cb.len())
+        a32_push(cb, 0x01F0) // r4..r8 (20B)
+        a32_ldr(cb, A32_BL, A32_SP, 20)
+        a32_ldr(cb, A32_BH, A32_SP, 24)
+        a32_dmb_sy(cb)
+        lp_c64 := cb.len()
+        a32_ldrexd(cb, A32_AL, A32_R0)
+        a32_cmp_rr(cb, A32_AL, A32_R2)
+        c64_n1 := a32_b_here(cb)
+        a32_cmp_rr(cb, A32_AH, A32_R3)
+        c64_n2 := a32_b_here(cb)
+        a32_strexd(cb, A32_T4, A32_BL, A32_R0)
+        a32_cmp_imm(cb, A32_T4, 0)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, lp_c64)
+        c64_done := cb.len()
+        a32_b_patch(cb, c64_n1, A32_NE, c64_done)
+        a32_b_patch(cb, c64_n2, A32_NE, c64_done)
+        a32_dmb_sy(cb)
+        a32_mov(cb, A32_R0, A32_AL)
+        a32_mov(cb, A32_R1, A32_AH)
+        a32_pop(cb, 0x01F0)
+        a32_bx_lr(cb)
+    } else {
+        // ARMv5TE fallback: kuser_cmpxchg on Linux, CPSR IRQ masking on baremetal.
+        syms.define_label("atomic_cas_u32", cb.len())
+        if is_linux {
+            a32_push(cb, 0x4030) // r4, r5, lr (12B)
+            a32_mov(cb, A32_R4, A32_R2) // old
+            a32_mov(cb, A32_R5, A32_R0) // ptr
+            a32_mov(cb, A32_R2, A32_R0) // ptr
+            a32_ldr(cb, A32_R1, A32_SP, 12) // new
+            a32_mov(cb, A32_R0, A32_R4) // old
+            a32_li(cb, A32_AT, A32_KUSER_CMPXCHG)
+            a32_blx(cb, A32_AT)
+            a32_cmp_imm(cb, A32_R0, 0)
+            a32_mov(cb, A32_R0, A32_R4)
+            e32(cb, (A32_NE << 28) | 0x05950000) // ldrne r0, [r5]
+            a32_pop(cb, 0x4030)
+            a32_movz(cb, A32_R1)
+            a32_bx_lr(cb)
+        } else {
+            e32(cb, 0xE10FC000) // mrs r12, cpsr
+            a32_dp_imm(cb, A32_OP_ORR, false, A32_R3, A32_AT, 192)
+            e32(cb, 0xE121F003) // msr cpsr_c, r3
+            a32_ldr(cb, A32_R1, A32_R0, 0)
+            a32_cmp_rr(cb, A32_R1, A32_R2)
+            sk_c5 := a32_b_here(cb)
+            a32_ldr(cb, A32_R3, A32_SP, 0)
+            a32_str(cb, A32_R3, A32_R0, 0)
+            a32_b_patch(cb, sk_c5, A32_NE, cb.len())
+            e32(cb, 0xE121F00C) // msr cpsr_c, r12
+            a32_mov(cb, A32_R0, A32_R1)
+            a32_movz(cb, A32_R1)
+            a32_bx_lr(cb)
+        }
+        // Single-core ARMv5 fallback for remaining RMW helpers.
+        rmw_names := [6]string{"atomic_xchg_u32", "atomic_fetch_add_u32", "atomic_fetch_sub_u32", "atomic_fetch_and_u32", "atomic_fetch_or_u32", "atomic_fetch_xor_u32"}
+        rmw_ops := [6]int{A32_OP_MOV, A32_OP_ADD, A32_OP_SUB, A32_OP_AND, A32_OP_ORR, A32_OP_EOR}
+        for ri in 0:6 {
+            syms.define_label(rmw_names[ri] + "", cb.len())
+            if !is_linux {
+                e32(cb, 0xE10FC000)
+                a32_dp_imm(cb, A32_OP_ORR, false, A32_R3, A32_AT, 192)
+                e32(cb, 0xE121F003)
+            }
+            a32_ldr(cb, A32_R1, A32_R0, 0)
+            if ri == 0 {
+                a32_str(cb, A32_R2, A32_R0, 0)
+            } else {
+                a32_dp_rr(cb, rmw_ops[ri], false, A32_R3, A32_R1, A32_R2)
+                a32_str(cb, A32_R3, A32_R0, 0)
+            }
+            if !is_linux { e32(cb, 0xE121F00C) }
+            a32_mov(cb, A32_R0, A32_R1)
+            a32_movz(cb, A32_R1)
+            a32_bx_lr(cb)
+        }
+        syms.define_label("atomic_xchg_u8", cb.len())
+        if !is_linux { e32(cb, 0xE10FC000)  a32_dp_imm(cb, A32_OP_ORR, false, A32_R3, A32_AT, 192)  e32(cb, 0xE121F003) }
+        a32_mem(cb, false, 1, A32_R1, A32_R0, 0)
+        a32_mem(cb, true, 1, A32_R2, A32_R0, 0)
+        if !is_linux { e32(cb, 0xE121F00C) }
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+        syms.define_label("atomic_cas_u8", cb.len())
+        if !is_linux { e32(cb, 0xE10FC000)  a32_dp_imm(cb, A32_OP_ORR, false, A32_R3, A32_AT, 192)  e32(cb, 0xE121F003) }
+        a32_mem(cb, false, 1, A32_R1, A32_R0, 0)
+        a32_dp_imm(cb, A32_OP_AND, false, A32_R2, A32_R2, 255)
+        a32_cmp_rr(cb, A32_R1, A32_R2)
+        sk8 := a32_b_here(cb)
+        a32_ldr(cb, A32_R3, A32_SP, 0)
+        a32_mem(cb, true, 1, A32_R3, A32_R0, 0)
+        a32_b_patch(cb, sk8, A32_NE, cb.len())
+        if !is_linux { e32(cb, 0xE121F00C) }
+        a32_mov(cb, A32_R0, A32_R1)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+        syms.define_label("atomic_cas_u64", cb.len())
+        a32_push(cb, 0x01F0) // r4..r8 (20B)
+        if !is_linux {
+            e32(cb, 0xE10F8000) // mrs r8, cpsr
+            a32_dp_imm(cb, A32_OP_ORR, false, A32_AT, A32_T4, 192)
+            e32(cb, 0xE121F00C) // msr cpsr_c, r12
+        }
+        a32_ldr(cb, A32_AL, A32_R0, 0)
+        a32_ldr(cb, A32_AH, A32_R0, 4)
+        a32_cmp_rr(cb, A32_AL, A32_R2)
+        c64_n1 := a32_b_here(cb)
+        a32_cmp_rr(cb, A32_AH, A32_R3)
+        c64_n2 := a32_b_here(cb)
+        a32_ldr(cb, A32_BL, A32_SP, 20)
+        a32_ldr(cb, A32_BH, A32_SP, 24)
+        a32_str(cb, A32_BL, A32_R0, 0)
+        a32_str(cb, A32_BH, A32_R0, 4)
+        c64_d := cb.len()
+        a32_b_patch(cb, c64_n1, A32_NE, c64_d)
+        a32_b_patch(cb, c64_n2, A32_NE, c64_d)
+        if !is_linux { e32(cb, 0xE121F008) } // msr cpsr_c, r8
+        a32_mov(cb, A32_R0, A32_AL)
+        a32_mov(cb, A32_R1, A32_AH)
+        a32_pop(cb, 0x01F0)
+        a32_bx_lr(cb)
+    }
+
+    // Baremetal IRQ save/restore and cross-arch compat stubs.
+    syms.define_label("irq_save", cb.len())
+    e32(cb, 0xE10F0000) // mrs r0, cpsr
+    a32_dp_imm(cb, A32_OP_ORR, false, A32_R2, A32_R0, 192)
+    e32(cb, 0xE121F002) // msr cpsr_c, r2
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    syms.define_label("irq_restore", cb.len())
+    e32(cb, 0xE121F000) // msr cpsr_c, r0
+    a32_bx_lr(cb)
+
+    syms.define_label("read_rsp", cb.len())
+    a32_mov(cb, A32_R0, A32_SP)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    syms.define_label("read_rbp", cb.len())
+    a32_mov(cb, A32_R0, A32_FP)
+    a32_movz(cb, A32_R1)
+    a32_bx_lr(cb)
+
+    a32_fix_all(cb, syms, &fx)
+}
+
+fn emit_arm32_baremetal_missing(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc) {
+    $fx := []A32Fix{}
+    syms.define_label("_runtime_core_missing_rt_panic", cb.len())
+    syms.define_label("_runtime_core_missing_index_panic", cb.len())
+    syms.define_label("_runtime_core_missing_type_assert_fail", cb.len())
+    syms.define_label("_runtime_core_missing_assert_fail", cb.len())
+    syms.define_label("_runtime_core_missing_intrin_assert_fail", cb.len())
+    syms.define_label("_runtime_core_missing_iface_tag_panic", cb.len())
+    syms.define_label("_runtime_core_missing_fnval_error_panic", cb.len())
+    a32_b_to(cb, $&fx, -1, "__xu_hang")
+
+    syms.define_label("_runtime_core_missing_str_free", cb.len())
+    syms.define_label("_runtime_core_missing_free_owned", cb.len())
+    a32_bx_lr(cb)
+
+    syms.define_label("_runtime_core_missing_mem_zero", cb.len())
+    a32_movz(cb, A32_R3)
+    lp_mz := cb.len()
+    a32_cmp_imm(cb, A32_R2, 0)
+    a32_b_to(cb, $&fx, A32_LE, "__xu_mz_done")
+    a32_mem(cb, true, 1, A32_R3, A32_R0, 0)
+    a32_add_imm(cb, A32_R0, A32_R0, 1)
+    a32_add_imm(cb, A32_R2, A32_R2, -1)
+    a32_b_patch(cb, a32_b_here(cb), -1, lp_mz)
+    syms.define_label("__xu_mz_done", cb.len())
+    a32_bx_lr(cb)
+
+    syms.define_label("_runtime_core_missing_err_msg_copy", cb.len())
+    a32_ldr(cb, A32_R3, A32_R2, 24)
+    a32_str(cb, A32_R3, A32_R0, 0)
+    a32_ldr(cb, A32_R3, A32_R2, 32)
+    a32_str(cb, A32_R3, A32_R0, 8)
+    a32_movz(cb, A32_R3)
+    a32_str(cb, A32_R3, A32_R0, 16)
+    a32_bx_lr(cb)
+
+    // Minimal pure-A32 64-bit signed div/mod fallback when softfloat.xu is absent.
+    if syms.lookup_offset(rtabi.CORE_PREFIX + "sf_div64") < 0 {
+        syms.define_label(rtabi.CORE_PREFIX + "sf_div64", cb.len())
+        a32_movz(cb, A32_AT)
+        a32_b_to(cb, $&fx, -1, "__xu_a32_sdivmod")
+        syms.define_label(rtabi.CORE_PREFIX + "sf_mod64", cb.len())
+        a32_li(cb, A32_AT, 1)
+        syms.define_label("__xu_a32_sdivmod", cb.len())
+        // r0:r1 = a, r2:r3 = b, r12 = want_rem
+        a32_push(cb, 0x4FF0) // r4..r11, lr
+        a32_mov(cb, A32_T5, A32_AT) // want_rem
+        a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_R2, A32_R3)
+        b_zero := a32_b_here(cb)
+        // signs: bit 0 = neg_a, bit 1 = neg_b
+        a32_movz(cb, A32_FP)
+        a32_cmp_imm(cb, A32_R1, 0)
+        a_pos := a32_b_here(cb)
+        a32_dp_imm(cb, A32_OP_RSB, true, A32_R0, A32_R0, 0)
+        a32_dp_imm(cb, A32_OP_RSC, false, A32_R1, A32_R1, 0)
+        a32_dp_imm(cb, A32_OP_ORR, false, A32_FP, A32_FP, 1)
+        a32_b_patch(cb, a_pos, A32_GE, cb.len())
+        a32_cmp_imm(cb, A32_R3, 0)
+        b_pos := a32_b_here(cb)
+        a32_dp_imm(cb, A32_OP_RSB, true, A32_R2, A32_R2, 0)
+        a32_dp_imm(cb, A32_OP_RSC, false, A32_R3, A32_R3, 0)
+        a32_dp_imm(cb, A32_OP_ORR, false, A32_FP, A32_FP, 2)
+        a32_b_patch(cb, b_pos, A32_GE, cb.len())
+        // q = r4:r5 = 0, rem = r6:r7 = 0, i = r8 = 64
+        a32_movz(cb, A32_AL)
+        a32_movz(cb, A32_AH)
+        a32_movz(cb, A32_BL)
+        a32_movz(cb, A32_BH)
+        a32_li(cb, A32_T4, 64)
+        div_lp := cb.len()
+        // shift (rem, n) left by 1
+        a32_dp_rr(cb, A32_OP_ADD, true, A32_R0, A32_R0, A32_R0)
+        a32_dp_rr(cb, A32_OP_ADC, true, A32_R1, A32_R1, A32_R1)
+        a32_dp_rr(cb, A32_OP_ADC, true, A32_BL, A32_BL, A32_BL)
+        a32_dp_rr(cb, A32_OP_ADC, false, A32_BH, A32_BH, A32_BH)
+        // shift q left by 1
+        a32_dp_rr(cb, A32_OP_ADD, true, A32_AL, A32_AL, A32_AL)
+        a32_dp_rr(cb, A32_OP_ADC, false, A32_AH, A32_AH, A32_AH)
+        // if rem >=u b: rem -= b; q |= 1
+        a32_cmp_rr(cb, A32_BL, A32_R2)
+        a32_dp_rr(cb, A32_OP_SBC, true, A32_AT, A32_BH, A32_R3)
+        sub_skip := a32_b_here(cb)
+        a32_dp_rr(cb, A32_OP_SUB, true, A32_BL, A32_BL, A32_R2)
+        a32_dp_rr(cb, A32_OP_SBC, false, A32_BH, A32_BH, A32_R3)
+        a32_dp_imm(cb, A32_OP_ORR, false, A32_AL, A32_AL, 1)
+        a32_b_patch(cb, sub_skip, A32_CC, cb.len())
+        a32_dp_imm(cb, A32_OP_SUB, true, A32_T4, A32_T4, 1)
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, div_lp)
+        // select rem or q
+        a32_cmp_imm(cb, A32_T5, 0)
+        want_q := a32_b_here(cb)
+        a32_mov(cb, A32_R0, A32_BL)
+        a32_mov(cb, A32_R1, A32_BH)
+        a32_dp_imm(cb, A32_OP_TST, true, 0, A32_FP, 1)
+        a32_b_to(cb, $&fx, A32_EQ, "__xu_a32_div_done")
+        a32_dp_imm(cb, A32_OP_RSB, true, A32_R0, A32_R0, 0)
+        a32_dp_imm(cb, A32_OP_RSC, false, A32_R1, A32_R1, 0)
+        a32_b_to(cb, $&fx, -1, "__xu_a32_div_done")
+        a32_b_patch(cb, want_q, A32_EQ, cb.len())
+        a32_mov(cb, A32_R0, A32_AL)
+        a32_mov(cb, A32_R1, A32_AH)
+        // negate q if (neg_a ^ neg_b)
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AT, A32_FP, A32_FP)
+        a32_shi(cb, 1, A32_AT, A32_FP, 1)
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AT, A32_AT, A32_FP)
+        a32_dp_imm(cb, A32_OP_TST, true, 0, A32_AT, 1)
+        a32_b_to(cb, $&fx, A32_EQ, "__xu_a32_div_done")
+        a32_dp_imm(cb, A32_OP_RSB, true, A32_R0, A32_R0, 0)
+        a32_dp_imm(cb, A32_OP_RSC, false, A32_R1, A32_R1, 0)
+        syms.define_label("__xu_a32_div_done", cb.len())
+        a32_pop(cb, 0x4FF0)
+        a32_bx_lr(cb)
+        a32_b_patch(cb, b_zero, A32_EQ, cb.len())
+        a32_cmp_imm(cb, A32_T5, 0)
+        e32(cb, (A32_EQ << 28) | 0x03A00000) // x / 0 = 0
+        e32(cb, (A32_EQ << 28) | 0x03A01000)
+        a32_pop(cb, 0x4FF0)
+        a32_bx_lr(cb)
+    }
+    _ := relocs
+    a32_fix_all(cb, syms, &fx)
+}
+
+pub fn emit_arm32_runtime_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, tgt_os int, main_label string, link_ui bool, emit_object bool, uses_ffi bool, no_fp bool, is_armv5 bool, boot_stack_bytes int, long_calls bool) {
+    while cb.len() % 4 != 0 { a32_nop(cb) }
+    if tgt_os == target.OS_NONE {
+        $fx := []A32Fix{}
+        if main_label.len > 0 {
+            syms.define_label("__xu_start", cb.len())
+            if !emit_object {
+                syms.define_label("_start", cb.len())
+                a32_adr(cb, relocs, A32_SP, "__xu_boot_stack_top", 0)
+                a32_adr(cb, relocs, A32_AT, "__xu_boot_slots", 0)
+                a32_str(cb, A32_R0, A32_AT, 0)
+                a32_str(cb, A32_R1, A32_AT, 8)
+                a32_str(cb, A32_R2, A32_AT, 16)
+            }
+            a32_movz(cb, A32_STATE)
+            a32_movz(cb, A32_FP)
+            a32_call_opt(cb, relocs, main_label, long_calls)
+        }
+        syms.define_label("__xu_hang", cb.len())
+        e32(cb, 0xE320F003) // wfi
+        a32_b_to(cb, $&fx, -1, "__xu_hang")
+
+        // Baremetal __xu_syscall: UART0 PL011 write (64), semihosting exit (93/94), mem ops.
+        syms.define_label("__xu_syscall", cb.len())
+        a32_on_nr(cb, $&fx, -5, "__xu_a32n.memset")
+        a32_on_nr(cb, $&fx, -4, "__xu_a32n.memcpy")
+        a32_on_nr(cb, $&fx, -15, "__xu_a32n.zero")
+        a32_on_nr(cb, $&fx, -2, "__xu_a32n.fp")
+        a32_on_nr(cb, $&fx, -3, "__xu_a32n.start")
+        a32_on_nr(cb, $&fx, -1, "__xu_a32n.switch")
+        a32_on_nr(cb, $&fx, 64, "__xu_a32n.write")
+        a32_on_nr(cb, $&fx, 93, "__xu_a32n.exit")
+        a32_on_nr(cb, $&fx, 94, "__xu_a32n.exit")
+        a32_ret_pair(cb, -38)
+
+        syms.define_label("__xu_a32n.zero", cb.len())
+        a32_ret_pair(cb, 0)
+        a32_emit_mem_ops(cb, syms, $&fx, "__xu_a32n")
+        syms.define_label("__xu_a32n.fp", cb.len())
+        a32_mov(cb, A32_R0, A32_FP)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+        syms.define_label("__xu_a32n.start", cb.len())
+        a32_adr(cb, relocs, A32_R0, "__xu_start", 0)
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+        syms.define_label("__xu_a32n.switch", cb.len())
+        a32_mov(cb, A32_R0, A32_R2)
+        a32_ldr(cb, A32_R1, A32_SP, 0)
+        a32_jump(cb, relocs, "__xu_task_switch")
+
+        syms.define_label("__xu_a32n.write", cb.len())
+        a32_ldr(cb, A32_T4, A32_SP, 0) // buf
+        a32_ldr(cb, A32_R0, A32_SP, 8) // len
+        a32_mov(cb, A32_T5, A32_R0)
+        a32_movz(cb, A32_R1)
+        a32_li(cb, A32_AT, A32_PL011_UART0)
+        w_lp := cb.len()
+        a32_cmp_imm(cb, A32_T5, 0)
+        w_done := a32_b_here(cb)
+        w_wait := cb.len()
+        a32_ldr(cb, A32_R3, A32_AT, 24) // UARTFR
+        a32_dp_imm(cb, A32_OP_TST, true, 0, A32_R3, 32) // TXFF
+        a32_b_patch(cb, a32_b_here(cb), A32_NE, w_wait)
+        a32_mem(cb, false, 1, A32_R3, A32_T4, 0)
+        a32_str(cb, A32_R3, A32_AT, 0) // UARTDR
+        a32_add_imm(cb, A32_T4, A32_T4, 1)
+        a32_add_imm(cb, A32_T5, A32_T5, -1)
+        a32_b_patch(cb, a32_b_here(cb), -1, w_lp)
+        a32_b_patch(cb, w_done, A32_EQ, cb.len())
+        a32_bx_lr(cb)
+
+        syms.define_label("__xu_a32n.exit", cb.len())
+        a32_add_imm(cb, A32_SP, A32_SP, -16)
+        a32_li(cb, A32_T4, 131110) // ADP_Stopped_ApplicationExit (0x20026)
+        a32_str(cb, A32_T4, A32_SP, 0)
+        a32_str(cb, A32_R2, A32_SP, 4)
+        a32_mov(cb, A32_R1, A32_SP)
+        a32_li(cb, A32_R0, 32) // SYS_EXIT_EXTENDED
+        e32(cb, 0xEF123456) // svc 0x123456 (A32 semihosting)
+        a32_b_to(cb, $&fx, -1, "__xu_hang")
+
+        syms.define_label("boot_info_addr", cb.len())
+        if !emit_object {
+            a32_adr(cb, relocs, A32_R0, "__xu_boot_slots", 0)
+            a32_ldr(cb, A32_R0, A32_R0, 0)
+        } else { a32_movz(cb, A32_R0) }
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        syms.define_label("boot_magic", cb.len())
+        if !emit_object {
+            a32_adr(cb, relocs, A32_R0, "__xu_boot_slots", 0)
+            a32_ldr(cb, A32_R0, A32_R0, 8)
+        } else { a32_movz(cb, A32_R0) }
+        a32_movz(cb, A32_R1)
+        a32_bx_lr(cb)
+
+        emit_arm32_globals(cb, syms)
+        emit_arm32_task_stubs(cb, syms)
+        emit_arm32_atomic_stubs(cb, syms, is_armv5, false)
+        emit_arm32_baremetal_missing(cb, syms, relocs)
+        a32_fix_all(cb, syms, &fx)
+
+        if !emit_object {
+            while cb.len() % 16 != 0 { e32(cb, 0) }
+            syms.define_label("__xu_boot_slots", cb.len())
+            for _ in 0:8 { e32(cb, 0) }
+            $swords := boot_stack_bytes / 4
+            if swords < 4096 { swords = 4096 }
+            for _ in 0:swords { e32(cb, 0) }
+            syms.define_label("__xu_boot_stack_top", cb.len())
+        }
+        <<
+    }
+
+    // Hosted Linux ARM32 (EABI).
+    use_vfp := !no_fp && !is_armv5
+    syms.define_label("__xu_start", cb.len())
+    if emit_object {
+        syms.define_label("xu_app_start", cb.len())
+        a32_push(cb, 0x4FF0) // r4..r11, lr (36B)
+        a32_add_imm(cb, A32_SP, A32_SP, -4) // 8B align
+        a32_mov(cb, A32_T4, A32_R0)
+        a32_mov(cb, A32_T5, A32_R1)
+        a32_mov(cb, A32_FP, A32_R2)
+    } else {
+        a32_ldr(cb, A32_T4, A32_SP, 0) // argc
+        a32_add_imm(cb, A32_T5, A32_SP, 4) // argv
+        a32_add_imm(cb, A32_FP, A32_T4, 1)
+        e32(cb, 0xE089B10B) // add r11, r9, r11, lsl #2 -> envp
+    }
+    // mmap2(0, 65536, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
+    a32_movz(cb, A32_R0)
+    a32_li(cb, A32_R1, 65536)
+    a32_li(cb, A32_R2, 3)
+    a32_li(cb, A32_R3, 34)
+    a32_li(cb, A32_AL, -1)
+    a32_movz(cb, A32_AH)
+    a32_li(cb, 7, 192)
+    e32(cb, 0xEF000000)
+    a32_mov(cb, A32_STATE, A32_R0)
+    a32_str(cb, A32_T4, A32_STATE, 0)
+    a32_str(cb, A32_T5, A32_STATE, 8)
+    a32_str(cb, A32_FP, A32_STATE, 32)
+    if link_ui {
+        a32_li(cb, A32_R0, 1)
+        a32_str(cb, A32_R0, A32_STATE, rtabi.UI_STATE_OFFSET)
+    }
+    a32_movz(cb, A32_FP)
+    a32_call_opt(cb, relocs, main_label, long_calls)
+    if emit_object {
+        a32_add_imm(cb, A32_SP, A32_SP, 4)
+        a32_pop(cb, 0x4FF0)
+        a32_bx_lr(cb)
+    } else {
+        a32_li(cb, 7, 248) // exit_group
+        e32(cb, 0xEF000000)
+    }
+
+    if link_ui {
+        emit_arm32_ui_dispatch(cb, syms, relocs)
+    } else {
+        syms.define_label("__xu_syscall", cb.len())
+    }
+    emit_arm32_pseudo_calls(cb, syms, relocs, false, emit_object, uses_ffi, use_vfp)
+    emit_arm32_linux_syscall_body(cb, syms, relocs)
+    emit_arm32_globals(cb, syms)
+    emit_arm32_task_stubs(cb, syms)
+    emit_arm32_atomic_stubs(cb, syms, is_armv5, true)
+    if uses_ffi && emit_object {
+        emit_arm32_ffi_obj_tramps(cb, syms, relocs)
+    }
+}

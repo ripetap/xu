@@ -1,0 +1,1399 @@
+@xu/codegen
+// Baseline classic ARM (A32) instruction encoders, 64-bit pair arithmetic,
+// frame analysis, and inline assembly emitter for typed MIR.
+//
+// Core codegen emits strictly ARMv5TE/v6/v7-compatible A32 32-bit words:
+//   - no movw/movt, no sdiv/udiv, no Thumb encodings
+//   - NOP = 0xE1A00000 (mov r0, r0)
+//   - MUL/MLA/UMULL enforce ARMv5 destination/operand non-aliasing rules
+//   - 16-byte PIC literal-pool address sequence (RELOC_ARM32_PCREL)
+//   - f64/f32 and 64-bit div/mod call runtime/core softfloat.xu
+//
+// Calling convention (matches thumb_base.xu / rv32_base.xu):
+//   - arg 0 in r0:r1, arg 1 in r2:r3, arg i>=2 at [sp + 8*(i-2)]; result r0:r1
+//   - frame: [r11] saved r11 (8B), [r11+8] saved lr (8B), sp = r11 - fr.size
+//   - fr.size is rounded to 16 bytes for AAPCS32 interoperability
+//   - r10 holds the runtime state block pointer (callee-saved in AAPCS32)
+
+#xu/rtabi
+#xu/mir
+#xu/mc
+
+const A32_R0 = 0
+const A32_R1 = 1
+const A32_R2 = 2
+const A32_R3 = 3
+const A32_R4 = 4
+const A32_R5 = 5
+const A32_R6 = 6
+const A32_R7 = 7
+const A32_R8 = 8
+const A32_R9 = 9
+const A32_AL = 4
+const A32_AH = 5
+const A32_BL = 6
+const A32_BH = 7
+const A32_T4 = 8
+const A32_T5 = 9
+const A32_STATE = 10
+const A32_FP = 11
+const A32_AT = 12
+const A32_SP = 13
+const A32_LR = 14
+const A32_PC = 15
+
+const A32_EQ = 0
+const A32_NE = 1
+const A32_CS = 2
+const A32_CC = 3
+const A32_MI = 4
+const A32_PL = 5
+const A32_HI = 8
+const A32_LS = 9
+const A32_GE = 10
+const A32_LT = 11
+const A32_GT = 12
+const A32_LE = 13
+const A32_COND_AL = 14
+
+// A32 data-processing opcode numbers.
+const A32_OP_AND = 0
+const A32_OP_EOR = 1
+const A32_OP_SUB = 2
+const A32_OP_RSB = 3
+const A32_OP_ADD = 4
+const A32_OP_ADC = 5
+const A32_OP_SBC = 6
+const A32_OP_RSC = 7
+const A32_OP_TST = 8
+const A32_OP_CMP = 10
+const A32_OP_CMN = 11
+const A32_OP_ORR = 12
+const A32_OP_MOV = 13
+const A32_OP_BIC = 14
+const A32_OP_MVN = 15
+
+// ===== core encoders (ARMv5TE-safe) =====
+
+fn a32_nop(cb $&mc.CodeBuffer) {
+    e32(cb, 0xE1A00000)
+}
+
+fn a32_trap(cb $&mc.CodeBuffer) {
+    e32(cb, 0xE7F001F0)
+}
+
+// Encode v as A32 rotated 8-bit immediate ((rot << 8) | imm8), or -1.
+fn a32_enc_imm12(v int) int {
+    u := v & 4294967295
+    if u >= 0 && u <= 255 {
+        << u
+    }
+    for rot in 1:16 {
+        sh := rot * 2
+        r := ((u << sh) | (u >> (32 - sh))) & 4294967295
+        if r >= 0 && r <= 255 {
+            << (rot << 8) | r
+        }
+    }
+    << -1
+}
+
+fn a32_dp_rr(cb $&mc.CodeBuffer, op int, s bool, rd int, rn int, rm int) {
+    $sb := 0
+    if s { sb = 1 << 20 }
+    e32(cb, 0xE0000000 | (op << 21) | sb | (rn << 16) | (rd << 12) | rm)
+}
+
+fn a32_dp_imm(cb $&mc.CodeBuffer, op int, s bool, rd int, rn int, enc12 int) {
+    $sb := 0
+    if s { sb = 1 << 20 }
+    e32(cb, 0xE2000000 | (op << 21) | sb | (rn << 16) | (rd << 12) | (enc12 & 4095))
+}
+
+fn a32_mov(cb $&mc.CodeBuffer, rd int, rm int) {
+    if rd != rm {
+        a32_dp_rr(cb, A32_OP_MOV, false, rd, 0, rm)
+    }
+}
+
+fn a32_movz(cb $&mc.CodeBuffer, rd int) {
+    a32_dp_imm(cb, A32_OP_MOV, false, rd, 0, 0)
+}
+
+// Load arbitrary 32-bit constant into rd using only MOV/MVN + ORR (no MOVW/MOVT).
+fn a32_li(cb $&mc.CodeBuffer, rd int, v int) {
+    u := v & 4294967295
+    enc := a32_enc_imm12(u)
+    if enc >= 0 {
+        a32_dp_imm(cb, A32_OP_MOV, false, rd, 0, enc)
+        <<
+    }
+    nenc := a32_enc_imm12(u ^ 4294967295)
+    if nenc >= 0 {
+        a32_dp_imm(cb, A32_OP_MVN, false, rd, 0, nenc)
+        <<
+    }
+    $started := false
+    for bi in 0:4 {
+        b := (u >> (bi * 8)) & 255
+        if b == 0 { -> }
+        $rot := 0
+        if bi > 0 { rot = 16 - bi * 4 }
+        be := (rot << 8) | b
+        if !started {
+            a32_dp_imm(cb, A32_OP_MOV, false, rd, 0, be)
+            started = true
+        } else {
+            a32_dp_imm(cb, A32_OP_ORR, false, rd, rd, be)
+        }
+    }
+    if !started {
+        a32_movz(cb, rd)
+    }
+}
+
+// Shift by immediate: kind 0=LSL, 1=LSR, 2=ASR, 3=ROR.
+fn a32_shi(cb $&mc.CodeBuffer, kind int, rd int, rm int, n int) {
+    if n == 0 {
+        a32_mov(cb, rd, rm)
+        <<
+    }
+    if (kind == 1 || kind == 2) && n == 32 {
+        e32(cb, 0xE1A00000 | (rd << 12) | (kind << 5) | rm)
+        <<
+    }
+    e32(cb, 0xE1A00000 | (rd << 12) | ((n & 31) << 7) | (kind << 5) | rm)
+}
+
+// Shift by register rs: kind 0=LSL, 1=LSR, 2=ASR, 3=ROR.
+fn a32_shr_reg(cb $&mc.CodeBuffer, kind int, rd int, rm int, rs int) {
+    e32(cb, 0xE1A00010 | (rd << 12) | (rs << 8) | (kind << 5) | rm)
+}
+
+fn a32_cmp_rr(cb $&mc.CodeBuffer, rn int, rm int) {
+    a32_dp_rr(cb, A32_OP_CMP, true, 0, rn, rm)
+}
+
+fn a32_cmp_imm(cb $&mc.CodeBuffer, rn int, v int) {
+    enc := a32_enc_imm12(v)
+    if enc >= 0 {
+        a32_dp_imm(cb, A32_OP_CMP, true, 0, rn, enc)
+        <<
+    }
+    nenc := a32_enc_imm12(0 - v)
+    if nenc >= 0 {
+        a32_dp_imm(cb, A32_OP_CMN, true, 0, rn, nenc)
+        <<
+    }
+    a32_li(cb, A32_AT, v)
+    a32_cmp_rr(cb, rn, A32_AT)
+}
+
+// ARMv5-safe MUL: ensures rd != rm.
+fn a32_mul(cb $&mc.CodeBuffer, rd int, rm int, rs int) {
+    if rd != rm {
+        e32(cb, 0xE0000090 | (rd << 16) | (rs << 8) | rm)
+        <<
+    }
+    if rd != rs {
+        e32(cb, 0xE0000090 | (rd << 16) | (rm << 8) | rs)
+        <<
+    }
+    a32_mov(cb, A32_AT, rm)
+    e32(cb, 0xE0000090 | (rd << 16) | (rs << 8) | A32_AT)
+}
+
+// ARMv5-safe MLA: rd = rm * rs + rn, ensures rd != rm.
+fn a32_mla(cb $&mc.CodeBuffer, rd int, rm int, rs int, rn int) {
+    if rd != rm {
+        e32(cb, 0xE0200090 | (rd << 16) | (rn << 12) | (rs << 8) | rm)
+        <<
+    }
+    if rd != rs {
+        e32(cb, 0xE0200090 | (rd << 16) | (rn << 12) | (rm << 8) | rs)
+        <<
+    }
+    a32_mov(cb, A32_AT, rm)
+    e32(cb, 0xE0200090 | (rd << 16) | (rn << 12) | (rs << 8) | A32_AT)
+}
+
+// ARMv5-safe UMULL: (rdlo, rdhi) = rm * rs, ensures rdlo != rdhi != rm.
+fn a32_umull(cb $&mc.CodeBuffer, rdlo int, rdhi int, rm int, rs int) {
+    if rm != rdlo && rm != rdhi {
+        e32(cb, 0xE0800090 | (rdhi << 16) | (rdlo << 12) | (rs << 8) | rm)
+        <<
+    }
+    if rs != rdlo && rs != rdhi {
+        e32(cb, 0xE0800090 | (rdhi << 16) | (rdlo << 12) | (rm << 8) | rs)
+        <<
+    }
+    a32_mov(cb, A32_AT, rm)
+    e32(cb, 0xE0800090 | (rdhi << 16) | (rdlo << 12) | (rs << 8) | A32_AT)
+}
+
+fn a32_bx(cb $&mc.CodeBuffer, rm int) {
+    e32(cb, 0xE12FFF10 | rm)
+}
+
+fn a32_bx_lr(cb $&mc.CodeBuffer) {
+    e32(cb, 0xE12FFF1E)
+}
+
+fn a32_blx(cb $&mc.CodeBuffer, rm int) {
+    e32(cb, 0xE12FFF30 | rm)
+}
+
+fn a32_add_imm(cb $&mc.CodeBuffer, rd int, rn int, imm int) {
+    if imm == 0 {
+        a32_mov(cb, rd, rn)
+        <<
+    }
+    if imm > 0 {
+        enc := a32_enc_imm12(imm)
+        if enc >= 0 {
+            a32_dp_imm(cb, A32_OP_ADD, false, rd, rn, enc)
+            <<
+        }
+    } else {
+        enc := a32_enc_imm12(0 - imm)
+        if enc >= 0 {
+            a32_dp_imm(cb, A32_OP_SUB, false, rd, rn, enc)
+            <<
+        }
+    }
+    a32_li(cb, A32_AT, imm)
+    a32_dp_rr(cb, A32_OP_ADD, false, rd, rn, A32_AT)
+}
+
+// Memory access at [rn + off] for widths 1, -1, 2, -2, 4, -4.
+fn a32_mem(cb $&mc.CodeBuffer, store bool, width int, rt int, rn int, off int) {
+    $base := rn
+    $o := off
+    $abs_o := o
+    if abs_o < 0 { abs_o = 0 - abs_o }
+    $limit := 4095
+    if width == 2 || width == -1 || width == -2 { limit = 255 }
+    if abs_o > limit {
+        a32_li(cb, A32_AT, o)
+        a32_dp_rr(cb, A32_OP_ADD, false, A32_AT, rn, A32_AT)
+        base = A32_AT
+        o = 0
+        abs_o = 0
+    }
+    $u := 1 << 23
+    if o < 0 { u = 0 }
+    if width == 4 || width == -4 {
+        $l := 1 << 20
+        if store { l = 0 }
+        e32(cb, 0xE5000000 | u | l | (base << 16) | (rt << 12) | abs_o)
+    } else if width == 1 || (store && width == -1) {
+        $l := 1 << 20
+        if store { l = 0 }
+        e32(cb, 0xE5400000 | u | l | (base << 16) | (rt << 12) | abs_o)
+    } else {
+        imm_hi := (abs_o >> 4) & 15
+        imm_lo := abs_o & 15
+        $op := 0xE15000B0
+        if store {
+            op = 0xE14000B0
+        } else if width == -1 {
+            op = 0xE15000D0
+        } else if width == -2 {
+            op = 0xE15000F0
+        }
+        e32(cb, op | u | (base << 16) | (rt << 12) | (imm_hi << 8) | imm_lo)
+    }
+}
+
+fn a32_ldr(cb $&mc.CodeBuffer, rt int, rn int, off int) {
+    a32_mem(cb, false, 4, rt, rn, off)
+}
+
+fn a32_str(cb $&mc.CodeBuffer, rt int, rn int, off int) {
+    a32_mem(cb, true, 4, rt, rn, off)
+}
+
+fn a32_ld_pair(cb $&mc.CodeBuffer, lo int, hi int, rn int, off int) {
+    if off >= -4091 && off <= 4091 {
+        if lo == rn {
+            a32_ldr(cb, hi, rn, off + 4)
+            a32_ldr(cb, lo, rn, off)
+        } else {
+            a32_ldr(cb, lo, rn, off)
+            a32_ldr(cb, hi, rn, off + 4)
+        }
+        <<
+    }
+    a32_li(cb, A32_AT, off)
+    a32_dp_rr(cb, A32_OP_ADD, false, A32_AT, rn, A32_AT)
+    if lo == A32_AT {
+        a32_ldr(cb, hi, A32_AT, 4)
+        a32_ldr(cb, lo, A32_AT, 0)
+    } else {
+        a32_ldr(cb, lo, A32_AT, 0)
+        a32_ldr(cb, hi, A32_AT, 4)
+    }
+}
+
+fn a32_st_pair(cb $&mc.CodeBuffer, lo int, hi int, rn int, off int) {
+    if off >= -4091 && off <= 4091 {
+        a32_str(cb, lo, rn, off)
+        a32_str(cb, hi, rn, off + 4)
+        <<
+    }
+    a32_li(cb, A32_AT, off)
+    a32_dp_rr(cb, A32_OP_ADD, false, A32_AT, rn, A32_AT)
+    a32_str(cb, lo, A32_AT, 0)
+    a32_str(cb, hi, A32_AT, 4)
+}
+
+fn a32_call(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, label string) {
+    relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_ARM32_CALL, 0))
+    e32(cb, 0xEB000000)
+}
+
+fn a32_call_opt(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, label string, long_calls bool) {
+    if long_calls {
+        a32_adr(cb, relocs, A32_AT, label, 0)
+        a32_blx(cb, A32_AT)
+        <<
+    }
+    a32_call(cb, relocs, label)
+}
+
+fn a32_jump(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, label string) {
+    relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_ARM32_JUMP, 0))
+    e32(cb, 0xEA000000)
+}
+
+fn a32_b_cond_reloc(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, cond int, label string) {
+    relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_ARM32_JUMP, 0))
+    e32(cb, (cond << 28) | 0x0A000000)
+}
+
+// 16-byte PIC symbol address sequence (ARMv5TE-safe, disp relative to pc + 12).
+fn a32_adr(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, rd int, label string, addend int) {
+    relocs.push(mc.reloc_new(cb.len(), label + "", mc.RELOC_ARM32_PCREL, addend))
+    e32(cb, 0xE59F0004 | (rd << 12)) // ldr rd, [pc, #4]
+    e32(cb, 0xE08F0000 | (rd << 12) | rd) // add rd, pc, rd
+    e32(cb, 0xEA000000) // b .+8
+    e32(cb, 0) // .word disp
+}
+
+// Emit 16-byte PIC placeholder for a deferred literal-pool string.
+fn a32_adr_pool(cb $&mc.CodeBuffer, rd int) {
+    e32(cb, 0xE59F0004 | (rd << 12))
+    e32(cb, 0xE08F0000 | (rd << 12) | rd)
+    e32(cb, 0xEA000000)
+    e32(cb, 0)
+}
+
+fn a32_b_here(cb $&mc.CodeBuffer) int {
+    pos := cb.len()
+    e32(cb, 0)
+    << pos
+}
+
+fn a32_b_patch(cb $&mc.CodeBuffer, pos int, cond int, target int) {
+    $c := cond
+    if c < 0 { c = A32_COND_AL }
+    off := (target - (pos + 8)) >> 2
+    cb.patch_u32_le(pos, (c << 28) | 0x0A000000 | (off & 0xffffff))
+}
+
+// Branchless AL = (cond) ? 1 : 0, AH = 0.
+fn a32_setcc(cb $&mc.CodeBuffer, cond int) {
+    a32_movz(cb, A32_AL)
+    e32(cb, (cond << 28) | 0x03A04001) // mov<cond> r4, #1
+    a32_movz(cb, A32_AH)
+}
+
+// ARMv7-A exclusive and barrier encoders.
+fn a32_ldrex(cb $&mc.CodeBuffer, rt int, rn int) {
+    e32(cb, 0xE1900F9F | (rn << 16) | (rt << 12))
+}
+
+fn a32_strex(cb $&mc.CodeBuffer, rd int, rt int, rn int) {
+    e32(cb, 0xE1800F90 | (rn << 16) | (rd << 12) | rt)
+}
+
+fn a32_ldrexb(cb $&mc.CodeBuffer, rt int, rn int) {
+    e32(cb, 0xE1D00F9F | (rn << 16) | (rt << 12))
+}
+
+fn a32_strexb(cb $&mc.CodeBuffer, rd int, rt int, rn int) {
+    e32(cb, 0xE1C00F90 | (rn << 16) | (rd << 12) | rt)
+}
+
+fn a32_ldrexh(cb $&mc.CodeBuffer, rt int, rn int) {
+    e32(cb, 0xE1F00F9F | (rn << 16) | (rt << 12))
+}
+
+fn a32_strexh(cb $&mc.CodeBuffer, rd int, rt int, rn int) {
+    e32(cb, 0xE1E00F90 | (rn << 16) | (rd << 12) | rt)
+}
+
+fn a32_ldrexd(cb $&mc.CodeBuffer, rt_even int, rn int) {
+    e32(cb, 0xE1B00F9F | (rn << 16) | (rt_even << 12))
+}
+
+fn a32_strexd(cb $&mc.CodeBuffer, rd int, rt_even int, rn int) {
+    e32(cb, 0xE1A00F90 | (rn << 16) | (rd << 12) | rt_even)
+}
+
+fn a32_dmb_sy(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF05F) }
+fn a32_dmb_ish(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF05B) }
+fn a32_dmb_st(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF05E) }
+fn a32_dsb_sy(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF04F) }
+fn a32_isb_sy(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF06F) }
+fn a32_clrex(cb $&mc.CodeBuffer) { e32(cb, 0xF57FF01F) }
+
+// VFPv3 double helpers (emitted only inside Linux hard-float FFI call/thunk stubs).
+fn a32_vldr_d(cb $&mc.CodeBuffer, dd int, rn int, off int) {
+    e32(cb, 0xED900B00 | (rn << 16) | ((dd & 15) << 12) | (((dd >> 4) & 1) << 22) | ((off >> 2) & 255))
+}
+
+fn a32_vstr_d(cb $&mc.CodeBuffer, dd int, rn int, off int) {
+    e32(cb, 0xED800B00 | (rn << 16) | ((dd & 15) << 12) | (((dd >> 4) & 1) << 22) | ((off >> 2) & 255))
+}
+
+// ===== frame analysis & operand helpers =====
+
+fn a32_defines_temp(k int) bool {
+    << k == mir.MI_LOAD_LOCAL || k == mir.MI_ADDR || k == mir.MI_LOAD_PTR ||
+       k == mir.MI_VOLATILE_LOAD || k == mir.MI_BIN || k == mir.MI_UN ||
+       k == mir.MI_COPY || k == mir.MI_CALL || k == mir.MI_CALL_IND ||
+       k == mir.MI_STR_CONST || k == mir.MI_LOAD_FN_ADDR || k == mir.MI_SELECT
+}
+
+fn a32_sval_starts_with(f &mir.MFn, id int, pfx string) bool {
+    n := mir.mfn_sval_len(f, id)
+    if n < pfx.len { << false }
+    s := mir.mfn_sval_ref(f, id)
+    for i in 0:pfx.len {
+        if (*s)[i] != pfx[i] { << false }
+    }
+    << true
+}
+
+fn a32_has_asm_ops(f &mir.MFn) bool {
+    for ii in 0:f.instrs.len {
+        if f.instrs[ii].kind == mir.MI_ASM && a32_sval_starts_with(f, f.instrs[ii].sym, "@ops:") {
+            << true
+        }
+    }
+    << false
+}
+
+fn a32_max_asm_ops(f &mir.MFn) int {
+    $mx := 0
+    for ii in 0:f.instrs.len {
+        ins := &f.instrs[ii]
+        if ins.kind == mir.MI_ASM && a32_sval_starts_with(f, ins.sym, "@ops:") {
+            $cnt := 0
+            $a := ins.c
+            while a >= 0 {
+                cnt += 1
+                a = f.margs[a].next
+            }
+            if cnt > mx { mx = cnt }
+        }
+    }
+    << mx
+}
+
+fn a32_is_cmp_op(op int) bool {
+    << op == mir.BIN_EQ || op == mir.BIN_NE || op == mir.BIN_LT ||
+       op == mir.BIN_GE || op == mir.BIN_GT || op == mir.BIN_LE
+}
+
+fn a32_flip_cmp_op(op int) int {
+    if op == mir.BIN_LT { << mir.BIN_GT }
+    if op == mir.BIN_GT { << mir.BIN_LT }
+    if op == mir.BIN_LE { << mir.BIN_GE }
+    if op == mir.BIN_GE { << mir.BIN_LE }
+    << op
+}
+
+fn a32_zext32_cmp_cond(op int) int {
+    if op == mir.BIN_EQ { << A32_EQ }
+    if op == mir.BIN_NE { << A32_NE }
+    if op == mir.BIN_LT { << A32_CC }
+    if op == mir.BIN_GE { << A32_CS }
+    if op == mir.BIN_GT { << A32_HI }
+    << A32_LS
+}
+
+fn a32_val_zext32(f &mir.MFn, v int, temp_zext32 &[]bool) bool {
+    if v <= -2 {
+        c := f.consts[0 - v - 2]
+        << ((c >> 32) & 4294967295) == 0
+    }
+    if v >= 0 && v < temp_zext32.len {
+        << temp_zext32[v]
+    }
+    << false
+}
+
+fn a32_analyze_frame(f &mir.MFn, out_fwd_next $&[]bool, out_temp_zext32 $&[]bool, out_local_zext32 $&[]bool, out_local_addr_taken $&[]bool) A64Frame {
+    nt := f.temps.len
+    nl := f.locals.len
+    $def_blk := []int{}
+    $def_pos := []int{}
+    $def_cnt := []int{}
+    $last_use_pos := []int{}
+    $last_use_kind := []int{}
+    $uses := []int{}
+    $cross_blk := []bool{}
+    $pool_idx := []int{}
+    for _ in 0:nt {
+        def_blk.push(-1)
+        def_pos.push(-1)
+        def_cnt.push(0)
+        last_use_pos.push(-1)
+        last_use_kind.push(0)
+        uses.push(0)
+        cross_blk.push(false)
+        pool_idx.push(-1)
+        out_fwd_next.push(false)
+        out_temp_zext32.push(false)
+    }
+    $local_used := []bool{}
+    $local_has_store := []bool{}
+    $local_ubits := []int{}
+    for _ in 0:nl {
+        local_used.push(false)
+        local_has_store.push(false)
+        out_local_zext32.push(false)
+        out_local_addr_taken.push(false)
+    }
+    $max_args := 0
+    for bi in 0:f.blocks.len {
+        blk := &f.blocks[bi]
+        $pos := 0
+        $ii := blk.head
+        while ii >= 0 {
+            ins := &f.instrs[ii]
+            k := ins.kind
+            if k != mir.MI_NOP {
+                if a32_defines_temp(k) && ins.a >= 0 && ins.a < nt {
+                    def_blk[ins.a] = bi
+                    def_pos[ins.a] = pos
+                    def_cnt[ins.a] += 1
+                }
+                if k == mir.MI_LOAD_LOCAL {
+                    if ins.b >= 0 && ins.b < nl { local_used[ins.b] = true }
+                } else if k == mir.MI_STORE_LOCAL {
+                    if ins.a >= 0 && ins.a < nl {
+                        local_used[ins.a] = true
+                        local_has_store[ins.a] = true
+                    }
+                    th_mark_use(ins.b, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_ADDR {
+                    if ins.b >= 0 && ins.b < nl {
+                        local_used[ins.b] = true
+                        out_local_addr_taken[ins.b] = true
+                    }
+                } else if k == mir.MI_LOAD_PTR || k == mir.MI_VOLATILE_LOAD {
+                    th_mark_use(ins.b, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_STORE_PTR || k == mir.MI_VOLATILE_STORE {
+                    th_mark_use(ins.a, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                    th_mark_use(ins.b, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_BIN {
+                    th_mark_use(ins.c, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                    th_mark_use(ins.d, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_UN {
+                    th_mark_use(ins.c, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_COPY {
+                    th_mark_use(ins.b, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_SELECT {
+                    th_mark_use(ins.b, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                    th_mark_use(ins.c, bi, pos, 0, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                    th_mark_use(ins.d, bi, pos, 0, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
+                    $n := 0
+                    $a := ins.c
+                    while a >= 0 {
+                        $uk := 0
+                        if n <= 2 { uk = 1 }
+                        th_mark_use(f.margs[a].v, bi, pos, uk, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                        n += 1
+                        a = f.margs[a].next
+                    }
+                    if k == mir.MI_CALL_IND {
+                        $fn_uk := 0
+                        if n <= 2 { fn_uk = 1 }
+                        th_mark_use(ins.b, bi, pos, fn_uk, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                    }
+                    if n > max_args { max_args = n }
+                } else if k == mir.MI_ASM {
+                    $a := ins.c
+                    while a >= 0 {
+                        th_mark_use(f.margs[a].v, bi, pos, 0, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+                        a = f.margs[a].next
+                    }
+                }
+                pos += 1
+            }
+            ii = ins.next
+        }
+        if blk.tkind == mir.TKIND_RETURN || blk.tkind == mir.TKIND_BRANCH || blk.tkind == mir.TKIND_SWITCH {
+            th_mark_use(blk.ta, bi, pos, 1, &def_blk, &def_pos, $&uses, $&cross_blk, $&last_use_pos, $&last_use_kind)
+        }
+    }
+    for l in 0:nl {
+        if l < f.locals_nslots.len && f.locals_nslots[l] > 1 {
+            out_local_addr_taken[l] = true
+        }
+    }
+    // Single-use same-block forwarding only when the next instruction consumes the temp.
+    for t in 0:nt {
+        if t < f.temps_nslots.len && f.temps_nslots[t] > 1 {
+            cross_blk[t] = true
+        }
+        if def_cnt[t] == 1 && uses[t] == 1 && !cross_blk[t] && def_blk[t] >= 0 &&
+           last_use_pos[t] == def_pos[t] + 1 && last_use_kind[t] == 1 {
+            out_fwd_next[t] = true
+        }
+    }
+    // Monotone-increasing 6-level unsigned bit-width fixed-point zext32 analysis.
+    $temp_ubits := []int{}
+    for t in 0:nt {
+        $ns := 1
+        if t < f.temps_nslots.len && f.temps_nslots[t] > 1 { ns = f.temps_nslots[t] }
+        if def_cnt[t] == 1 && ns <= 1 {
+            temp_ubits.push(0)
+        } else {
+            temp_ubits.push(64)
+        }
+    }
+    for l in 0:nl {
+        $ns := 1
+        if l < f.locals_nslots.len && f.locals_nslots[l] > 1 { ns = f.locals_nslots[l] }
+        if l >= f.nparams && ns <= 1 && !out_local_addr_taken[l] && local_has_store[l] {
+            local_ubits.push(0)
+        } else {
+            local_ubits.push(64)
+        }
+    }
+    $z_changed := true
+    while z_changed {
+        z_changed = false
+        for bi in 0:f.blocks.len {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                k := ins.kind
+                if k != mir.MI_NOP {
+                    if a32_defines_temp(k) && ins.a >= 0 && ins.a < nt && temp_ubits[ins.a] < 64 {
+                        u := th_ins_def_ubits(f, ins, &temp_ubits, &local_ubits)
+                        if u > temp_ubits[ins.a] {
+                            temp_ubits[ins.a] = u
+                            z_changed = true
+                        }
+                    }
+                    if k == mir.MI_STORE_LOCAL && ins.a >= 0 && ins.a < nl && local_ubits[ins.a] < 64 {
+                        $u := 64
+                        if ins.c <= 0 {
+                            u = th_val_ubits(f, ins.b, &temp_ubits)
+                        }
+                        if u > local_ubits[ins.a] {
+                            local_ubits[ins.a] = u
+                            z_changed = true
+                        }
+                    }
+                }
+                ii = ins.next
+            }
+        }
+    }
+    for t in 0:nt {
+        out_temp_zext32[t] = temp_ubits[t] <= 32
+    }
+    for l in 0:nl {
+        out_local_zext32[l] = local_used[l] && !out_local_addr_taken[l] && local_ubits[l] <= 32
+    }
+    // Frame layout: [outgoing args] [locals] [temps] [asm save area], 16-byte aligned.
+    $out_area := 0
+    if max_args > 2 {
+        out_area = (max_args - 2) * 8
+    }
+    $cur := out_area
+    $local_off := []int{}
+    for l in 0:nl {
+        $ns := 1
+        if l < f.locals_nslots.len && f.locals_nslots[l] > 1 { ns = f.locals_nslots[l] }
+        if !local_used[l] && l >= f.nparams && ns <= 1 {
+            local_off.push(-1)
+        } else {
+            local_off.push(cur)
+            cur += ns * 8
+        }
+    }
+    $temp_off := []int{}
+    for t in 0:nt {
+        if uses[t] == 0 || out_fwd_next[t] {
+            temp_off.push(-1)
+        } else {
+            temp_off.push(cur)
+            cur += 8
+        }
+    }
+    $asm_save_off := -1
+    if a32_has_asm_ops(f) {
+        cur = (cur + 7) & -8
+        asm_save_off = cur
+        max_op := a32_max_asm_ops(f)
+        cur += 48 + max_op * 16
+    }
+    size := (cur + 15) & -16
+    << A64Frame{
+        size: size,
+        out_area: out_area,
+        local_off: local_off,
+        temp_off: temp_off,
+        asm_save_off: asm_save_off
+    }
+}
+
+fn a32_operand(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, lo int, hi int, v int, temp_zext32 &[]bool) {
+    if v <= -2 {
+        c := f.consts[0 - v - 2]
+        a32_li(cb, lo, c & 4294967295)
+        chi := (c >> 32) & 4294967295
+        if chi == (c & 4294967295) {
+            a32_mov(cb, hi, lo)
+        } else {
+            a32_li(cb, hi, chi)
+        }
+        <<
+    }
+    if v >= 0 && v < fr.temp_off.len && fr.temp_off[v] >= 0 {
+        if v < temp_zext32.len && temp_zext32[v] {
+            a32_ldr(cb, lo, A32_SP, fr.temp_off[v])
+            a32_movz(cb, hi)
+        } else {
+            a32_ld_pair(cb, lo, hi, A32_SP, fr.temp_off[v])
+        }
+        <<
+    }
+    a32_movz(cb, lo)
+    a32_movz(cb, hi)
+}
+
+fn a32_operand_lo(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, lo int, v int) {
+    if v <= -2 {
+        a32_li(cb, lo, f.consts[0 - v - 2] & 4294967295)
+        <<
+    }
+    if v >= 0 && v < fr.temp_off.len && fr.temp_off[v] >= 0 {
+        a32_ldr(cb, lo, A32_SP, fr.temp_off[v])
+        <<
+    }
+    a32_movz(cb, lo)
+}
+
+fn a32_consume_operand(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, lo int, hi int, v int, hot_t int, temp_zext32 &[]bool) {
+    if hot_t >= 0 && v == hot_t {
+        a32_mov(cb, lo, A32_AL)
+        a32_mov(cb, hi, A32_AH)
+        <<
+    }
+    a32_operand(cb, f, fr, lo, hi, v, temp_zext32)
+}
+
+fn a32_consume_lo(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, lo int, v int, hot_t int) {
+    if hot_t >= 0 && v == hot_t {
+        a32_mov(cb, lo, A32_AL)
+        <<
+    }
+    a32_operand_lo(cb, f, fr, lo, v)
+}
+
+fn a32_need_hi(fr &A64Frame, t int, fwd_next &[]bool, temp_zext32 &[]bool) bool {
+    if t >= 0 && t < fwd_next.len && fwd_next[t] { << true }
+    if t >= 0 && t < fr.temp_off.len && fr.temp_off[t] >= 0 {
+        if t < temp_zext32.len && temp_zext32[t] { << false }
+        << true
+    }
+    << false
+}
+
+fn a32_produce_temp(cb $&mc.CodeBuffer, fr &A64Frame, t int, lo int, hi int, fwd_next &[]bool, hot_t $&int, temp_zext32 &[]bool) {
+    if t >= 0 && t < fwd_next.len && fwd_next[t] {
+        a32_mov(cb, A32_AL, lo)
+        a32_mov(cb, A32_AH, hi)
+        *hot_t = t
+        <<
+    }
+    if t >= 0 && t < fr.temp_off.len && fr.temp_off[t] >= 0 {
+        if t < temp_zext32.len && temp_zext32[t] {
+            a32_str(cb, lo, A32_SP, fr.temp_off[t])
+        } else {
+            a32_st_pair(cb, lo, hi, A32_SP, fr.temp_off[t])
+        }
+    }
+    *hot_t = -1
+}
+
+// ===== 64-bit arithmetic & comparison helpers =====
+
+fn a32_helper(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, name string, swap bool, long_calls bool) {
+    $x := A32_AL
+    $xh := A32_AH
+    $y := A32_BL
+    $yh := A32_BH
+    if swap {
+        x = A32_BL
+        xh = A32_BH
+        y = A32_AL
+        yh = A32_AH
+    }
+    a32_mov(cb, A32_R0, x)
+    a32_mov(cb, A32_R1, xh)
+    a32_mov(cb, A32_R2, y)
+    a32_mov(cb, A32_R3, yh)
+    a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + name, long_calls)
+    a32_mov(cb, A32_AL, A32_R0)
+    a32_mov(cb, A32_AH, A32_R1)
+}
+
+fn a32_cmp64_flags(cb $&mc.CodeBuffer, xl int, xh int, yl int, yh int, cond int) int {
+    a32_cmp_rr(cb, xl, yl)
+    a32_dp_rr(cb, A32_OP_SBC, true, A32_T4, xh, yh)
+    << cond
+}
+
+fn a32_emit_cmp_flags(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, op int, lhs int, rhs int, hot_t int, temp_zext32 &[]bool) int {
+    $cop := op
+    $l := lhs
+    $r := rhs
+    if l <= -2 && r > -2 {
+        l = rhs
+        r = lhs
+        cop = a32_flip_cmp_op(op)
+    }
+    if a32_val_zext32(f, l, temp_zext32) && a32_val_zext32(f, r, temp_zext32) {
+        if r <= -2 {
+            a32_consume_lo(cb, f, fr, A32_AL, l, hot_t)
+            a32_cmp_imm(cb, A32_AL, f.consts[0 - r - 2] & 4294967295)
+            << a32_zext32_cmp_cond(cop)
+        }
+        if hot_t >= 0 && r == hot_t && l != hot_t {
+            a32_mov(cb, A32_BL, A32_AL)
+            a32_operand_lo(cb, f, fr, A32_AL, l)
+        } else {
+            a32_consume_lo(cb, f, fr, A32_AL, l, hot_t)
+            a32_consume_lo(cb, f, fr, A32_BL, r, hot_t)
+        }
+        a32_cmp_rr(cb, A32_AL, A32_BL)
+        << a32_zext32_cmp_cond(cop)
+    }
+    if r <= -2 && f.consts[0 - r - 2] == 0 {
+        if cop == mir.BIN_EQ || cop == mir.BIN_NE {
+            a32_consume_operand(cb, f, fr, A32_AL, A32_AH, l, hot_t, temp_zext32)
+            a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_AL, A32_AH)
+            if cop == mir.BIN_EQ { << A32_EQ }
+            << A32_NE
+        }
+        if cop == mir.BIN_LT || cop == mir.BIN_GE {
+            a32_consume_operand(cb, f, fr, A32_AL, A32_AH, l, hot_t, temp_zext32)
+            a32_cmp_imm(cb, A32_AH, 0)
+            if cop == mir.BIN_LT { << A32_LT }
+            << A32_GE
+        }
+    }
+    if hot_t >= 0 && r == hot_t && l != hot_t {
+        a32_mov(cb, A32_BL, A32_AL)
+        a32_mov(cb, A32_BH, A32_AH)
+        a32_operand(cb, f, fr, A32_AL, A32_AH, l, temp_zext32)
+    } else {
+        a32_consume_operand(cb, f, fr, A32_AL, A32_AH, l, hot_t, temp_zext32)
+        a32_consume_operand(cb, f, fr, A32_BL, A32_BH, r, hot_t, temp_zext32)
+    }
+    if cop == mir.BIN_EQ || cop == mir.BIN_NE {
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AH, A32_AH, A32_BH)
+        a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_AL, A32_AH)
+        if cop == mir.BIN_EQ { << A32_EQ }
+        << A32_NE
+    }
+    if cop == mir.BIN_LT || cop == mir.BIN_GE {
+        if cop == mir.BIN_LT { << a32_cmp64_flags(cb, A32_AL, A32_AH, A32_BL, A32_BH, A32_LT) }
+        << a32_cmp64_flags(cb, A32_AL, A32_AH, A32_BL, A32_BH, A32_GE)
+    }
+    if cop == mir.BIN_GT { << a32_cmp64_flags(cb, A32_BL, A32_BH, A32_AL, A32_AH, A32_LT) }
+    << a32_cmp64_flags(cb, A32_BL, A32_BH, A32_AL, A32_AH, A32_GE)
+}
+
+// 64-bit shift A (AL:AH) by B (BL & 63).
+fn a32_shift(cb $&mc.CodeBuffer, left bool) {
+    a32_dp_imm(cb, A32_OP_AND, false, A32_R2, A32_BL, 63)
+    a32_dp_imm(cb, A32_OP_SUB, true, A32_T4, A32_R2, 32)
+    big := a32_b_here(cb)
+    if left {
+        a32_shr_reg(cb, 0, A32_AH, A32_AH, A32_R2)
+        a32_shi(cb, 1, A32_R3, A32_AL, 1)
+        a32_dp_imm(cb, A32_OP_EOR, false, A32_BH, A32_R2, 31)
+        a32_shr_reg(cb, 1, A32_R3, A32_R3, A32_BH)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AH, A32_AH, A32_R3)
+        a32_shr_reg(cb, 0, A32_AL, A32_AL, A32_R2)
+    } else {
+        a32_shr_reg(cb, 1, A32_AL, A32_AL, A32_R2)
+        a32_shi(cb, 0, A32_R3, A32_AH, 1)
+        a32_dp_imm(cb, A32_OP_EOR, false, A32_BH, A32_R2, 31)
+        a32_shr_reg(cb, 0, A32_R3, A32_R3, A32_BH)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AL, A32_AL, A32_R3)
+        a32_shr_reg(cb, 2, A32_AH, A32_AH, A32_R2)
+    }
+    done := a32_b_here(cb)
+    a32_b_patch(cb, big, A32_GE, cb.len())
+    if left {
+        a32_shr_reg(cb, 0, A32_AH, A32_AL, A32_T4)
+        a32_movz(cb, A32_AL)
+    } else {
+        a32_shr_reg(cb, 2, A32_AL, A32_AH, A32_T4)
+        a32_shi(cb, 2, A32_AH, A32_AH, 31)
+    }
+    a32_b_patch(cb, done, -1, cb.len())
+}
+
+// ARMv5TE-safe 32-bit byte swap using only shifts and masks (no REV instruction).
+fn a32_bswap32(cb $&mc.CodeBuffer, rd int, rs int) {
+    // eor t4, rs, rs, ror #16; bic t4, t4, #0x00FF0000; mov rd, rs, ror #8; eor rd, rd, t4, lsr #8
+    e32(cb, 0xE0200060 | (rs << 16) | (A32_T4 << 12) | (16 << 7) | rs)
+    a32_dp_imm(cb, A32_OP_BIC, false, A32_T4, A32_T4, (8 << 8) | 0xFF)
+    a32_shi(cb, 3, rd, rs, 8)
+    e32(cb, 0xE0200020 | (rd << 16) | (rd << 12) | (8 << 7) | A32_T4)
+}
+
+fn a32_bin(cb $&mc.CodeBuffer, relocs $&[]mc.Reloc, op int, long_calls bool) {
+    if op == mir.BIN_ADD {
+        a32_dp_rr(cb, A32_OP_ADD, true, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_ADC, false, A32_AH, A32_AH, A32_BH)
+    } else if op == mir.BIN_SUB {
+        a32_dp_rr(cb, A32_OP_SUB, true, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_SBC, false, A32_AH, A32_AH, A32_BH)
+    } else if op == mir.BIN_MUL {
+        a32_umull(cb, A32_T4, A32_T5, A32_AL, A32_BL)
+        a32_mla(cb, A32_T5, A32_AL, A32_BH, A32_T5)
+        a32_mla(cb, A32_T5, A32_AH, A32_BL, A32_T5)
+        a32_mov(cb, A32_AL, A32_T4)
+        a32_mov(cb, A32_AH, A32_T5)
+    } else if op == mir.BIN_DIV {
+        a32_helper(cb, relocs, "sf_div64", false, long_calls)
+    } else if op == mir.BIN_MOD {
+        a32_helper(cb, relocs, "sf_mod64", false, long_calls)
+    } else if op == mir.BIN_AND {
+        a32_dp_rr(cb, A32_OP_AND, false, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_AND, false, A32_AH, A32_AH, A32_BH)
+    } else if op == mir.BIN_OR {
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AH, A32_AH, A32_BH)
+    } else if op == mir.BIN_XOR {
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AH, A32_AH, A32_BH)
+    } else if op == mir.BIN_SHL {
+        a32_shift(cb, true)
+    } else if op == mir.BIN_SHR {
+        a32_shift(cb, false)
+    } else if op == mir.BIN_ROTR32 {
+        a32_dp_imm(cb, A32_OP_AND, false, A32_BL, A32_BL, 31)
+        a32_shr_reg(cb, 3, A32_AL, A32_AL, A32_BL)
+        a32_movz(cb, A32_AH)
+    } else if op == mir.BIN_ROTR64 {
+        // rotr64(A, n) = (A >>u n) | (A << (64 - n))
+        a32_dp_imm(cb, A32_OP_AND, false, A32_R2, A32_BL, 63)
+        a32_cmp_imm(cb, A32_R2, 0)
+        z_br := a32_b_here(cb)
+        a32_dp_imm(cb, A32_OP_SUB, true, A32_T4, A32_R2, 32)
+        big := a32_b_here(cb)
+        // 1 <= n <= 31
+        a32_dp_imm(cb, A32_OP_RSB, false, A32_T5, A32_R2, 32) // 32 - n
+        a32_shr_reg(cb, 1, A32_R3, A32_AL, A32_R2)
+        a32_shr_reg(cb, 0, A32_AT, A32_AH, A32_T5)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_R3, A32_R3, A32_AT) // new lo
+        a32_shr_reg(cb, 1, A32_AH, A32_AH, A32_R2)
+        a32_shr_reg(cb, 0, A32_AT, A32_AL, A32_T5)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AH, A32_AH, A32_AT) // new hi
+        a32_mov(cb, A32_AL, A32_R3)
+        done1 := a32_b_here(cb)
+        a32_b_patch(cb, big, A32_GE, cb.len())
+        // 32 <= n <= 63: swap halves then rotate by n - 32
+        a32_cmp_imm(cb, A32_T4, 0)
+        a32_dp_imm(cb, A32_OP_RSB, false, A32_T5, A32_T4, 32)
+        eq32 := a32_b_here(cb)
+        a32_shr_reg(cb, 1, A32_R3, A32_AH, A32_T4)
+        a32_shr_reg(cb, 0, A32_AT, A32_AL, A32_T5)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_R3, A32_R3, A32_AT)
+        a32_shr_reg(cb, 1, A32_R2, A32_AL, A32_T4)
+        a32_shr_reg(cb, 0, A32_AT, A32_AH, A32_T5)
+        a32_dp_rr(cb, A32_OP_ORR, false, A32_AH, A32_R2, A32_AT)
+        a32_mov(cb, A32_AL, A32_R3)
+        done2 := a32_b_here(cb)
+        a32_b_patch(cb, eq32, A32_EQ, cb.len())
+        a32_mov(cb, A32_R3, A32_AL)
+        a32_mov(cb, A32_AL, A32_AH)
+        a32_mov(cb, A32_AH, A32_R3)
+        here := cb.len()
+        a32_b_patch(cb, z_br, A32_EQ, here)
+        a32_b_patch(cb, done1, -1, here)
+        a32_b_patch(cb, done2, -1, here)
+    } else if op == mir.BIN_BSWAP32 {
+        a32_bswap32(cb, A32_AL, A32_AL)
+        a32_movz(cb, A32_AH)
+    } else if op == mir.BIN_EQ || op == mir.BIN_NE {
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AL, A32_AL, A32_BL)
+        a32_dp_rr(cb, A32_OP_EOR, false, A32_AH, A32_AH, A32_BH)
+        a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_AL, A32_AH)
+        if op == mir.BIN_EQ { a32_setcc(cb, A32_EQ) } else { a32_setcc(cb, A32_NE) }
+    } else if op == mir.BIN_LT {
+        a32_setcc(cb, a32_cmp64_flags(cb, A32_AL, A32_AH, A32_BL, A32_BH, A32_LT))
+    } else if op == mir.BIN_GE {
+        a32_setcc(cb, a32_cmp64_flags(cb, A32_AL, A32_AH, A32_BL, A32_BH, A32_GE))
+    } else if op == mir.BIN_GT {
+        a32_setcc(cb, a32_cmp64_flags(cb, A32_BL, A32_BH, A32_AL, A32_AH, A32_LT))
+    } else if op == mir.BIN_LE {
+        a32_setcc(cb, a32_cmp64_flags(cb, A32_BL, A32_BH, A32_AL, A32_AH, A32_GE))
+    } else if op == mir.BIN_FADD {
+        a32_helper(cb, relocs, "sf_add", false, long_calls)
+    } else if op == mir.BIN_FSUB {
+        a32_helper(cb, relocs, "sf_sub", false, long_calls)
+    } else if op == mir.BIN_FMUL {
+        a32_helper(cb, relocs, "sf_mul", false, long_calls)
+    } else if op == mir.BIN_FDIV {
+        a32_helper(cb, relocs, "sf_div", false, long_calls)
+    } else if op == mir.BIN_FEQ || op == mir.BIN_FNE {
+        a32_helper(cb, relocs, "sf_eq", false, long_calls)
+        if op == mir.BIN_FNE {
+            a32_dp_imm(cb, A32_OP_EOR, false, A32_AL, A32_AL, 1)
+        }
+        a32_movz(cb, A32_AH)
+    } else if op == mir.BIN_FLT || op == mir.BIN_FGT {
+        a32_helper(cb, relocs, "sf_lt", op == mir.BIN_FGT, long_calls)
+        a32_movz(cb, A32_AH)
+    } else if op == mir.BIN_FLE || op == mir.BIN_FGE {
+        a32_helper(cb, relocs, "sf_le", op == mir.BIN_FGE, long_calls)
+        a32_movz(cb, A32_AH)
+    } else {
+        a32_trap(cb)
+    }
+}
+
+fn a32_arg_lo(i int) int {
+    << 2 * i
+}
+
+// ===== inline assembly =====
+
+fn a32_parse_gpr(raw &string) int {
+    s := asm_trim(*raw)
+    if s == "r0" || s == "a1" { << 0 }
+    if s == "r1" || s == "a2" { << 1 }
+    if s == "r2" || s == "a3" { << 2 }
+    if s == "r3" || s == "a4" { << 3 }
+    if s == "r4" || s == "v1" { << 4 }
+    if s == "r5" || s == "v2" { << 5 }
+    if s == "r6" || s == "v3" { << 6 }
+    if s == "r7" || s == "v4" { << 7 }
+    if s == "r8" || s == "v5" { << 8 }
+    if s == "r9" || s == "v6" || s == "sb" { << 9 }
+    if s == "r10" || s == "v7" || s == "sl" { << 10 }
+    if s == "r11" || s == "fp" { << 11 }
+    if s == "r12" || s == "ip" { << 12 }
+    if s == "r13" || s == "sp" { << 13 }
+    if s == "r14" || s == "lr" { << 14 }
+    if s == "r15" || s == "pc" { << 15 }
+    << -1
+}
+
+fn a32_parse_imm_tok(tok string) int {
+    $t := asm_trim(tok)
+    if t.len > 0 && t[0] == 35 { t = asm_trim(t[1:t.len]) }
+    << asm_parse_u64_token(t)
+}
+
+fn a32_parse_coproc_reg(tok string) int {
+    t := asm_trim(tok)
+    if t.len >= 2 && (t[0] == 99 || t[0] == 112) {
+        num := t[1:t.len]
+        n := x64_asm_parse_int(&num)
+        if n >= 0 && n <= 15 { << n }
+    }
+    << -1
+}
+
+fn a32_emit_one_asm(cb $&mc.CodeBuffer, s string) bool {
+    if s == "compiler_fence" {
+        << true
+    }
+    if s == "nop" {
+        a32_nop(cb)
+        << true
+    }
+    if s == "wfi" || s == "hlt" {
+        e32(cb, 0xE320F003)
+        << true
+    }
+    if s == "wfe" {
+        e32(cb, 0xE320F002)
+        << true
+    }
+    if s == "pause" || s == "yield" {
+        e32(cb, 0xE320F001)
+        << true
+    }
+    if s == "cli" || s == "cpsid i" {
+        e32(cb, 0xF10C0080)
+        << true
+    }
+    if s == "sti" || s == "cpsie i" {
+        e32(cb, 0xF1080080)
+        << true
+    }
+    if s == "dmb sy" || s == "mb" || s == "mfence" || s == "dmb ld" || s == "rmb" || s == "lfence" {
+        a32_dmb_sy(cb)
+        << true
+    }
+    if s == "dmb ish" {
+        a32_dmb_ish(cb)
+        << true
+    }
+    if s == "dmb st" || s == "wmb" || s == "sfence" {
+        a32_dmb_st(cb)
+        << true
+    }
+    if s == "dsb sy" || s == "dsb" || s == "fence" {
+        a32_dsb_sy(cb)
+        << true
+    }
+    if s == "isb" || s == "isb sy" {
+        a32_isb_sy(cb)
+        << true
+    }
+    if s == "clrex" {
+        a32_clrex(cb)
+        << true
+    }
+    if s == "ret" || s == "bx lr" {
+        a32_bx_lr(cb)
+        << true
+    }
+    if s == "ecall" || s == "svc 0" || s == "svc #0" {
+        e32(cb, 0xEF000000)
+        << true
+    }
+    if s == "bkpt" || s == "bkpt 0" || s == "bkpt #0" || s == "ebreak" {
+        e32(cb, 0xE1200070)
+        << true
+    }
+    if asm_starts_with(&s, "svc ") {
+        imm := a32_parse_imm_tok(s[4:s.len])
+        if imm >= 0 && imm <= 16777215 {
+            e32(cb, 0xEF000000 | imm)
+            << true
+        }
+        << false
+    }
+    if asm_starts_with(&s, "bkpt ") {
+        imm := a32_parse_imm_tok(s[5:s.len])
+        if imm >= 0 && imm <= 65535 {
+            e32(cb, 0xE1200070 | (((imm >> 4) & 4095) << 8) | (imm & 15))
+            << true
+        }
+        << false
+    }
+    if asm_starts_with(&s, "mrs ") {
+        parts := x64_asm_split_char(&s[4:s.len], 44)
+        if parts.len == 2 {
+            rd := a32_parse_gpr(&parts[0])
+            sr := asm_trim(parts[1])
+            if rd >= 0 && rd < 15 && sr == "cpsr" {
+                e32(cb, 0xE10F0000 | (rd << 12))
+                << true
+            }
+            if rd >= 0 && rd < 15 && sr == "spsr" {
+                e32(cb, 0xE14F0000 | (rd << 12))
+                << true
+            }
+        }
+        << false
+    }
+    if asm_starts_with(&s, "msr ") {
+        parts := x64_asm_split_char(&s[4:s.len], 44)
+        if parts.len == 2 {
+            sr := asm_trim(parts[0])
+            rm := a32_parse_gpr(&parts[1])
+            if rm >= 0 && rm < 15 {
+                if sr == "cpsr_c" {
+                    e32(cb, 0xE121F000 | rm)
+                    << true
+                }
+                if sr == "cpsr_fsxc" || sr == "cpsr_cxsf" || sr == "cpsr" {
+                    e32(cb, 0xE12FF000 | rm)
+                    << true
+                }
+                if sr == "spsr_cxsf" || sr == "spsr_fsxc" || sr == "spsr" {
+                    e32(cb, 0xE16FF000 | rm)
+                    << true
+                }
+            }
+        }
+        << false
+    }
+    if asm_starts_with(&s, "mrc ") || asm_starts_with(&s, "mcr ") {
+        is_mrc := asm_starts_with(&s, "mrc ")
+        parts := x64_asm_split_char(&s[4:s.len], 44)
+        if parts.len == 6 {
+            cp := a32_parse_coproc_reg(parts[0])
+            op1 := a32_parse_imm_tok(parts[1])
+            rt := a32_parse_gpr(&parts[2])
+            crn := a32_parse_coproc_reg(parts[3])
+            crm := a32_parse_coproc_reg(parts[4])
+            op2 := a32_parse_imm_tok(parts[5])
+            if cp >= 0 && op1 >= 0 && op1 <= 7 && rt >= 0 && rt < 15 && crn >= 0 && crm >= 0 && op2 >= 0 && op2 <= 7 {
+                $l := 0
+                if is_mrc { l = 1 << 20 }
+                e32(cb, 0xEE000010 | l | (op1 << 21) | (crn << 16) | (rt << 12) | (cp << 8) | (op2 << 5) | crm)
+                << true
+            }
+        }
+        << false
+    }
+    << false
+}
+
+fn a32_emit_asm_insn(cb $&mc.CodeBuffer, raw string) {
+    stmts := asm_split_stmts(&raw)
+    for si in 0:stmts.len {
+        s := stmts[si] + ""
+        if asm_emit_directive(cb, s + "") { -> }
+        a32_emit_one_asm(cb, s)
+    }
+}
+
+fn a32_emit_asm_with_ops(cb $&mc.CodeBuffer, f &mir.MFn, fr &A64Frame, ins &mir.MInstr) {
+    raw_ref := mir.mfn_sval_ref(f, ins.sym)
+    if !a32_sval_starts_with(f, ins.sym, "@ops:") {
+        a32_emit_asm_insn(cb, mir.mfn_sval(f, ins.sym))
+        <<
+    }
+    $bar := -1
+    for i in 5:raw_ref.len {
+        if (*raw_ref)[i] == 124 {
+            bar = i
+            <-
+        }
+    }
+    if bar < 0 {
+        a32_emit_asm_insn(cb, mir.mfn_sval(f, ins.sym))
+        <<
+    }
+    spec := (*raw_ref)[5:bar]
+    tmpl := (*raw_ref)[bar + 1:raw_ref.len]
+    $op_kinds := []int{}
+    $op_regs := []int{}
+    $op_widths := []int{}
+    $op_margs := []int{}
+    $has_reg_clobber := false
+    $ai := ins.c
+    if spec.len > 0 {
+        items := x64_asm_split_char(&spec, 44)
+        for ii in 0:items.len {
+            parts := x64_asm_split_char(&items[ii], 58)
+            if parts.len < 2 { -> }
+            okind := parts[0] + ""
+            if okind == "clob" {
+                if parts[1] != "memory" && parts[1] != "cc" {
+                    has_reg_clobber = true
+                }
+                ->
+            }
+            $arg_v := 0
+            if ai >= 0 {
+                arg_v = f.margs[ai].v
+                ai = f.margs[ai].next
+            }
+            rk := a32_parse_gpr(&parts[1])
+            if rk < 0 || rk >= 13 { -> }
+            $w := 4
+            if parts.len >= 3 {
+                pw := x64_asm_parse_int(&parts[2])
+                if pw == 1 || pw == 2 || pw == 4 || pw == 8 { w = pw }
+            }
+            $kcode := 0
+            if okind == "out" { kcode = 1 }
+            else if okind == "inout" { kcode = 2 }
+            op_kinds.push(kcode)
+            op_regs.push(rk)
+            op_widths.push(w)
+            op_margs.push(arg_v)
+        }
+    }
+    if (op_kinds.len == 0 && !has_reg_clobber) || fr.asm_save_off < 0 {
+        a32_emit_asm_insn(cb, tmpl)
+        <<
+    }
+    base := fr.asm_save_off
+    nargs := op_kinds.len
+    // Save r0..r10 and r12 (12 words = 48 bytes).
+    for si in 0:11 { a32_str(cb, si, A32_SP, base + si * 4) }
+    a32_str(cb, A32_AT, A32_SP, base + 44)
+    for k in 0:nargs {
+        a32_operand_lo(cb, f, fr, A32_T4, op_margs[k])
+        a32_str(cb, A32_T4, A32_SP, base + 48 + k * 8)
+    }
+    for k in 0:nargs {
+        if op_kinds[k] == 2 {
+            a32_ldr(cb, A32_T4, A32_SP, base + 48 + k * 8)
+            if op_widths[k] == 8 {
+                a32_mem(cb, false, 4, A32_T4, A32_T4, 0)
+            } else {
+                a32_mem(cb, false, op_widths[k], A32_T4, A32_T4, 0)
+            }
+            a32_str(cb, A32_T4, A32_SP, base + 48 + (nargs + k) * 8)
+        }
+    }
+    for k in 0:nargs {
+        if op_kinds[k] == 0 {
+            a32_ldr(cb, op_regs[k], A32_SP, base + 48 + k * 8)
+        } else if op_kinds[k] == 2 {
+            a32_ldr(cb, op_regs[k], A32_SP, base + 48 + (nargs + k) * 8)
+        }
+    }
+    a32_emit_asm_insn(cb, tmpl)
+    for k in 0:nargs {
+        if op_kinds[k] == 1 || op_kinds[k] == 2 {
+            a32_str(cb, op_regs[k], A32_SP, base + 48 + (nargs + k) * 8)
+        }
+    }
+    for k in 0:nargs {
+        if op_kinds[k] == 1 || op_kinds[k] == 2 {
+            a32_ldr(cb, A32_T4, A32_SP, base + 48 + k * 8)
+            a32_ldr(cb, A32_T5, A32_SP, base + 48 + (nargs + k) * 8)
+            if op_widths[k] == 8 {
+                a32_str(cb, A32_T5, A32_T4, 0)
+                a32_movz(cb, A32_AT)
+                a32_str(cb, A32_AT, A32_T4, 4)
+            } else {
+                a32_mem(cb, true, op_widths[k], A32_T5, A32_T4, 0)
+            }
+        }
+    }
+    for si in 0:11 { a32_ldr(cb, si, A32_SP, base + si * 4) }
+    a32_ldr(cb, A32_AT, A32_SP, base + 44)
+}
+
+pub fn arm32_validate_asm(raw string) string {
+    $tmp := mc.code_buffer_new()
+    stmts := asm_split_stmts(&raw)
+    for si in 0:stmts.len {
+        s := stmts[si] + ""
+        if asm_emit_directive($&tmp, s + "") { -> }
+        if !a32_emit_one_asm($&tmp, s + "") {
+            << s
+        }
+    }
+    << ""
+}

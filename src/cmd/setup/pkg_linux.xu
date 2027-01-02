@@ -94,6 +94,9 @@ fn pkg_linux_arch_info(target &string) PkgLinuxArch {
     if *target == "linux-arm64" {
         << PkgLinuxArch{deb_arch: "arm64", rpm_arch: "aarch64", archnum: 19}
     }
+    if *target == "linux-arm32" {
+        << PkgLinuxArch{deb_arch: "armhf", rpm_arch: "armv7hl", archnum: 12}
+    }
     if *target == "linux-riscv64" {
         << PkgLinuxArch{deb_arch: "riscv64", rpm_arch: "riscv64", archnum: 22}
     }

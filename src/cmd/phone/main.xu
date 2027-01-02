@@ -29,6 +29,7 @@ struct PackPlaceholders {
     app_version string
     version_code string
     permissions string
+    android_abi string
     android_icon_attr string
     android_orientation_attr string
     ios_icons string
@@ -53,7 +54,7 @@ fn help() {
     println("Options:")
     println("  -V, --version              show version information")
     println("  -h, --help                 show this help message")
-    println("Targets: ios-arm64, ios-simulator-arm64, android-arm64")
+    println("Targets: ios-arm64, ios-simulator-arm64, android-arm64, android-arm32")
     println("--phone-profile ui|game selects Canvas UI (default) or native platform GPU.")
     println("--internet enables Android INTERNET/ACCESS_NETWORK_STATE permissions and bundles CA roots on iOS.")
     println("Use 'xu phone <subcommand> --help' for subcommand-specific options.")
@@ -161,6 +162,7 @@ fn replace_placeholders(path string, p &PackPlaceholders) int {
     s = strings.replace_all(&s, "@APP_VERSION@", ~p.app_version)
     s = strings.replace_all(&s, "@VERSION_CODE@", ~p.version_code)
     s = strings.replace_all(&s, "@ANDROID_PERMISSIONS@", ~p.permissions)
+    s = strings.replace_all(&s, "@ANDROID_ABI@", ~p.android_abi)
     s = strings.replace_all(&s, "@ANDROID_ICON_ATTR@", ~p.android_icon_attr)
     s = strings.replace_all(&s, "@ANDROID_ORIENTATION_ATTR@", ~p.android_orientation_attr)
     s = strings.replace_all(&s, "@IOS_ICONS@", ~p.ios_icons)
@@ -203,9 +205,10 @@ fn generate(cfg &PackConfig) int {
     if cfg.profile != "ui" && cfg.profile != "game" { >> errors.new("Phone profile must be ui or game") }
     if cfg.profile == "game" && cfg.target == "ios-simulator-arm64" { >> errors.new("Native GPU game profile requires ios-arm64 rather than iOS Simulator")
     }
-    if cfg.target != "ios-arm64" && cfg.target != "ios-simulator-arm64" && cfg.target != "android-arm64" { >> errors.new("unsupported Phone target: " + cfg.target)
+    if cfg.target != "ios-arm64" && cfg.target != "ios-simulator-arm64" &&
+       cfg.target != "android-arm64" && cfg.target != "android-arm32" { >> errors.new("unsupported Phone target: " + cfg.target)
     }
-    if !valid_id(&cfg.bundle, cfg.target != "android-arm64") { >> errors.new("bundle ID must contain dot-separated identifiers starting with letters") }
+    if !valid_id(&cfg.bundle, cfg.target != "android-arm64" && cfg.target != "android-arm32") { >> errors.new("bundle ID must contain dot-separated identifiers starting with letters") }
     if !valid_app_name(&cfg.app_name) { >> errors.new("invalid application name") }
     if !valid_version(&cfg.app_version) { >> errors.new("invalid application version") }
     if !valid_version_code(&cfg.version_code) { >> errors.new("invalid --version-code (must be an integer 1..2100000000)") }
@@ -258,21 +261,27 @@ fn generate_new(cfg &PackConfig, output &string) int {
         root = filepath.dir(&bin)
     }
     if !os.is_dir(root + "/src/ui/host/phone") { >> errors.new("full Phone SDK sources required; set XU_ROOT") }
-    android := cfg.target == "android-arm64"
+    android := cfg.target == "android-arm64" || cfg.target == "android-arm32"
+    android32 := cfg.target == "android-arm32"
     $native_target := "macos-arm64"
     $convert := "_ios_o"
     if cfg.target == "ios-simulator-arm64" { convert = "_ios_sim_o" }
     $platform := "ios"
-    if android { native_target = "linux-arm64"
+    if android {
+        native_target = "linux-arm64"
+        if android32 { native_target = "linux-arm32" }
         convert = "_elf_o"
-        platform = "android" }
+        platform = "android"
+    }
     os.mkdir_all(*output + "/native") >>>
     object := *output + "/native/app.xuobj"
     $compile := exec.command(~compiler, "build", ~cfg.source, "--target", native_target,
         "--_phone-object", "-o", ~object)
     compile.add_env("XU_PHONE_NATIVE_TARGET=" + cfg.target)
-    if android { compile.args.push("--chip")
-        compile.args.push("cortex-a53") }
+    if android {
+        compile.args.push("--chip")
+        if android32 { compile.args.push("cortex-a7") } else { compile.args.push("cortex-a53") }
+    }
     compile.run() >>>
     if cfg.profile == "ui" {
         if os.is_dir(object + ".native") { >> errors.new("Phone native imports require --phone-profile game")
@@ -290,6 +299,8 @@ fn generate_new(cfg &PackConfig, output &string) int {
     if cfg.internet {
         permissions = "\n<uses-permission android:name=\"android.permission.INTERNET\"/>\n<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>"
     }
+    $android_abi := "arm64-v8a"
+    if android32 { android_abi = "armeabi-v7a" }
     placeholders := PackPlaceholders{
         bundle: cfg.bundle + "",
         target: cfg.target + "",
@@ -297,6 +308,7 @@ fn generate_new(cfg &PackConfig, output &string) int {
         app_version: cfg.app_version + "",
         version_code: cfg.version_code + "",
         permissions: permissions,
+        android_abi: android_abi,
         android_icon_attr: android_icon_attr(&cfg.icon),
         android_orientation_attr: android_orientation_attr(&cfg.orientation),
         ios_icons: ios_icons_xml(&cfg.icon),

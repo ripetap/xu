@@ -14,6 +14,7 @@ const SF_HIDDEN = 4503599627370496     // 2^52
 const SF_QNAN = 9221120237041090560    // 0x7ff8000000000000
 const SF_QUIET = 2251799813685248      // 2^51
 const SF_INT_MAX = 9223372036854775807
+const SF_ONE = 4607182418800017408 // 1.0 in IEEE-754 binary64
 
 fn sf_min() int {
     << 0 - 9223372036854775807 - 1
@@ -349,4 +350,146 @@ pub fn sf_mod64(a int, b int) int {
     r := sf_udivmod(ua, ub, true)
     if a < 0 { << 0 - r }
     << r
+}
+
+pub fn sf_f32_to_f64(bits int) int {
+    sign := (bits >> 31) & 1
+    $e := (bits >> 23) & 255
+    $frac := bits & 8388607
+    if e == 255 {
+        if frac != 0 {
+            << (sign << 63) | (2047 << 52) | SF_QUIET | (frac << 29)
+        }
+        << sf_pack(sign, 2047, 0)
+    }
+    if e == 0 {
+        if frac == 0 { << sign << 63 }
+        $ne := 897
+        while (frac & 8388608) == 0 {
+            frac = frac << 1
+            ne -= 1
+        }
+        << sf_pack(sign, ne, (frac & 8388607) << 29)
+    }
+    << sf_pack(sign, e - 127 + 1023, frac << 29)
+}
+
+pub fn sf_f64_to_f32(a int) int {
+    sign := sf_lsr(a, 63)
+    $e := sf_exp(a)
+    frac := a & SF_FRAC
+    if e == 2047 {
+        if frac != 0 {
+            << (sign << 31) | 2143289344 | (frac >> 29)
+        }
+        << (sign << 31) | 2139095040
+    }
+    $m := frac
+    if e != 0 {
+        m = m | SF_HIDDEN
+    } else {
+        if frac == 0 { << sign << 31 }
+        e = 1
+    }
+    $e32 := e - 1023 + 127
+    m = sf_shr_sticky(m, 26)
+    if e32 <= 0 {
+        if e32 < -24 { << sign << 31 }
+        m = sf_shr_sticky(m, 1 - e32)
+        e32 = 1
+    }
+    low := m & 7
+    m = m >> 3
+    if low > 4 || (low == 4 && (m & 1) != 0) {
+        m += 1
+        if m == 16777216 {
+            m = m >> 1
+            e32 += 1
+        }
+    }
+    if e32 >= 255 {
+        << (sign << 31) | 2139095040
+    }
+    if m < 8388608 {
+        e32 = 0
+    }
+    << (sign << 31) | (e32 << 23) | (m & 8388607)
+}
+
+pub fn sf_sqrt(a int) int {
+    if sf_is_nan(a) { << a | SF_QUIET }
+    if sf_is_zero(a) { << a }
+    if a < 0 { << SF_QNAN }
+    if sf_exp(a) == 2047 { << a }
+    $m := sf_norm_mant(a)
+    $e := sf_norm_exp(a) - 1023
+    if (e & 1) != 0 {
+        m = m << 1
+        e -= 1
+    }
+    re := (e >> 1) + 1023
+    $rem := 0
+    $q := 0
+    $i := 53
+    while i >= 0 {
+        $bits2 := 0
+        if i >= 27 {
+            bits2 = (m >> ((i - 27) * 2)) & 3
+        }
+        rem = (rem << 2) | bits2
+        trial := (q << 2) | 1
+        if rem >= trial {
+            rem -= trial
+            q = (q << 1) | 1
+        } else {
+            q = q << 1
+        }
+        i -= 1
+    }
+    $out_m := q << 2
+    if rem != 0 { out_m = out_m | 1 }
+    << sf_round_pack(0, re, out_m)
+}
+
+pub fn sf_trunc(a int) int {
+    if sf_is_nan(a) { << a | SF_QUIET }
+    e := sf_exp(a)
+    if e >= 1075 { << a }
+    if e < 1023 { << a & sf_min() }
+    mask := (1 << (1075 - e)) - 1
+    << a & (mask ^ -1)
+}
+
+pub fn sf_floor(a int) int {
+    t := sf_trunc(a)
+    if sf_is_nan(a) || a == t || a >= 0 { << t }
+    << sf_sub(t, SF_ONE)
+}
+
+pub fn sf_ceil(a int) int {
+    t := sf_trunc(a)
+    if sf_is_nan(a) || a == t || a < 0 { << t }
+    << sf_add(t, SF_ONE)
+}
+
+pub fn sf_rintn(a int) int {
+    if sf_is_nan(a) { << a | SF_QUIET }
+    e := sf_exp(a)
+    if e >= 1075 { << a }
+    sign := a & sf_min()
+    if e < 1022 { << sign }
+    if e == 1022 {
+        if (a & SF_FRAC) == 0 { << sign }
+        << sign | SF_ONE
+    }
+    shift := 1075 - e
+    half := 1 << (shift - 1)
+    frac_mask := (1 << shift) - 1
+    mag := a & SF_INT_MAX
+    f := mag & frac_mask
+    $base := mag - f
+    if f > half || (f == half && ((base >> shift) & 1) != 0) {
+        base += 1 << shift
+    }
+    << sign | base
 }

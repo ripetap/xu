@@ -9,7 +9,7 @@ android {
         targetSdk 35
         versionCode @VERSION_CODE@
         versionName '@APP_VERSION@'
-        ndk { abiFilters 'arm64-v8a' }
+        ndk { abiFilters '@ANDROID_ABI@' }
         externalNativeBuild { cmake { cppFlags '-std=c++17' } }
     }
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }

@@ -1,0 +1,557 @@
+@xu/codegen
+// Classic ARM (A32) MIR instruction selector.
+//
+// Emits 4-byte aligned ARMv5TE-safe A32 code with 16-byte aligned frames,
+// single-pass local B/B.cond patching, deferred literal-pool strings, and
+// softfloat.xu calls for f64/f32/64-bit div-mod.
+
+#xu/rtabi
+#xu/mir
+#xu/mc
+
+struct A32LocalBr {
+    pos int
+    target_bb int
+    cond int
+}
+
+pub fn isel_fn_arm32(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int) {
+    isel_fn_arm32_ex(f, cb, syms, relocs, lines, false)
+}
+
+pub fn isel_fn_arm32_ex(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, long_calls bool) {
+    $pending := []PendingStr{}
+    isel_fn_arm32_deferred_ex(f, cb, syms, relocs, lines, $&pending, long_calls)
+    patch_pending_strs_arm32(cb, &pending)
+}
+
+pub fn patch_pending_strs_arm32(cb $&mc.CodeBuffer, pending &[]PendingStr) {
+    for si in 0:pending.len {
+        at := pending[si].adr_off
+        pos := cb.intern_cstr(&pending[si].bytes, pending[si].align, 0, at)
+        patch_pool_ref(cb, at, pos, mc.RELOC_ARM32_PCREL)
+    }
+}
+
+pub fn isel_fn_arm32_deferred(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, pending $&[]PendingStr) {
+    isel_fn_arm32_deferred_ex(f, cb, syms, relocs, lines, pending, false)
+}
+
+pub fn isel_fn_arm32_deferred_ex(f &mir.MFn, cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.Reloc, lines $&[]int, pending $&[]PendingStr, long_calls bool) {
+    if f.align_bytes > 4 && (f.align_bytes & (f.align_bytes - 1)) == 0 {
+        mask := f.align_bytes - 1
+        while (cb.len() & mask) != 0 {
+            a32_nop(cb)
+        }
+    }
+    if f.is_naked {
+        syms.define_label(f.label, cb.len())
+        if f.src_line > 0 {
+            lines.push(cb.len())
+            lines.push(f.src_line)
+        }
+        for bi in 0:f.blocks.len {
+            $ii := f.blocks[bi].head
+            while ii >= 0 {
+                ins := &f.instrs[ii]
+                if ins.kind == mir.MI_ASM {
+                    if ins.line > 0 {
+                        lines.push(cb.len())
+                        lines.push(ins.line)
+                    }
+                    a32_emit_asm_insn(cb, asm_strip_ops(mir.mfn_sval_ref(f, ins.sym)))
+                }
+                ii = ins.next
+            }
+        }
+        <<
+    }
+    $body_label := f.label + ""
+    if f.is_interrupt {
+        syms.define_label(f.label, cb.len())
+        if f.src_line > 0 {
+            lines.push(cb.len())
+            lines.push(f.src_line)
+        }
+        // Standard IRQ wrapper: sub lr, lr, #4; push {r0-r12, lr}; bl body; ldmfd sp!, {r0-r12, pc}^
+        e32(cb, 0xE24EE004)
+        e32(cb, 0xE92D5FFF)
+        body_label = f.label + ".__isr_body"
+        a32_call_opt(cb, relocs, body_label, long_calls)
+        e32(cb, 0xE8FD9FFF)
+    }
+    $fwd_next := []bool{}
+    $temp_zext32 := []bool{}
+    $local_zext32 := []bool{}
+    $local_addr_taken := []bool{}
+    fr := a32_analyze_frame(f, $&fwd_next, $&temp_zext32, $&local_zext32, $&local_addr_taken)
+    syms.define_label(body_label, cb.len())
+    $last_line := f.src_line
+    if last_line > 0 {
+        lines.push(cb.len())
+        lines.push(last_line)
+    }
+    // Prologue: 16-byte aligned frame with 8-byte saved FP and LR slots.
+    a32_add_imm(cb, A32_SP, A32_SP, -16)
+    a32_movz(cb, A32_T4)
+    a32_st_pair(cb, A32_FP, A32_T4, A32_SP, 0)
+    a32_st_pair(cb, A32_LR, A32_T4, A32_SP, 8)
+    a32_mov(cb, A32_FP, A32_SP)
+    if fr.size > 0 {
+        a32_add_imm(cb, A32_SP, A32_SP, 0 - fr.size)
+    }
+    for i in 0:f.nparams {
+        if fr.local_off[i] >= 0 {
+            if i < 2 {
+                a32_st_pair(cb, a32_arg_lo(i), a32_arg_lo(i) + 1, A32_SP, fr.local_off[i])
+            } else {
+                a32_ld_pair(cb, A32_AL, A32_AH, A32_FP, 16 + (i - 2) * 8)
+                a32_st_pair(cb, A32_AL, A32_AH, A32_SP, fr.local_off[i])
+            }
+        }
+    }
+    $lbrs := []A32LocalBr{}
+    $bb_off := []int{}
+    for _ in 0:f.blocks.len { bb_off.push(-1) }
+    bb_off.push(-1)
+    epilogue_bb := f.blocks.len
+    for bi in 0:f.blocks.len {
+        bb_off[bi] = cb.len()
+        blk := ~f.blocks[bi]
+        $hot_t := -1
+        $cache_loc := -1
+        $cache_word := -1
+        $cache_hi_valid := false
+        $fused_cond := -1
+        $ii := blk.head
+        while ii >= 0 {
+            ins := ~f.instrs[ii]
+            k := ins.kind
+            if k == mir.MI_NOP {
+                ii = ins.next
+                ->
+            }
+            if ins.line > 0 && ins.line != last_line {
+                last_line = ins.line
+                lines.push(cb.len())
+                lines.push(last_line)
+            }
+            if k == mir.MI_LOAD_LOCAL {
+                $w := ins.c
+                if w < 0 { w = 0 }
+                need_hi := a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32)
+                if ins.b >= 0 && ins.b < local_addr_taken.len && !local_addr_taken[ins.b] && cache_loc == ins.b && cache_word == w {
+                    if need_hi && !cache_hi_valid {
+                        a32_movz(cb, A32_AH)
+                        cache_hi_valid = true
+                    }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                } else if w == 0 && ins.b >= 0 && ins.b < local_zext32.len && local_zext32[ins.b] {
+                    a32_ldr(cb, A32_AL, A32_SP, fr.local_off[ins.b])
+                    if need_hi { a32_movz(cb, A32_AH) }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                    if ins.b < local_addr_taken.len && !local_addr_taken[ins.b] {
+                        cache_loc = ins.b
+                        cache_word = 0
+                        cache_hi_valid = need_hi
+                    } else {
+                        cache_loc = -1
+                    }
+                } else {
+                    a32_ld_pair(cb, A32_AL, A32_AH, A32_SP, fr.local_off[ins.b] + w * 8)
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                    if ins.b >= 0 && ins.b < local_addr_taken.len && !local_addr_taken[ins.b] {
+                        cache_loc = ins.b
+                        cache_word = w
+                        cache_hi_valid = true
+                    } else {
+                        cache_loc = -1
+                    }
+                }
+            } else if k == mir.MI_STORE_LOCAL {
+                $w := ins.c
+                if w < 0 { w = 0 }
+                if w == 0 && ins.a >= 0 && ins.a < local_zext32.len && local_zext32[ins.a] {
+                    was_hot := hot_t >= 0 && ins.b == hot_t
+                    a32_consume_lo(cb, f, &fr, A32_AL, ins.b, hot_t)
+                    a32_str(cb, A32_AL, A32_SP, fr.local_off[ins.a])
+                    cache_loc = ins.a
+                    cache_word = 0
+                    cache_hi_valid = was_hot
+                } else if ins.b <= -2 {
+                    c := f.consts[0 - ins.b - 2]
+                    clo := c & 4294967295
+                    chi := (c >> 32) & 4294967295
+                    a32_li(cb, A32_AL, clo)
+                    if clo == chi {
+                        a32_st_pair(cb, A32_AL, A32_AL, A32_SP, fr.local_off[ins.a] + w * 8)
+                        cache_loc = -1
+                    } else {
+                        a32_li(cb, A32_AH, chi)
+                        a32_st_pair(cb, A32_AL, A32_AH, A32_SP, fr.local_off[ins.a] + w * 8)
+                        if ins.a >= 0 && ins.a < local_addr_taken.len && !local_addr_taken[ins.a] {
+                            cache_loc = ins.a
+                            cache_word = w
+                            cache_hi_valid = true
+                        } else {
+                            cache_loc = -1
+                        }
+                    }
+                } else {
+                    a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.b, hot_t, &temp_zext32)
+                    a32_st_pair(cb, A32_AL, A32_AH, A32_SP, fr.local_off[ins.a] + w * 8)
+                    if ins.a >= 0 && ins.a < local_addr_taken.len && !local_addr_taken[ins.a] {
+                        cache_loc = ins.a
+                        cache_word = w
+                        cache_hi_valid = true
+                    } else {
+                        cache_loc = -1
+                    }
+                }
+                hot_t = -1
+            } else if k == mir.MI_ADDR {
+                a32_add_imm(cb, A32_AL, A32_SP, fr.local_off[ins.b])
+                if a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32) { a32_movz(cb, A32_AH) }
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_LOAD_PTR || k == mir.MI_VOLATILE_LOAD {
+                a32_consume_lo(cb, f, &fr, A32_BL, ins.b, hot_t)
+                w := ins.d
+                if w == 1 || w == 2 || w == 4 {
+                    a32_mem(cb, false, w, A32_AL, A32_BL, ins.c)
+                    if a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32) { a32_movz(cb, A32_AH) }
+                } else if w == -1 || w == -2 || w == -4 {
+                    a32_mem(cb, false, w, A32_AL, A32_BL, ins.c)
+                    a32_shi(cb, 2, A32_AH, A32_AL, 31)
+                } else {
+                    a32_ld_pair(cb, A32_AL, A32_AH, A32_BL, ins.c)
+                }
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_STORE_PTR || k == mir.MI_VOLATILE_STORE {
+                a32_consume_lo(cb, f, &fr, A32_BL, ins.a, hot_t)
+                w := ins.d
+                if w == 1 || w == -1 || w == 2 || w == -2 || w == 4 || w == -4 {
+                    a32_consume_lo(cb, f, &fr, A32_AL, ins.b, hot_t)
+                    a32_mem(cb, true, w, A32_AL, A32_BL, ins.c)
+                } else {
+                    a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.b, hot_t, &temp_zext32)
+                    a32_st_pair(cb, A32_AL, A32_AH, A32_BL, ins.c)
+                }
+                hot_t = -1
+                cache_loc = -1
+            } else if k == mir.MI_BIN {
+                op := ins.b
+                dst_z32 := ins.a >= 0 && ins.a < temp_zext32.len && temp_zext32[ins.a]
+                need_hi := a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32)
+                is_br_fuse := a32_is_cmp_op(op) && blk.tkind == mir.TKIND_BRANCH && ins.a >= 0 &&
+                              ins.a == blk.ta && ins.a < fwd_next.len && fwd_next[ins.a] &&
+                              th_next_non_nop(f, ins.next) < 0
+                if a32_is_cmp_op(op) {
+                    cc := a32_emit_cmp_flags(cb, f, &fr, op, ins.c, ins.d, hot_t, &temp_zext32)
+                    if is_br_fuse {
+                        fused_cond = cc
+                        hot_t = -1
+                    } else {
+                        a32_setcc(cb, cc)
+                        a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                    }
+                } else if (op == mir.BIN_SHR || op == mir.BIN_SHL) && ins.d <= -2 {
+                    sh := f.consts[0 - ins.d - 2] & 63
+                    lhs_z32 := a32_val_zext32(f, ins.c, &temp_zext32)
+                    if op == mir.BIN_SHR && lhs_z32 {
+                        if sh == 0 {
+                            a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                        } else if sh < 32 {
+                            a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                            a32_shi(cb, 1, A32_AL, A32_AL, sh)
+                        } else {
+                            a32_movz(cb, A32_AL)
+                        }
+                        if need_hi { a32_movz(cb, A32_AH) }
+                    } else if op == mir.BIN_SHL {
+                        if sh == 0 {
+                            if dst_z32 && !need_hi { a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t) }
+                            else { a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.c, hot_t, &temp_zext32) }
+                        } else if sh == 32 {
+                            a32_consume_lo(cb, f, &fr, A32_AH, ins.c, hot_t)
+                            a32_movz(cb, A32_AL)
+                        } else if sh > 32 {
+                            a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                            a32_shi(cb, 0, A32_AH, A32_AL, sh - 32)
+                            a32_movz(cb, A32_AL)
+                        } else if dst_z32 {
+                            a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                            a32_shi(cb, 0, A32_AL, A32_AL, sh)
+                            if need_hi { a32_movz(cb, A32_AH) }
+                        } else if lhs_z32 {
+                            a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                            a32_shi(cb, 1, A32_AH, A32_AL, 32 - sh)
+                            a32_shi(cb, 0, A32_AL, A32_AL, sh)
+                        } else {
+                            a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.c, hot_t, &temp_zext32)
+                            a32_shi(cb, 0, A32_AH, A32_AH, sh)
+                            a32_shi(cb, 1, A32_R2, A32_AL, 32 - sh)
+                            a32_dp_rr(cb, A32_OP_ORR, false, A32_AH, A32_AH, A32_R2)
+                            a32_shi(cb, 0, A32_AL, A32_AL, sh)
+                        }
+                    } else {
+                        a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.c, hot_t, &temp_zext32)
+                        if sh == 32 {
+                            a32_mov(cb, A32_AL, A32_AH)
+                            a32_shi(cb, 2, A32_AH, A32_AH, 31)
+                        } else if sh > 32 {
+                            a32_shi(cb, 2, A32_AL, A32_AH, sh - 32)
+                            a32_shi(cb, 2, A32_AH, A32_AH, 31)
+                        } else if sh > 0 {
+                            a32_shi(cb, 1, A32_AL, A32_AL, sh)
+                            a32_shi(cb, 0, A32_R2, A32_AH, 32 - sh)
+                            a32_dp_rr(cb, A32_OP_ORR, false, A32_AL, A32_AL, A32_R2)
+                            a32_shi(cb, 2, A32_AH, A32_AH, sh)
+                        }
+                    }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                } else if op == mir.BIN_MUL && a32_val_zext32(f, ins.c, &temp_zext32) && a32_val_zext32(f, ins.d, &temp_zext32) {
+                    if hot_t >= 0 && ins.d == hot_t && ins.c != hot_t {
+                        a32_mov(cb, A32_BL, A32_AL)
+                        a32_operand_lo(cb, f, &fr, A32_AL, ins.c)
+                    } else {
+                        a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                        a32_consume_lo(cb, f, &fr, A32_BL, ins.d, hot_t)
+                    }
+                    if dst_z32 {
+                        a32_mul(cb, A32_AL, A32_AL, A32_BL)
+                        if need_hi { a32_movz(cb, A32_AH) }
+                    } else {
+                        a32_umull(cb, A32_T4, A32_AH, A32_AL, A32_BL)
+                        a32_mov(cb, A32_AL, A32_T4)
+                    }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                } else if op == mir.BIN_BSWAP32 {
+                    a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                    a32_bswap32(cb, A32_AL, A32_AL)
+                    if need_hi { a32_movz(cb, A32_AH) }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                } else if (op == mir.BIN_AND || op == mir.BIN_OR || op == mir.BIN_XOR || op == mir.BIN_ADD) &&
+                          dst_z32 && a32_val_zext32(f, ins.c, &temp_zext32) && a32_val_zext32(f, ins.d, &temp_zext32) {
+                    if hot_t >= 0 && ins.d == hot_t && ins.c != hot_t {
+                        a32_mov(cb, A32_BL, A32_AL)
+                        a32_operand_lo(cb, f, &fr, A32_AL, ins.c)
+                    } else {
+                        a32_consume_lo(cb, f, &fr, A32_AL, ins.c, hot_t)
+                        a32_consume_lo(cb, f, &fr, A32_BL, ins.d, hot_t)
+                    }
+                    if op == mir.BIN_AND { a32_dp_rr(cb, A32_OP_AND, false, A32_AL, A32_AL, A32_BL) }
+                    else if op == mir.BIN_OR { a32_dp_rr(cb, A32_OP_ORR, false, A32_AL, A32_AL, A32_BL) }
+                    else if op == mir.BIN_XOR { a32_dp_rr(cb, A32_OP_EOR, false, A32_AL, A32_AL, A32_BL) }
+                    else { a32_dp_rr(cb, A32_OP_ADD, false, A32_AL, A32_AL, A32_BL) }
+                    if need_hi { a32_movz(cb, A32_AH) }
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                } else {
+                    if hot_t >= 0 && ins.d == hot_t && ins.c != hot_t {
+                        a32_mov(cb, A32_BL, A32_AL)
+                        a32_mov(cb, A32_BH, A32_AH)
+                        a32_operand(cb, f, &fr, A32_AL, A32_AH, ins.c, &temp_zext32)
+                    } else {
+                        a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.c, hot_t, &temp_zext32)
+                        a32_consume_operand(cb, f, &fr, A32_BL, A32_BH, ins.d, hot_t, &temp_zext32)
+                    }
+                    a32_bin(cb, relocs, op, long_calls)
+                    a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                }
+                cache_loc = -1
+            } else if k == mir.MI_UN {
+                if ins.b == mir.UN_F32_LOAD {
+                    a32_consume_lo(cb, f, &fr, A32_R0, ins.c, hot_t)
+                    a32_movz(cb, A32_R1)
+                    a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_f32_to_f64", long_calls)
+                } else if ins.b == mir.UN_F32_STORE {
+                    a32_consume_operand(cb, f, &fr, A32_R0, A32_R1, ins.c, hot_t, &temp_zext32)
+                    a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_f64_to_f32", long_calls)
+                } else {
+                    a32_consume_operand(cb, f, &fr, A32_R0, A32_R1, ins.c, hot_t, &temp_zext32)
+                    if ins.b == mir.UN_I2F {
+                        a32_call_opt(cb, relocs, rtabi.RT_SF_FROM_INT, long_calls)
+                    } else if ins.b == mir.UN_F2I {
+                        a32_call_opt(cb, relocs, rtabi.RT_SF_TO_INT, long_calls)
+                    } else if ins.b == mir.UN_FSQRT {
+                        a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_sqrt", long_calls)
+                    } else if ins.b == mir.UN_FFLOOR {
+                        a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_floor", long_calls)
+                    } else if ins.b == mir.UN_FCEIL {
+                        a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_ceil", long_calls)
+                    } else if ins.b == mir.UN_FTRUNC {
+                        a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_trunc", long_calls)
+                    } else if ins.b == mir.UN_FRINTN {
+                        a32_call_opt(cb, relocs, rtabi.CORE_PREFIX + "sf_rintn", long_calls)
+                    } else {
+                        a32_trap(cb)
+                    }
+                }
+                a32_produce_temp(cb, &fr, ins.a, A32_R0, A32_R1, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_COPY {
+                if !a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32) {
+                    a32_consume_lo(cb, f, &fr, A32_AL, ins.b, hot_t)
+                } else {
+                    a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, ins.b, hot_t, &temp_zext32)
+                }
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_SELECT {
+                need_hi := a32_need_hi(&fr, ins.a, &fwd_next, &temp_zext32)
+                if ins.c == ins.d || ins.b <= -2 {
+                    $chosen := ins.c
+                    if ins.b <= -2 && f.consts[0 - ins.b - 2] == 0 { chosen = ins.d }
+                    if !need_hi { a32_consume_lo(cb, f, &fr, A32_AL, chosen, hot_t) }
+                    else { a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, chosen, hot_t, &temp_zext32) }
+                } else {
+                    if a32_val_zext32(f, ins.b, &temp_zext32) {
+                        a32_consume_lo(cb, f, &fr, A32_T4, ins.b, hot_t)
+                        a32_cmp_imm(cb, A32_T4, 0)
+                    } else {
+                        a32_consume_operand(cb, f, &fr, A32_T4, A32_T5, ins.b, hot_t, &temp_zext32)
+                        a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_T4, A32_T5)
+                    }
+                    // Load false arm into AL:AH, then true arm into BL:BH and conditional mov.
+                    if need_hi {
+                        a32_operand(cb, f, &fr, A32_BL, A32_BH, ins.c, &temp_zext32)
+                        a32_operand(cb, f, &fr, A32_AL, A32_AH, ins.d, &temp_zext32)
+                        e32(cb, (A32_NE << 28) | 0x01A04006) // movne r4, r6
+                        e32(cb, (A32_NE << 28) | 0x01A05007) // movne r5, r7
+                    } else {
+                        a32_operand_lo(cb, f, &fr, A32_BL, ins.c)
+                        a32_operand_lo(cb, f, &fr, A32_AL, ins.d)
+                        e32(cb, (A32_NE << 28) | 0x01A04006) // movne r4, r6
+                    }
+                }
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_CALL || k == mir.MI_CALL_IND {
+                $a := ins.c
+                $i := 0
+                while a >= 0 {
+                    if i < 2 {
+                        a32_consume_operand(cb, f, &fr, a32_arg_lo(i), a32_arg_lo(i) + 1, f.margs[a].v, hot_t, &temp_zext32)
+                    } else if i == 2 {
+                        a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, f.margs[a].v, hot_t, &temp_zext32)
+                        a32_st_pair(cb, A32_AL, A32_AH, A32_SP, 0)
+                    } else {
+                        a32_operand(cb, f, &fr, A32_AL, A32_AH, f.margs[a].v, &temp_zext32)
+                        a32_st_pair(cb, A32_AL, A32_AH, A32_SP, (i - 2) * 8)
+                    }
+                    i += 1
+                    a = f.margs[a].next
+                }
+                if k == mir.MI_CALL_IND {
+                    if i <= 2 { a32_consume_lo(cb, f, &fr, A32_T4, ins.b, hot_t) }
+                    else { a32_operand_lo(cb, f, &fr, A32_T4, ins.b) }
+                    a32_blx(cb, A32_T4)
+                } else {
+                    a32_call_opt(cb, relocs, mir.mfn_sval(f, ins.sym), long_calls)
+                }
+                a32_produce_temp(cb, &fr, ins.a, A32_R0, A32_R1, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_STR_CONST {
+                $al := 4
+                if ins.d == 8 { al = 8 }
+                pending.push(PendingStr{adr_off: cb.len(), bytes: mir.mfn_sval(f, ins.sym), align: al, rd: 0})
+                a32_adr_pool(cb, A32_AL)
+                a32_movz(cb, A32_AH)
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_LOAD_FN_ADDR {
+                // Classic A32 function addresses are always even (addend 0).
+                a32_adr(cb, relocs, A32_AL, mir.mfn_sval(f, ins.sym), 0)
+                a32_movz(cb, A32_AH)
+                a32_produce_temp(cb, &fr, ins.a, A32_AL, A32_AH, &fwd_next, $&hot_t, &temp_zext32)
+                cache_loc = -1
+            } else if k == mir.MI_ASM {
+                a32_emit_asm_with_ops(cb, f, &fr, &ins)
+                hot_t = -1
+                cache_loc = -1
+            } else {
+                a32_trap(cb)
+                hot_t = -1
+                cache_loc = -1
+            }
+            ii = ins.next
+        }
+        if blk.tkind == mir.TKIND_RETURN {
+            a32_consume_operand(cb, f, &fr, A32_R0, A32_R1, blk.ta, hot_t, &temp_zext32)
+            if bi != f.blocks.len - 1 {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: epilogue_bb, cond: -1})
+            }
+        } else if blk.tkind == mir.TKIND_JUMP {
+            if blk.ta != bi + 1 {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.ta, cond: -1})
+            }
+        } else if blk.tkind == mir.TKIND_BRANCH {
+            $true_cc := A32_NE
+            if fused_cond >= 0 {
+                true_cc = fused_cond
+            } else if a32_val_zext32(f, blk.ta, &temp_zext32) {
+                a32_consume_lo(cb, f, &fr, A32_AL, blk.ta, hot_t)
+                a32_cmp_imm(cb, A32_AL, 0)
+            } else {
+                a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, blk.ta, hot_t, &temp_zext32)
+                a32_dp_rr(cb, A32_OP_ORR, true, A32_T4, A32_AL, A32_AH)
+            }
+            if blk.tc == bi + 1 {
+                if blk.tb != bi + 1 {
+                    lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tb, cond: true_cc})
+                }
+            } else if blk.tb == bi + 1 {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tc, cond: true_cc ^ 1})
+            } else {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tb, cond: true_cc})
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tc, cond: -1})
+            }
+        } else if blk.tkind == mir.TKIND_SWITCH {
+            a32_consume_operand(cb, f, &fr, A32_AL, A32_AH, blk.ta, hot_t, &temp_zext32)
+            sw := blk.tc
+            if sw >= 0 && sw < f.switch_off.len && sw < f.switch_len.len && sw < f.switch_min.len {
+                min_v := f.switch_min[sw]
+                sw_off := f.switch_off[sw]
+                sw_len := f.switch_len[sw]
+                if min_v != 0 {
+                    a32_li(cb, A32_BL, min_v & 4294967295)
+                    a32_li(cb, A32_BH, (min_v >> 32) & 4294967295)
+                    a32_dp_rr(cb, A32_OP_SUB, true, A32_AL, A32_AL, A32_BL)
+                    a32_dp_rr(cb, A32_OP_SBC, false, A32_AH, A32_AH, A32_BH)
+                }
+                a32_cmp_imm(cb, A32_AH, 0)
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tb, cond: A32_NE})
+                a32_cmp_imm(cb, A32_AL, sw_len)
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tb, cond: A32_CS})
+                for k in 0:sw_len {
+                    tgt := f.switch_tgts[sw_off + k]
+                    if tgt != blk.tb {
+                        a32_cmp_imm(cb, A32_AL, k)
+                        lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: tgt, cond: A32_EQ})
+                    }
+                }
+            }
+            if blk.tb != bi + 1 {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: blk.tb, cond: -1})
+            }
+        } else {
+            a32_movz(cb, A32_R0)
+            a32_movz(cb, A32_R1)
+            if bi != f.blocks.len - 1 {
+                lbrs.push(A32LocalBr{pos: a32_b_here(cb), target_bb: epilogue_bb, cond: -1})
+            }
+        }
+    }
+    bb_off[epilogue_bb] = cb.len()
+    for i in 0:lbrs.len {
+        a32_b_patch(cb, lbrs[i].pos, lbrs[i].cond, bb_off[lbrs[i].target_bb])
+    }
+    if fr.size > 0 {
+        a32_mov(cb, A32_SP, A32_FP)
+    }
+    a32_ldr(cb, A32_FP, A32_SP, 0)
+    a32_ldr(cb, A32_LR, A32_SP, 8)
+    a32_add_imm(cb, A32_SP, A32_SP, 16)
+    a32_bx_lr(cb)
+}

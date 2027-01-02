@@ -111,6 +111,16 @@ pub fn (s $&SymbolTable) get_or_create_label(name string) int {
     }
     << s.add_h(name, h, -1, false)
 }
+pub fn (s $&SymbolTable) reset() {
+    s.labels = []Label{}
+    $slots := []int{}
+    for i in 0:64 {
+        slots.push(0)
+    }
+    s.slots = slots
+    s.hashes = []int{}
+}
+
 pub fn (s &SymbolTable) lookup_offset(name string) int {
     slot := s.find_slot(&name)
     if s.slots[slot] == 0 {

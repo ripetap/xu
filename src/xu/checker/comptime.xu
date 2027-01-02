@@ -541,9 +541,13 @@ fn ct_eval_target_int(p &ast.Program, n int, target_os int, target_arch int, ok 
             *ok = true
             << 1
         }
-        if *nm == "ARCH_ARM32" {
+        if *nm == "ARCH_THUMB" {
             *ok = true
             << 2
+        }
+        if *nm == "ARCH_ARM32" {
+            *ok = true
+            << 8
         }
         if *nm == "ARCH_RISCV32" {
             *ok = true

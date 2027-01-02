@@ -94,6 +94,9 @@ fn (c $&Checker) apply_target_defaults() {
     } else if arch == 2 {
         chip = "cortex-m4"
         mask = TF_POPCNT | TF_FAST_MUL | TF_DSP | TF_COND_SELECT | TF_SHIFTED_REG
+    } else if arch == 8 {
+        chip = "cortex-a7"
+        mask = TF_POPCNT | TF_FAST_MUL | TF_DSP | TF_COND_SELECT | TF_SHIFTED_REG
     } else if arch == 3 {
         chip = "esp32-c3"
         mask = TF_FAST_MUL
@@ -120,12 +123,13 @@ fn ct_target_os_name(os int) string {
 fn ct_target_arch_name(arch int) string {
     if arch == 0 { << "arm64" }
     if arch == 1 { << "x64" }
-    if arch == 2 { << "arm32" }
+    if arch == 2 { << "thumb" }
     if arch == 3 { << "riscv32" }
     if arch == 4 { << "riscv64" }
     if arch == 5 { << "loong64" }
     if arch == 6 { << "xtensa" }
     if arch == 7 { << "wasm32" }
+    if arch == 8 { << "arm32" }
     << "unknown"
 }
 
@@ -139,7 +143,7 @@ fn ct_target_profile_name(os int) string {
 }
 
 fn ct_target_bits(arch int) int {
-    if arch == 2 || arch == 3 || arch == 6 || arch == 7 { << 32 }
+    if arch == 2 || arch == 3 || arch == 6 || arch == 7 || arch == 8 { << 32 }
     << 64
 }
 

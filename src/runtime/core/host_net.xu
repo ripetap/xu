@@ -795,12 +795,11 @@ fn host_setsockopt_timeo_one(fd int, events int, ns int) int {
         }
         sec := us / 1000000
         usec := us % 1000000
-        rt_store(tv, 8, sec)
-        rt_store(tv + 8, 8, usec)
+        host_ts_write(tv, sec, usec)
         ms = min_int(sec, POLL_TIMEOUT_MAX_MS / 1000 + 1) * 1000 + (usec + 999) / 1000
     }
     level := host_nr(65535, 1)
-    r := host_sock_setopt(fd, level, opt, tv, 16)
+    r := host_sock_setopt(fd, level, opt, tv, host_timeval_size())
     if r < 0 {
         host_fd_timeo_clear(fd)
     } else {

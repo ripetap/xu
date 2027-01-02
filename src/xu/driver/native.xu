@@ -163,8 +163,8 @@ fn load_native(path &string, module_name &string, code int, program $&ast.Progra
     arch := target.target_arch(code)
     if (os_code != target.OS_MACOS && os_code != target.OS_LINUX && os_code != target.OS_WINDOWS) ||
         (arch != target.ARCH_ARM64 && arch != target.ARCH_X64 &&
-         !(os_code == target.OS_LINUX && (arch == target.ARCH_RISCV64 || arch == target.ARCH_LOONG64))) {
-        >> errors.new("native imports require a supported 64-bit hosted target")
+         !(os_code == target.OS_LINUX && (arch == target.ARCH_RISCV64 || arch == target.ARCH_LOONG64 || arch == target.ARCH_ARM32))) {
+        >> errors.new("native imports require a supported hosted target")
     }
     data := os.read(~path) >>>
     archive := native_archive(&data, code) >>>
@@ -302,7 +302,7 @@ fn native_c_quote(value &string) string {
 }
 
 fn native_marshaler(unit &NativeUnit) string {
-    $out := "typedef unsigned long long NativeWord;\ntypedef long long NativeInt;\ntypedef union { NativeWord word; double real; } NativeFloat;\ntypedef struct { NativeWord data; NativeInt len, cap; } NativeArray;\ntypedef struct { NativeInt len; const NativeInt *data; } NativeReadSpan;\ntypedef struct { NativeInt len; NativeInt *data; } NativeWriteSpan;\n"
+    $out := "#include <stdint.h>\ntypedef unsigned long long NativeWord;\ntypedef long long NativeInt;\ntypedef union { NativeWord word; double real; } NativeFloat;\ntypedef struct { NativeWord data; NativeInt len, cap; } NativeArray;\ntypedef struct { NativeInt len; const NativeInt *data; } NativeReadSpan;\ntypedef struct { NativeInt len; NativeInt *data; } NativeWriteSpan;\n"
     out.push_str("typedef struct { NativeInt len; const unsigned char *data; } NativeByteReadSpan;\ntypedef struct { NativeInt len; unsigned char *data; } NativeByteWriteSpan;\n")
     for i in 0:unit.exports.len {
         e := &unit.exports[i]
@@ -320,7 +320,7 @@ fn native_marshaler(unit &NativeUnit) string {
             idx := str(pi)
             if typ == 4 { out.push_str("NativeFloat f" + idx + "; f" + idx + ".word=a[" + idx + "];\n") }
             if typ >= 11 && typ <= 14 {
-                out.push_str("const NativeArray *d" + idx + "=(const NativeArray *)(a[" + idx + "]);\n")
+                out.push_str("const NativeArray *d" + idx + "=(const NativeArray *)(uintptr_t)(a[" + idx + "]);\n")
                 $span := "NativeReadSpan"
                 $ptr := "const NativeInt *"
                 if typ == 12 { span = "NativeWriteSpan"
@@ -329,7 +329,7 @@ fn native_marshaler(unit &NativeUnit) string {
                     ptr = "const unsigned char *" }
                 if typ == 14 { span = "NativeByteWriteSpan"
                     ptr = "unsigned char *" }
-                out.push_str(span + " s" + idx + "={d" + idx + "->len,(" + ptr + ")d" + idx + "->data};\n")
+                out.push_str(span + " s" + idx + "={d" + idx + "->len,(" + ptr + ")(uintptr_t)d" + idx + "->data};\n")
             }
         }
         if e.result == 4 { out.push_str("NativeFloat r; r.real=") }
@@ -384,9 +384,9 @@ fn link_native_in(dir &string, code_bytes &mc.CodeBuffer, calls &[]mc.Reloc, sym
         entry = "extern void xu_app_start(int, char **, char **);\nint main(int argc, char **argv, char **envp) { xu_app_start(argc, argv, envp); return 0; }\n"
     }
     if os_code == target.OS_WINDOWS {
-        entry = "void *xu_native_ffi_got(void) { static void *got[4] = {0, 0, 0, 0}; return got; }\n" + entry
+        entry = "void *xu_native_ffi_got(void) { static unsigned long long got[4] = {0, 0, 0, 0}; return got; }\n" + entry
     } else {
-        entry = "#include <dlfcn.h>\nvoid *xu_native_ffi_got(void) {\n    static void *got[4] = {0, 0, 0, 0};\n    if (!got[0]) { got[0] = (void *)dlopen; got[1] = (void *)dlsym; got[2] = (void *)dlerror; }\n    return got;\n}\n" + entry
+        entry = "#include <dlfcn.h>\n#include <stdint.h>\nvoid *xu_native_ffi_got(void) {\n    static unsigned long long got[4] = {0, 0, 0, 0};\n    if (!got[0]) { got[0] = (uintptr_t)dlopen; got[1] = (uintptr_t)dlsym; got[2] = (uintptr_t)dlerror; }\n    return got;\n}\n" + entry
     }
     os.write(~shim, entry) >>>
     $args := []string{}
@@ -395,6 +395,7 @@ fn link_native_in(dir &string, code_bytes &mc.CodeBuffer, calls &[]mc.Reloc, sym
     if arch == target.ARCH_X64 { triple = "x86_64-linux-gnu" }
     if arch == target.ARCH_RISCV64 { triple = "riscv64-linux-gnu" }
     if arch == target.ARCH_LOONG64 { triple = "loongarch64-linux-gnu" }
+    if arch == target.ARCH_ARM32 { triple = "armv7a-linux-gnueabihf" }
     if os_code == target.OS_MACOS {
         triple = "arm64-apple-macos11"
         if arch == target.ARCH_X64 { triple = "x86_64-apple-macos11" }

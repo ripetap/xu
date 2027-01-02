@@ -28,6 +28,7 @@ const FFI_ARCH_ARM64 = 0
 const FFI_ARCH_X64 = 1
 const FFI_ARCH_RISCV64 = 4
 const FFI_ARCH_LOONG64 = 5
+const FFI_ARCH_ARM32 = 8
 
 const FB_FPR = 64
 const FB_NSTACK = 128
@@ -55,19 +56,25 @@ struct FfiCc {
     win bool
     win_arm64 bool
     lp64d bool
+    arm32 bool
+    arm32_hf bool
+    nsr int
+    s_backfill int
     arch int
     npos int
 }
 
-fn ffi_cc_new(tgt_os int, tgt_arch int, emit bool, blk int, stk int) FfiCc {
+fn ffi_cc_new(tgt_os int, tgt_arch int, arm32_softfp bool, emit bool, blk int, stk int) FfiCc {
     x64 := tgt_arch == FFI_ARCH_X64
     lp64d := tgt_arch == FFI_ARCH_RISCV64 || tgt_arch == FFI_ARCH_LOONG64
+    arm32 := tgt_arch == FFI_ARCH_ARM32
+    arm32_hf := arm32 && tgt_os == FFI_OS_LINUX && !arm32_softfp
     win := x64 && tgt_os == FFI_OS_WINDOWS
     win_arm64 := tgt_arch == FFI_ARCH_ARM64 && tgt_os == FFI_OS_WINDOWS
     $max := 8
     if x64 { max = 6 }
-    if win { max = 4 }
-    << FfiCc{ngr: 0, nfr: 0, nstack: 0, max_gr: max, blk: blk, stk: stk, emit: emit, apple: tgt_os == FFI_OS_MACOS && !x64, x64: x64, win: win, win_arm64: win_arm64, lp64d: lp64d, arch: tgt_arch, npos: 0}
+    if win || arm32 { max = 4 }
+    << FfiCc{ngr: 0, nfr: 0, nstack: 0, max_gr: max, blk: blk, stk: stk, emit: emit, apple: tgt_os == FFI_OS_MACOS && !x64, x64: x64, win: win, win_arm64: win_arm64, lp64d: lp64d, arm32: arm32, arm32_hf: arm32_hf, nsr: 0, s_backfill: -1, arch: tgt_arch, npos: 0}
 }
 
 fn ffi_align(n int, a int) int {
@@ -144,8 +151,39 @@ fn (w $&Lw) ffi_gr(cc $&FfiCc, v int) {
 }
 
 // An integer argument; on the stack it takes `width` bytes (Apple arm64
-// packs narrow stack arguments by their natural size).
+// packs narrow stack arguments by their natural size; AAPCS32 uses 4/8B).
 fn (w $&Lw) ffi_gr_w(cc $&FfiCc, v int, width int) {
+    if cc.arm32 {
+        if width == 8 {
+            cc.ngr = ffi_align(cc.ngr, 2)
+            if cc.ngr + 2 <= 4 {
+                if cc.emit {
+                    lo := w.bin(mir.BIN_AND, v, w.konst(4294967295))
+                    hi := w.bin(mir.BIN_AND, w.bin(mir.BIN_SHR, v, w.konst(32)), w.konst(4294967295))
+                    w.store_ptr(cc.blk, cc.ngr * 8, lo, 8)
+                    w.store_ptr(cc.blk, (cc.ngr + 1) * 8, hi, 8)
+                }
+                cc.ngr += 2
+                <<
+            }
+            cc.ngr = 4
+            cc.nstack = ffi_align(cc.nstack, 8)
+            if cc.emit { w.store_ptr(cc.stk, cc.nstack, v, 8) }
+            cc.nstack += 8
+            <<
+        }
+        if cc.ngr < 4 {
+            if cc.emit {
+                w.store_ptr(cc.blk, cc.ngr * 8, w.bin(mir.BIN_AND, v, w.konst(4294967295)), 8)
+            }
+            cc.ngr += 1
+            <<
+        }
+        cc.nstack = ffi_align(cc.nstack, 4)
+        if cc.emit { w.store_ptr(cc.stk, cc.nstack, v, 4) }
+        cc.nstack += 4
+        <<
+    }
     if cc.win {
         if cc.npos < 4 {
             if cc.emit { w.store_ptr(cc.blk, cc.npos * 8, v, 8) }
@@ -169,6 +207,46 @@ fn (w $&Lw) ffi_store_fpr(blk int, off int, v int, width int, arch int) {
     } else {
         w.store_ptr(blk, off, v, width)
     }
+}
+
+fn (w $&Lw) ffi_arm32_fr(cc $&FfiCc, v int, width int, vararg bool) {
+    if !cc.arm32_hf || vararg {
+        w.ffi_gr_w(cc, v, width)
+        <<
+    }
+    if width == 4 {
+        if cc.s_backfill >= 0 {
+            slot := cc.s_backfill
+            cc.s_backfill = -1
+            if cc.emit { w.store_ptr(cc.blk, FB_FPR + slot * 4, v, 4) }
+            <<
+        }
+        if cc.nsr < 16 {
+            if cc.emit { w.store_ptr(cc.blk, FB_FPR + cc.nsr * 4, v, 4) }
+            cc.nsr += 1
+            <<
+        }
+        cc.nstack = ffi_align(cc.nstack, 4)
+        if cc.emit { w.store_ptr(cc.stk, cc.nstack, v, 4) }
+        cc.nstack += 4
+        <<
+    }
+    if (cc.nsr & 1) != 0 && cc.s_backfill < 0 && cc.nsr + 1 < 16 {
+        cc.s_backfill = cc.nsr
+        cc.nsr += 1
+    } else {
+        cc.nsr = ffi_align(cc.nsr, 2)
+    }
+    if cc.nsr + 2 <= 16 {
+        if cc.emit { w.store_ptr(cc.blk, FB_FPR + cc.nsr * 4, v, 8) }
+        cc.nsr += 2
+        <<
+    }
+    cc.nsr = 16
+    cc.s_backfill = -1
+    cc.nstack = ffi_align(cc.nstack, 8)
+    if cc.emit { w.store_ptr(cc.stk, cc.nstack, v, 8) }
+    cc.nstack += 8
 }
 
 fn (w $&Lw) ffi_fr(cc $&FfiCc, v int, width int) {
@@ -240,7 +318,9 @@ fn (w $&Lw) ffi_arg(tp &types.TypedProgram, cc $&FfiCc, ty int, v int, vararg bo
                 width = 4
             }
         }
-        if vararg && cc.apple {
+        if cc.arm32 {
+            w.ffi_arm32_fr(cc, fv, width, vararg)
+        } else if vararg && cc.apple {
             w.ffi_stack_word(cc, fv, 8)
         } else if vararg && (cc.win_arm64 || cc.lp64d) {
             w.ffi_gr(cc, fv)
@@ -262,12 +342,58 @@ fn (w $&Lw) ffi_arg(tp &types.TypedProgram, cc $&FfiCc, ty int, v int, vararg bo
         w.ffi_gr(cc, v)
         <<
     }
-    w.ffi_gr_w(cc, v, ffi_int_width(tp, ty))
+    w.ffi_gr_w(cc, v, ffi_c_int_width(tp, ty, cc.arm32))
 }
 
 fn (w $&Lw) ffi_struct_arg(tp &types.TypedProgram, cc $&FfiCc, ty int, addr int) {
     size := tp.size_of(ty)
     al := struct_align(tp, ty)
+    if cc.arm32 {
+        hfa := ffi_hfa(tp, ty)
+        if cc.arm32_hf && hfa > 0 {
+            $offs := []int{}
+            $tys := []int{}
+            ffi_leaves(tp, ty, 0, $&offs, $&tys)
+            $width := 8
+            $stride := 2
+            if tys[0] == 14 {
+                width = 4
+                stride = 1
+            }
+            $start := cc.nsr
+            if stride == 2 { start = ffi_align(start, 2) }
+            if start + hfa * stride <= 16 {
+                for i in 0:hfa {
+                    $word := w.konst(0)
+                    if cc.emit { word = w.load_ptr(addr, i * width, width) }
+                    if cc.emit { w.store_ptr(cc.blk, FB_FPR + (start + i * stride) * 4, word, width) }
+                }
+                cc.nsr = start + hfa * stride
+                <<
+            }
+            cc.nsr = 16
+            cc.s_backfill = -1
+            cc.nstack = ffi_align(cc.nstack, al)
+            off := cc.nstack
+            if cc.emit { w.copy_mem(w.bin(mir.BIN_ADD, cc.stk, w.konst(off)), addr, size) }
+            cc.nstack += ffi_align(size, 4)
+            <<
+        }
+        if al >= 8 { cc.ngr = ffi_align(cc.ngr, 2) }
+        nwords := (size + 3) / 4
+        $tmp := addr
+        if cc.emit {
+            tmp = w.scratch_words((nwords * 4 + 7) / 8)
+            w.zero_mem(tmp, nwords * 4)
+            w.copy_mem(tmp, addr, size)
+        }
+        for i in 0:nwords {
+            $word := w.konst(0)
+            if cc.emit { word = w.load_ptr(tmp, i * 4, 4) }
+            w.ffi_gr_w(cc, word, 4)
+        }
+        <<
+    }
     if cc.win {
         if size == 1 || size == 2 || size == 4 || size == 8 {
             $word := w.konst(0)
@@ -533,7 +659,7 @@ fn (w $&Lw) lower_ffi_call(p &ast.Program, tp &types.TypedProgram, n int, fi int
         << w.call(sym, &args)
     }
     hosted := (w.tgt_os == FFI_OS_MACOS && (w.tgt_arch == FFI_ARCH_ARM64 || w.tgt_arch == FFI_ARCH_X64)) ||
-        (w.tgt_os == FFI_OS_LINUX && (w.tgt_arch == FFI_ARCH_ARM64 || w.tgt_arch == FFI_ARCH_X64 || w.tgt_arch == FFI_ARCH_RISCV64 || w.tgt_arch == FFI_ARCH_LOONG64)) ||
+        (w.tgt_os == FFI_OS_LINUX && (w.tgt_arch == FFI_ARCH_ARM64 || w.tgt_arch == FFI_ARCH_X64 || w.tgt_arch == FFI_ARCH_RISCV64 || w.tgt_arch == FFI_ARCH_LOONG64 || w.tgt_arch == FFI_ARCH_ARM32)) ||
         (w.tgt_os == FFI_OS_WINDOWS && (w.tgt_arch == FFI_ARCH_ARM64 || w.tgt_arch == FFI_ARCH_X64))
     if !hosted {
         w.fail(p, n, "extern \"C\" calls are not supported on this target yet")
@@ -590,9 +716,9 @@ fn (w $&Lw) lower_ffi_call(p &ast.Program, tp &types.TypedProgram, n int, fi int
     }
     rty := tp.fns[fi].ret
     ret_cstr := parts.len > 0 && parts[0] == "cstr"
-    sret := ffi_sret_for(tp, rty, w.tgt_os, w.tgt_arch) && !ret_cstr
+    sret := ffi_sret_for(tp, rty, w.tgt_os, w.tgt_arch, w.arm32_softfp) && !ret_cstr
     // Pass 1 sizes the stack area; pass 2 fills the block.
-    $probe := ffi_cc_new(w.tgt_os, w.tgt_arch, false, 0, 0)
+    $probe := ffi_cc_new(w.tgt_os, w.tgt_arch, w.arm32_softfp, false, 0, 0)
     if sret && w.tgt_arch != 0 {
         probe.ngr = 1
         probe.npos = 1
@@ -605,11 +731,13 @@ fn (w $&Lw) lower_ffi_call(p &ast.Program, tp &types.TypedProgram, n int, fi int
     stack_bytes := ffi_align(probe.nstack, 16)
     $stk := w.konst(0)
     if stack_bytes > 0 { stk = w.scratch_words(stack_bytes / 8) }
-    $cc := ffi_cc_new(w.tgt_os, w.tgt_arch, true, blk, stk)
+    $cc := ffi_cc_new(w.tgt_os, w.tgt_arch, w.arm32_softfp, true, blk, stk)
     $out := -1
     if rty != 0 && (types.is_struct_type(rty) || ret_cstr) { out = w.scratch(tp, rty) }
     if sret {
-        if w.tgt_arch != 0 {
+        if w.tgt_arch == FFI_ARCH_ARM32 {
+            w.ffi_gr_w($&cc, out, 4)
+        } else if w.tgt_arch != 0 {
             w.ffi_gr($&cc, out)
         } else {
             w.store_ptr(blk, FB_X8, out, 8)
@@ -715,19 +843,40 @@ fn (w $&Lw) ffi_result(tp &types.TypedProgram, rty int, ret_cstr bool, sret bool
             << out
         }
         hfa := ffi_hfa(tp, rty)
-        if hfa > 0 {
+        arm32_hf_ret := w.tgt_arch != FFI_ARCH_ARM32 || (w.tgt_os == FFI_OS_LINUX && !w.arm32_softfp)
+        if hfa > 0 && arm32_hf_ret {
             $offs := []int{}
             $tys := []int{}
             ffi_leaves(tp, rty, 0, $&offs, $&tys)
             $width := 8
             if tys[0] == 14 { width = 4 }
+            $fstep := 8
+            if w.tgt_arch == FFI_ARCH_ARM32 { fstep = width }
             for i in 0:hfa {
-                w.store_ptr(out, i * width, w.load_ptr(blk, FB_FRET + i * 8, width), width)
+                w.store_ptr(out, i * width, w.load_ptr(blk, FB_FRET + i * fstep, width), width)
             }
             << out
         }
         w.copy_mem(out, w.bin(mir.BIN_ADD, blk, w.konst(FB_RET)), size)
         << out
+    }
+    if w.tgt_arch == FFI_ARCH_ARM32 {
+        arm32_hf := w.tgt_os == FFI_OS_LINUX && !w.arm32_softfp
+        if rty == 4 {
+            if arm32_hf { << w.load_ptr(blk, FB_FRET, 8) }
+            lo := w.load_ptr(blk, FB_RET, 4)
+            hi := w.load_ptr(blk, FB_RET + 8, 4)
+            << w.bin(mir.BIN_OR, lo, w.bin(mir.BIN_SHL, hi, w.konst(32)))
+        }
+        if rty == 14 {
+            if arm32_hf { << w.load_ptr(blk, FB_FRET, 4) }
+            << w.load_ptr(blk, FB_RET, 4)
+        }
+        if rty == 1 || rty == 13 {
+            lo := w.load_ptr(blk, FB_RET, 4)
+            hi := w.load_ptr(blk, FB_RET + 8, 4)
+            << w.bin(mir.BIN_OR, lo, w.bin(mir.BIN_SHL, hi, w.konst(32)))
+        }
     }
     if rty == 4 { << w.load_ptr(blk, FB_FRET, 8) }
     if rty == 14 { << w.load_ptr(blk, FB_FRET, 4) }
@@ -748,7 +897,7 @@ fn (w $&Lw) ffi_result(tp &types.TypedProgram, rty int, ret_cstr bool, sret bool
 // registers the adapter stored in the block. The C call has to come back on
 // the calling thread (the runtime state register is callee-saved in C).
 
-fn ffi_sret_for(tp &types.TypedProgram, rty int, tgt_os int, tgt_arch int) bool {
+fn ffi_sret_for(tp &types.TypedProgram, rty int, tgt_os int, tgt_arch int, arm32_softfp bool) bool {
     if rty == 0 || !types.is_struct_type(rty) { << false }
     rsz := tp.size_of(rty)
     if tgt_os == FFI_OS_WINDOWS && tgt_arch == FFI_ARCH_X64 {
@@ -756,6 +905,10 @@ fn ffi_sret_for(tp &types.TypedProgram, rty int, tgt_os int, tgt_arch int) bool 
     }
     if tgt_arch == FFI_ARCH_ARM64 {
         << ffi_hfa(tp, rty) == 0 && rsz > 16
+    }
+    if tgt_arch == FFI_ARCH_ARM32 {
+        if tgt_os == FFI_OS_LINUX && !arm32_softfp && ffi_hfa(tp, rty) > 0 { << false }
+        << rsz > 4
     }
     << rsz > 16
 }
@@ -822,7 +975,7 @@ fn (w $&Lw) free_closure_cb(tp &types.TypedProgram, p_val int) {
 
 // Queue the adapter of thunk label `label` once; returns the target
 // function's queue key so it is lowered too.
-fn ffi_thunk_request(tp &types.TypedProgram, by_label &mir.LabelIndex, label &string, tgt_os int, tgt_arch int, core_lut $&CoreLut, out $&mir.Mir) int {
+fn ffi_thunk_request(tp &types.TypedProgram, by_label &mir.LabelIndex, label &string, tgt_os int, tgt_arch int, arm32_softfp bool, core_lut $&CoreLut, out $&mir.Mir) int {
     target := label[FFI_THUNK_PREFIX.len:label.len]
     fi := by_label.get(&target)
     if fi < 0 { << -1 }
@@ -832,7 +985,7 @@ fn ffi_thunk_request(tp &types.TypedProgram, by_label &mir.LabelIndex, label &st
     adapter := FFI_ADAPTER_PREFIX + target
     out.ffi_thunks.push(*label + "")
     out.ffi_adapters.push(adapter + "")
-    out.fns.push(lower_ffi_adapter(tp, fi, &adapter, tgt_os, tgt_arch, core_lut))
+    out.fns.push(lower_ffi_adapter(tp, fi, &adapter, tgt_os, tgt_arch, arm32_softfp, core_lut))
     << fi
 }
 
@@ -852,24 +1005,25 @@ fn ffi_parse_pos_int(s &string) int {
     << v
 }
 
-fn ffi_sig_adapter_request(tp &types.TypedProgram, label &string, tgt_os int, tgt_arch int, core_lut $&CoreLut, out $&mir.Mir) bool {
+fn ffi_sig_adapter_request(tp &types.TypedProgram, label &string, tgt_os int, tgt_arch int, arm32_softfp bool, core_lut $&CoreLut, out $&mir.Mir) bool {
     for i in 0:out.fns.len {
         if out.fns[i].label == *label { << false }
     }
     tail := label[FFI_SIG_ADAPTER_PREFIX.len:label.len]
     sig := ffi_parse_pos_int(&tail)
     if sig < 0 || sig >= tp.sig_params.len { << false }
-    out.fns.push(lower_ffi_sig_adapter(tp, sig, label, tgt_os, tgt_arch, core_lut))
+    out.fns.push(lower_ffi_sig_adapter(tp, sig, label, tgt_os, tgt_arch, arm32_softfp, core_lut))
     << true
 }
 
 fn (w $&Lw) ffi_adapter_init_sret(tp &types.TypedProgram, blk int, cc $&FfiCc, rty int) int {
-    if !ffi_sret_for(tp, rty, w.tgt_os, w.tgt_arch) { << 0 }
+    if !ffi_sret_for(tp, rty, w.tgt_os, w.tgt_arch, w.arm32_softfp) { << 0 }
     if w.tgt_arch == FFI_ARCH_ARM64 {
         << w.load_ptr(blk, FB_X8, 8)
     }
     cc.ngr = 1
     cc.npos = 1
+    if w.tgt_arch == FFI_ARCH_ARM32 { << w.load_ptr(blk, 0, 4) }
     << w.load_ptr(blk, 0, 8)
 }
 
@@ -937,19 +1091,43 @@ fn (w $&Lw) ffi_adapter_store_ret(tp &types.TypedProgram, blk int, rty int, r in
             <<
         }
         hfa := ffi_hfa(tp, rty)
-        if hfa > 0 {
+        arm32_hf_ret := w.tgt_arch != FFI_ARCH_ARM32 || (w.tgt_os == FFI_OS_LINUX && !w.arm32_softfp)
+        if hfa > 0 && arm32_hf_ret {
             $offs := []int{}
             $tys := []int{}
             ffi_leaves(tp, rty, 0, $&offs, $&tys)
             $width := 8
             if tys[0] == 14 { width = 4 }
+            $fstep := 8
+            if w.tgt_arch == FFI_ARCH_ARM32 { fstep = width }
             for i in 0:hfa {
-                w.store_ptr(blk, FB_FRET + i * 8, w.load_ptr(r, i * width, width), width)
+                w.store_ptr(blk, FB_FRET + i * fstep, w.load_ptr(r, i * width, width), width)
             }
             <<
         }
         w.copy_mem(w.bin(mir.BIN_ADD, blk, w.konst(FB_RET)), r, size)
         <<
+    }
+    if w.tgt_arch == FFI_ARCH_ARM32 {
+        arm32_hf := w.tgt_os == FFI_OS_LINUX && !w.arm32_softfp
+        if types.is_float_type(rty) {
+            if rty == 14 {
+                if arm32_hf { w.store_ptr(blk, FB_FRET, r, 4) }
+                else { w.store_ptr(blk, FB_RET, w.bin(mir.BIN_AND, r, w.konst(4294967295)), 8) }
+            } else {
+                if arm32_hf { w.store_ptr(blk, FB_FRET, r, 8) }
+                else {
+                    w.store_ptr(blk, FB_RET, w.bin(mir.BIN_AND, r, w.konst(4294967295)), 8)
+                    w.store_ptr(blk, FB_RET + 8, w.bin(mir.BIN_AND, w.bin(mir.BIN_SHR, r, w.konst(32)), w.konst(4294967295)), 8)
+                }
+            }
+            <<
+        }
+        if rty == 1 || rty == 13 {
+            w.store_ptr(blk, FB_RET, w.bin(mir.BIN_AND, r, w.konst(4294967295)), 8)
+            w.store_ptr(blk, FB_RET + 8, w.bin(mir.BIN_AND, w.bin(mir.BIN_SHR, r, w.konst(32)), w.konst(4294967295)), 8)
+            <<
+        }
     }
     if types.is_float_type(rty) {
         $width := 8
@@ -969,8 +1147,9 @@ fn (w $&Lw) ffi_free_cb_strs(str_frees &[]int) {
 }
 
 // Adapter of Xu function fi: one incoming word, the call block address.
-fn lower_ffi_adapter(tp &types.TypedProgram, fi int, label &string, tgt_os int, tgt_arch int, core_lut $&CoreLut) mir.MFn {
+fn lower_ffi_adapter(tp &types.TypedProgram, fi int, label &string, tgt_os int, tgt_arch int, arm32_softfp bool, core_lut $&CoreLut) mir.MFn {
     $w := lw_new(tp.fns[fi].name + ".c", *label + "", fi, tgt_os, tgt_arch)
+    w.arm32_softfp = arm32_softfp
     core_lut_move($&w.core_lut, core_lut)
     w.f.ret = 0
     w.f.blocks.push(mir.mblock_new())
@@ -979,9 +1158,9 @@ fn lower_ffi_adapter(tp &types.TypedProgram, fi int, label &string, tgt_os int, 
     w.f.nparams = w.f.locals.len
     blk := w.load_local(inb, 0)
     stk := w.load_ptr(blk, FB_STACK, 8)
-    $cc := ffi_cc_new(tgt_os, tgt_arch, true, blk, stk)
+    $cc := ffi_cc_new(tgt_os, tgt_arch, arm32_softfp, true, blk, stk)
     rty := tp.fns[fi].ret
-    sret := ffi_sret_for(tp, rty, tgt_os, tgt_arch)
+    sret := ffi_sret_for(tp, rty, tgt_os, tgt_arch, arm32_softfp)
     sret_ptr := w.ffi_adapter_init_sret(tp, blk, $&cc, rty)
     $args := []int{}
     $xu_out := 0
@@ -1007,8 +1186,9 @@ fn lower_ffi_adapter(tp &types.TypedProgram, fi int, label &string, tgt_os int, 
 
 // Generic adapter for closure/dynamic callback signature `sig`:
 // incoming blk holds `[blk + FB_CLOSURE] -> [code, env]`.
-fn lower_ffi_sig_adapter(tp &types.TypedProgram, sig int, label &string, tgt_os int, tgt_arch int, core_lut $&CoreLut) mir.MFn {
+fn lower_ffi_sig_adapter(tp &types.TypedProgram, sig int, label &string, tgt_os int, tgt_arch int, arm32_softfp bool, core_lut $&CoreLut) mir.MFn {
     $w := lw_new("__clos_sig" + str(sig) + ".c", *label + "", 0, tgt_os, tgt_arch)
+    w.arm32_softfp = arm32_softfp
     core_lut_move($&w.core_lut, core_lut)
     w.f.ret = 0
     w.f.blocks.push(mir.mblock_new())
@@ -1017,9 +1197,9 @@ fn lower_ffi_sig_adapter(tp &types.TypedProgram, sig int, label &string, tgt_os 
     w.f.nparams = w.f.locals.len
     blk := w.load_local(inb, 0)
     stk := w.load_ptr(blk, FB_STACK, 8)
-    $cc := ffi_cc_new(tgt_os, tgt_arch, true, blk, stk)
+    $cc := ffi_cc_new(tgt_os, tgt_arch, arm32_softfp, true, blk, stk)
     rty := tp.sig_ret[sig]
-    sret := ffi_sret_for(tp, rty, tgt_os, tgt_arch)
+    sret := ffi_sret_for(tp, rty, tgt_os, tgt_arch, arm32_softfp)
     sret_ptr := w.ffi_adapter_init_sret(tp, blk, $&cc, rty)
     $args := []int{}
     $str_frees := []int{}
@@ -1059,6 +1239,43 @@ fn (w $&Lw) ffi_take(tp &types.TypedProgram, cc $&FfiCc, ty int, str_frees $&[]i
         out := w.scratch(tp, ty)
         size := tp.size_of(ty)
         al := struct_align(tp, ty)
+        if cc.arm32 {
+            hfa := ffi_hfa(tp, ty)
+            if cc.arm32_hf && hfa > 0 {
+                $offs := []int{}
+                $tys := []int{}
+                ffi_leaves(tp, ty, 0, $&offs, $&tys)
+                $width := 8
+                $stride := 2
+                if tys[0] == 14 {
+                    width = 4
+                    stride = 1
+                }
+                $start := cc.nsr
+                if stride == 2 { start = ffi_align(start, 2) }
+                if start + hfa * stride <= 16 {
+                    for i in 0:hfa {
+                        w.store_ptr(out, i * width, w.load_ptr(cc.blk, FB_FPR + (start + i * stride) * 4, width), width)
+                    }
+                    cc.nsr = start + hfa * stride
+                    << out
+                }
+                cc.nsr = 16
+                cc.s_backfill = -1
+                cc.nstack = ffi_align(cc.nstack, al)
+                w.copy_mem(out, w.bin(mir.BIN_ADD, cc.stk, w.konst(cc.nstack)), size)
+                cc.nstack += ffi_align(size, 4)
+                << out
+            }
+            if al >= 8 { cc.ngr = ffi_align(cc.ngr, 2) }
+            nwords := (size + 3) / 4
+            tmp := w.scratch_words((nwords * 4 + 7) / 8)
+            for i in 0:nwords {
+                w.store_ptr(tmp, i * 4, w.ffi_arm32_take_word(cc), 4)
+            }
+            w.copy_mem(out, tmp, size)
+            << out
+        }
         if cc.win {
             if size == 1 || size == 2 || size == 4 || size == 8 {
                 tmp := w.scratch_words(1)
@@ -1187,7 +1404,79 @@ fn (w $&Lw) ffi_take(tp &types.TypedProgram, cc $&FfiCc, ty int, str_frees $&[]i
     << w.ffi_take_scalar(tp, cc, ty)
 }
 
+fn (w $&Lw) ffi_arm32_take_word(cc $&FfiCc) int {
+    if cc.ngr < 4 {
+        raw := w.load_ptr(cc.blk, cc.ngr * 8, 4)
+        cc.ngr += 1
+        << raw
+    }
+    cc.nstack = ffi_align(cc.nstack, 4)
+    raw := w.load_ptr(cc.stk, cc.nstack, 4)
+    cc.nstack += 4
+    << raw
+}
+
 fn (w $&Lw) ffi_take_scalar(tp &types.TypedProgram, cc $&FfiCc, ty int) int {
+    if cc.arm32 {
+        if types.is_float_type(ty) {
+            $width := 8
+            if ty == 14 { width = 4 }
+            if cc.arm32_hf {
+                if width == 4 {
+                    if cc.s_backfill >= 0 {
+                        slot := cc.s_backfill
+                        cc.s_backfill = -1
+                        << w.load_ptr(cc.blk, FB_FPR + slot * 4, 4)
+                    }
+                    if cc.nsr < 16 {
+                        raw := w.load_ptr(cc.blk, FB_FPR + cc.nsr * 4, 4)
+                        cc.nsr += 1
+                        << raw
+                    }
+                    cc.nstack = ffi_align(cc.nstack, 4)
+                    raw := w.load_ptr(cc.stk, cc.nstack, 4)
+                    cc.nstack += 4
+                    << raw
+                }
+                if (cc.nsr & 1) != 0 && cc.s_backfill < 0 && cc.nsr + 1 < 16 {
+                    cc.s_backfill = cc.nsr
+                    cc.nsr += 1
+                } else {
+                    cc.nsr = ffi_align(cc.nsr, 2)
+                }
+                if cc.nsr + 2 <= 16 {
+                    raw := w.load_ptr(cc.blk, FB_FPR + cc.nsr * 4, 8)
+                    cc.nsr += 2
+                    << raw
+                }
+                cc.nsr = 16
+                cc.s_backfill = -1
+                cc.nstack = ffi_align(cc.nstack, 8)
+                raw := w.load_ptr(cc.stk, cc.nstack, 8)
+                cc.nstack += 8
+                << raw
+            }
+            if width == 4 { << w.ffi_arm32_take_word(cc) }
+        }
+        sz := ffi_c_int_width(tp, ty, cc.arm32)
+        if sz == 8 || ty == 4 {
+            cc.ngr = ffi_align(cc.ngr, 2)
+            if cc.ngr + 2 <= 4 {
+                lo := w.load_ptr(cc.blk, cc.ngr * 8, 4)
+                hi := w.load_ptr(cc.blk, (cc.ngr + 1) * 8, 4)
+                cc.ngr += 2
+                << w.bin(mir.BIN_OR, lo, w.bin(mir.BIN_SHL, hi, w.konst(32)))
+            }
+            cc.ngr = 4
+            cc.nstack = ffi_align(cc.nstack, 8)
+            raw := w.load_ptr(cc.stk, cc.nstack, 8)
+            cc.nstack += 8
+            << raw
+        }
+        raw := w.ffi_arm32_take_word(cc)
+        if ty == 2 { << w.bin(mir.BIN_NE, w.bin(mir.BIN_AND, raw, w.konst(255)), w.konst(0)) }
+        << w.wrap_int(raw, ty)
+    }
     if cc.win {
         pos := cc.npos
         cc.npos += 1
@@ -1253,4 +1542,9 @@ fn ffi_int_width(tp &types.TypedProgram, ty int) int {
     sz := tp.size_of(ty)
     if sz == 1 || sz == 2 || sz == 4 { << sz }
     << 8
+}
+
+fn ffi_c_int_width(tp &types.TypedProgram, ty int, arm32 bool) int {
+    if arm32 && (ty == 6 || ty == 3 || types.is_raw_ptr_type(ty) || types.is_ref_type(ty) || types.is_fn_type(ty)) { << 4 }
+    << ffi_int_width(tp, ty)
 }

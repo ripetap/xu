@@ -65,6 +65,7 @@ host_target() {
     esac
     case "$m" in
         arm64|aarch64) arch=arm64 ;;
+        armv7l|armv7*|armhf|arm) arch=arm32 ;;
         x86_64|amd64) arch=x64 ;;
         loongarch64) arch=loongarch64 ;;
         riscv64) arch=riscv64 ;;
@@ -93,6 +94,8 @@ check_file() {
             echo "$got" | grep -q "Mach-O" && echo "$got" | grep -q "x86_64" ;;
         linux-arm64)
             echo "$got" | grep -Eq "ELF 64-bit LSB (pie executable|executable|shared object), ARM aarch64" ;;
+        linux-arm32)
+            echo "$got" | grep -Eq "ELF 32-bit LSB (pie executable|executable|shared object), ARM, EABI5" ;;
         linux-x64)
             echo "$got" | grep -Eq "ELF 64-bit LSB (pie executable|executable|shared object), x86-64" ;;
         linux-loongarch64)
@@ -112,6 +115,7 @@ DEFAULT_TARGETS=(
     macos-arm64
     macos-x64
     linux-arm64
+    linux-arm32
     linux-x64
     linux-loongarch64
     linux-riscv64
@@ -169,7 +173,7 @@ detect_mem_gib() {
 target_weight() {
     case "$1" in
         macos-x64|linux-arm64|linux-x64|windows-x64|windows-arm64) printf '3' ;;
-        linux-loongarch64|linux-riscv64) printf '1' ;;
+        linux-loongarch64|linux-riscv64|linux-arm32) printf '1' ;;
         *) printf '2' ;;
     esac
 }

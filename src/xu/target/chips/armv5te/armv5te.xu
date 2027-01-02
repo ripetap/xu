@@ -1,0 +1,37 @@
+@xu/target/chips/armv5te
+// ARMv5TE (classic A32) microarchitecture package.
+//
+// Layer 4B module: baseline ARMv5TE capability profile without ARMv7-A
+// LDREX/STREX atomics or VFP assumptions.
+
+#xu/target/chips/model
+
+pub fn name() string {
+    << "armv5te"
+}
+
+pub fn caps() model.ChipCaps {
+    << model.ChipCaps{
+        name: "armv5te",
+        issue_width: 1,
+        vector_bits: 0,
+        unroll_factor: 1,
+        has_fast_mul: true,
+        has_cond_select: true,
+        has_fused_alu: false,
+        has_shifted_reg: true,
+        has_lse: false,
+        has_popcnt_clz: true,
+        has_crypto_aes: false,
+        has_crypto_sha1: false,
+        has_crypto_sha2: false,
+        has_crypto_sha3: false,
+        has_crypto_sha512: false,
+        has_crypto_sm3: false,
+        has_crypto_sm4: false,
+        has_crc32: false,
+        has_bmi2: false,
+        has_dsp: true,
+        has_zero_loop: false
+    }
+}

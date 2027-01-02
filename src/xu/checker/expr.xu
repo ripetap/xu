@@ -1282,9 +1282,19 @@ fn asm_valid_rv64_reg(reg &string) bool {
        *reg == "x25" || *reg == "x26" || *reg == "x27" || *reg == "x30" || *reg == "x31"
 }
 
+fn asm_valid_arm32_reg(reg &string) bool {
+    << *reg == "r0" || *reg == "r1" || *reg == "r2" || *reg == "r3" ||
+       *reg == "r4" || *reg == "r5" || *reg == "r6" || *reg == "r7" ||
+       *reg == "r8" || *reg == "r9" || *reg == "r12" ||
+       *reg == "a1" || *reg == "a2" || *reg == "a3" || *reg == "a4" ||
+       *reg == "v1" || *reg == "v2" || *reg == "v3" || *reg == "v4" ||
+       *reg == "v5" || *reg == "v6" || *reg == "sb" || *reg == "ip"
+}
+
 fn asm_valid_reg_for_arch(arch int, reg &string) bool {
     if arch == 0 { << asm_valid_arm64_reg(reg) }
     if arch == 4 { << asm_valid_rv64_reg(reg) }
+    if arch == 8 { << asm_valid_arm32_reg(reg) }
     << asm_valid_x64_reg(reg)
 }
 

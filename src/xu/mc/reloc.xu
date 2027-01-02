@@ -38,6 +38,12 @@ pub const RELOC_RISCV_LO12_I = 21
 pub const RELOC_LOONG_B26 = 22
 // ARM64 8-byte PC-relative symbol address: ADR + NOP (<=1 MiB) or ADR + ADD/SUB #hi, LSL #12 ([-17821696, +17821695]).
 pub const RELOC_ARM64_PCREL = 23
+// Classic ARM A32: b/bl (word offset from pc + 8), 16-byte PIC literal-pool
+// sequence (disp = target + addend - (pc + 12)), and 4-byte R_ARM_REL32 word.
+pub const RELOC_ARM32_CALL = 24
+pub const RELOC_ARM32_JUMP = 25
+pub const RELOC_ARM32_PCREL = 26
+pub const RELOC_ARM32_REL32 = 27
 
 pub struct Reloc {
     pub offset int
@@ -199,6 +205,31 @@ pub fn apply_reloc(buf $&CodeBuffer, r &Reloc, target_offset int) bool {
             thumb_patch32(buf, pc, thumb_mov16_word(0xF2400000, (int(buf.bytes[pc + 3]) & 15), disp & 0xffff))
             thumb_patch32(buf, pc + 4, thumb_mov16_word(0xF2C00000, (int(buf.bytes[pc + 7]) & 15), (disp >> 16) & 0xffff))
             << true
+        }
+    } else if r.kind == RELOC_ARM32_CALL || r.kind == RELOC_ARM32_JUMP {
+        if (pc & 3) == 0 && pc + 4 <= buf.bytes.len {
+            disp := target_offset + r.addend - (pc + 8)
+            if (disp & 3) == 0 && disp >= -33554432 && disp < 33554432 {
+                orig := int(buf.bytes[pc]) | (int(buf.bytes[pc + 1]) << 8) | (int(buf.bytes[pc + 2]) << 16) | (int(buf.bytes[pc + 3]) << 24)
+                buf.patch_u32_le(pc, (orig & 0xff000000) | ((disp >> 2) & 0xffffff))
+                << true
+            }
+        }
+    } else if r.kind == RELOC_ARM32_PCREL {
+        if (pc & 3) == 0 && pc + 16 <= buf.bytes.len {
+            disp := target_offset + r.addend - (pc + 12)
+            if rel32_fits(disp) {
+                buf.patch_u32_le(pc + 12, disp)
+                << true
+            }
+        }
+    } else if r.kind == RELOC_ARM32_REL32 {
+        if pc + 4 <= buf.bytes.len {
+            disp := target_offset + r.addend - pc
+            if rel32_fits(disp) {
+                buf.patch_u32_le(pc, disp)
+                << true
+            }
         }
     }
     << false

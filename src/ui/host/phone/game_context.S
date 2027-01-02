@@ -1,4 +1,4 @@
-/* ARM64 C ABI stack transfer. Keep in sync with Context in game_runtime.cc.
+/* ARM64 / ARM32 C ABI stack transfer. Keep in sync with Context in game_runtime.cc.
  * The Xu continuation runs on the same OS thread as the SDL host callbacks. */
 #ifdef __APPLE__
 #define SYMBOL(name) _##name
@@ -9,6 +9,7 @@
 .p2align 4
 .globl SYMBOL(xu_phone_game_switch)
 SYMBOL(xu_phone_game_switch):
+#if defined(__aarch64__)
     stp x19, x20, [x0, #0]
     stp x21, x22, [x0, #16]
     stp x23, x24, [x0, #32]
@@ -42,6 +43,39 @@ SYMBOL(xu_phone_game_switch):
     ldr x9, [x1, #176]
     msr fpsr, x9
     ret
+#elif defined(__arm__)
+    str r4, [r0, #0]
+    str r5, [r0, #8]
+    str r6, [r0, #16]
+    str r7, [r0, #24]
+    str r8, [r0, #32]
+    str r9, [r0, #40]
+    str r10, [r0, #48]
+    str r11, [r0, #56]
+    str lr, [r0, #88]
+    str sp, [r0, #96]
+#ifdef __ARM_FP
+    add r2, r0, #104
+    vstmia r2, {d8-d15}
+#endif
+    ldr r4, [r1, #0]
+    ldr r5, [r1, #8]
+    ldr r6, [r1, #16]
+    ldr r7, [r1, #24]
+    ldr r8, [r1, #32]
+    ldr r9, [r1, #40]
+    ldr r10, [r1, #48]
+    ldr r11, [r1, #56]
+    ldr lr, [r1, #88]
+    ldr sp, [r1, #96]
+#ifdef __ARM_FP
+    add r2, r1, #104
+    vldmia r2, {d8-d15}
+#endif
+    bx lr
+#else
+#error Unsupported architecture for xu_phone_game_switch
+#endif
 #ifndef __APPLE__
 .section .note.GNU-stack,"",@progbits
 #endif

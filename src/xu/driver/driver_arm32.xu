@@ -1,0 +1,154 @@
+@xu/driver
+// Classic ARM (A32) driver helpers kept out of driver.xu to respect the
+// 2000-line file limit.
+
+#xu/codegen
+#xu/mc
+#xu/mir
+#xu/obj
+#xu/rtabi
+#xu/target
+
+fn arm32_report_reloc_err(r &mc.Reloc, target_off int) {
+    if r.kind == mc.RELOC_ARM32_CALL || r.kind == mc.RELOC_ARM32_JUMP {
+        eprintln("arm32: branch to '" + r.symbol_name + "' out of +/-32 MiB range or unaligned (offset " +
+            str(r.offset) + ", displacement " + str(target_off + r.addend - (r.offset + 8)) + ")")
+    } else {
+        eprintln("invalid code relocation to '" + r.symbol_name + "' (kind " + str(r.kind) +
+            ", offset " + str(r.offset) + ", target " + str(target_off) + ", addend " + str(r.addend) + ")")
+    }
+}
+
+fn arm32_emit_pass(
+    mir_unit &mir.Mir,
+    emit_order &[]int,
+    cb $&mc.CodeBuffer,
+    syms $&mc.SymbolTable,
+    relocs $&[]mc.Reloc,
+    line_rows $&[]int,
+    fn_rows $&[]int,
+    fn_byte_sizes $&[]int,
+    need_size_info bool,
+    tgt_os int,
+    tgt_chip int,
+    link_ui bool,
+    link_phone bool,
+    link_object bool,
+    emit_object bool,
+    uses_ffi bool,
+    no_sse bool,
+    boot_stack_bytes int,
+    out_ro_off $&int,
+    out_data_off $&int,
+    long_calls bool
+) {
+    $literals := []codegen.PendingStr{}
+    defer_strs := tgt_os == target.OS_NONE && !emit_object
+    bare_obj := tgt_os == target.OS_NONE && emit_object
+    for idx in 0:emit_order.len {
+        opt_i := emit_order[idx]
+        fn_rows.push(line_rows.len)
+        fsec := &mir_unit.fns[opt_i].section_name
+        if bare_obj && fsec.len > 0 && *fsec != ".text" {
+            ->
+        }
+        fn_start_off := cb.len()
+        if defer_strs {
+            codegen.isel_fn_arm32_deferred_ex(&mir_unit.fns[opt_i], cb, syms, relocs, line_rows, $&literals, long_calls)
+        } else {
+            codegen.isel_fn_arm32_ex(&mir_unit.fns[opt_i], cb, syms, relocs, line_rows, long_calls)
+        }
+        if need_size_info && opt_i < fn_byte_sizes.len {
+            fn_byte_sizes[opt_i] = cb.len() - fn_start_off
+        }
+    }
+    is_armv5 := tgt_chip == target.CHIP_ARMV5TE
+    use_vfp := !no_sse && !is_armv5 && !link_phone
+    if link_phone {
+        codegen.emit_phone_arm32_runtime(cb, syms, relocs, uses_ffi, no_sse)
+    } else {
+        stubs_emit_obj := link_object || bare_obj
+        codegen.emit_arm32_runtime_stubs(cb, syms, relocs, tgt_os, "_xu_main", link_ui, stubs_emit_obj, uses_ffi, no_sse, is_armv5, boot_stack_bytes, long_calls)
+    }
+    codegen.emit_arm32_ffi_thunks(cb, syms, relocs, &mir_unit.ffi_thunks, &mir_unit.ffi_adapters, link_object, uses_ffi, use_vfp, long_calls)
+    if tgt_os != target.OS_LINUX && tgt_os != target.OS_NONE && !link_object && uses_ffi {
+        codegen.emit_arm32_ffi_slots(cb, syms)
+    }
+    if defer_strs {
+        if literals.len > 0 { cb.align_to(8, 0) }
+        *out_ro_off = cb.len()
+        codegen.patch_pending_strs_arm32(cb, &literals)
+        *out_data_off = cb.len()
+    }
+}
+
+fn arm32_emit_program(
+    mir_unit &mir.Mir,
+    emit_order &[]int,
+    cb $&mc.CodeBuffer,
+    syms $&mc.SymbolTable,
+    relocs $&[]mc.Reloc,
+    line_rows $&[]int,
+    fn_rows $&[]int,
+    fn_byte_sizes $&[]int,
+    need_size_info bool,
+    tgt_os int,
+    tgt_chip int,
+    link_ui bool,
+    link_phone bool,
+    link_object bool,
+    emit_object bool,
+    uses_ffi bool,
+    no_sse bool,
+    boot_stack_bytes int,
+    out_ro_off $&int,
+    out_data_off $&int
+) {
+    arm32_emit_pass(mir_unit, emit_order, cb, syms, relocs, line_rows, fn_rows, fn_byte_sizes, need_size_info, tgt_os, tgt_chip, link_ui, link_phone, link_object, emit_object, uses_ffi, no_sse, boot_stack_bytes, out_ro_off, out_data_off, false)
+    if !emit_object && cb.len() >= 31 * 1024 * 1024 {
+        cb.reset()
+        syms.reset()
+        while relocs.len > 0 { _ := relocs.pop() }
+        while line_rows.len > 0 { _ := line_rows.pop() }
+        while fn_rows.len > 0 { _ := fn_rows.pop() }
+        if need_size_info {
+            for i in 0:fn_byte_sizes.len { fn_byte_sizes[i] = 0 }
+        }
+        *out_ro_off = 0
+        *out_data_off = 0
+        arm32_emit_pass(mir_unit, emit_order, cb, syms, relocs, line_rows, fn_rows, fn_byte_sizes, need_size_info, tgt_os, tgt_chip, link_ui, link_phone, link_object, emit_object, uses_ffi, no_sse, boot_stack_bytes, out_ro_off, out_data_off, true)
+    }
+}
+
+fn arm32_linux_layout(code_len int, uses_ffi bool, interp_override &string, softfp bool, syms $&mc.SymbolTable, out_interp $&string) int {
+    if uses_ffi {
+        $interp := interp_override + ""
+        if interp.len == 0 {
+            if softfp { interp = obj.elf32_dyn_interp_arm32_softfp() }
+            else { interp = obj.elf32_dyn_interp_arm32() }
+        }
+        *out_interp = interp + ""
+        lo := obj.elf32_dyn_layout(code_len, &interp)
+        syms.define_label(codegen.FFI_GOT_LABEL, lo.got_vaddr - lo.code_vaddr)
+        syms.define_label(codegen.FFI_STATE_LABEL, lo.state_vaddr - lo.code_vaddr)
+        << lo.code_vaddr
+    }
+    << obj.elf32_linux_static_code_vaddr()
+}
+
+fn arm32_write_linux_bin(code_bytes &[]u8, entry_off int, uses_ffi bool, interp &string, dbg &obj.DebugSections, softfp bool) mc.CodeBuffer {
+    if uses_ffi {
+        << obj.elf32_write_dynamic_executable_debug(code_bytes, entry_off, interp + "", dbg, softfp)
+    }
+    << obj.elf32_write_linux_static_executable(code_bytes, entry_off, dbg, softfp)
+}
+
+fn arm32_write_baremetal_obj(
+    cb &mc.CodeBuffer,
+    esyms &obj.ElfSyms,
+    edata &obj.ElfDataLayout,
+    object_imports &[]mc.Reloc,
+    obj_dbg &obj.DebugSections
+) mc.CodeBuffer {
+    << obj.elf32_write_baremetal_relocatable_debug(&cb.bytes, esyms, edata, object_imports, obj_dbg)
+}

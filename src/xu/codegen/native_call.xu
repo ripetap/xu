@@ -68,6 +68,28 @@ pub fn emit_native_adapter(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[
         rv_ld(cb, RV_RA, RV_SP, 8)
         rv_addi(cb, RV_SP, RV_SP, 16)
         rv_ret(cb)
+    } else if arch == target.ARCH_ARM32 {
+        a32_add_imm(cb, A32_SP, A32_SP, -16)
+        a32_movz(cb, A32_T4)
+        a32_st_pair(cb, A32_FP, A32_T4, A32_SP, 0)
+        a32_st_pair(cb, A32_LR, A32_T4, A32_SP, 8)
+        a32_mov(cb, A32_FP, A32_SP)
+        if frame > 0 { a32_add_imm(cb, A32_SP, A32_SP, 0 - frame) }
+        for i in 0:params {
+            if i < 2 {
+                a32_st_pair(cb, a32_arg_lo(i), a32_arg_lo(i) + 1, A32_SP, i * 8)
+            } else {
+                a32_ld_pair(cb, A32_AL, A32_AH, A32_FP, 16 + (i - 2) * 8)
+                a32_st_pair(cb, A32_AL, A32_AH, A32_SP, i * 8)
+            }
+        }
+        a32_mov(cb, A32_R0, A32_SP)
+        a32_call(cb, relocs, bridge)
+        a32_mov(cb, A32_SP, A32_FP)
+        a32_ldr(cb, A32_FP, A32_SP, 0)
+        a32_ldr(cb, A32_LR, A32_SP, 8)
+        a32_add_imm(cb, A32_SP, A32_SP, 16)
+        a32_bx_lr(cb)
     } else {
         la_addi(cb, LA_SP, LA_SP, -16)
         la_st(cb, LA_FP, LA_SP, 0)

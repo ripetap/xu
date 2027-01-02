@@ -151,6 +151,14 @@ pub fn (b $&CodeBuffer) intern_cstr(s &string, align int, max_dist int, ref_at i
     << pos
 }
 
+pub fn (b $&CodeBuffer) reset() {
+    b.bytes = []u8{}
+    b.str_keys = []string{}
+    b.str_offs = []int{}
+    b.str_aligns = []int{}
+    b.str_slots = []int{}
+}
+
 pub fn (b &CodeBuffer) to_string() string {
     n := b.bytes.len
     if n == 0 { << "" }

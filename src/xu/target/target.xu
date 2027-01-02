@@ -9,6 +9,8 @@
 #xu/target/chips/arm_a53
 #xu/target/chips/x86_64_v3
 #xu/target/chips/cortex_m4
+#xu/target/chips/cortex_a7
+#xu/target/chips/armv5te
 #xu/target/chips/esp32_c3
 #xu/target/chips/esp32_lx6
 #xu/target/chips/esp32_p4
@@ -33,6 +35,7 @@ pub const ARCH_RISCV64 = 4
 pub const ARCH_LOONG64 = 5
 pub const ARCH_XTENSA = 6
 pub const ARCH_WASM = 7
+pub const ARCH_ARM32 = 8
 
 // Microarchitecture / Chip identifiers
 pub const CHIP_GENERIC = 0
@@ -46,22 +49,24 @@ pub const CHIP_CORTEX_M4 = 7
 pub const CHIP_ESP32_LX6 = 8
 pub const CHIP_ESP32_C3 = 9
 pub const CHIP_ESP32_P4 = 10
+pub const CHIP_ARM_A7 = 11
+pub const CHIP_ARMV5TE = 12
 
 const TARGET_OS_NAMES [7]string = [7]string{"macos", "linux", "windows", "none", "wasi", "uefi", "xuos"}
-const TARGET_ARCH_NAMES [8]string = [8]string{"arm64", "x64", "arm32", "riscv32", "riscv64", "loong64", "xtensa", "wasm32"}
-const CHIP_NAMES [11]string = [11]string{
+const TARGET_ARCH_NAMES [9]string = [9]string{"arm64", "x64", "thumb", "riscv32", "riscv64", "loong64", "xtensa", "wasm32", "arm32"}
+const CHIP_NAMES [13]string = [13]string{
     "generic", "native", "apple-m1", "cortex-a76", "cortex-a53",
     "x86-64-v3", "x86-64-generic", "cortex-m4", "esp32-lx6", "esp32-c3",
-    "esp32-p4"
+    "esp32-p4", "cortex-a7", "armv5te"
 }
-const TARGET_NAMES [64]string = [64]string{
+const TARGET_NAMES [70]string = [70]string{
     "macos-arm64", "macos-x64", "", "", "", "", "", "", "", "",
-    "linux-arm64", "linux-x64", "linux-arm32", "", "linux-riscv64", "linux-loongarch64", "", "", "", "",
+    "linux-arm64", "linux-x64", "", "", "linux-riscv64", "linux-loongarch64", "", "", "linux-arm32", "",
     "windows-arm64", "windows-x64", "", "", "", "", "", "", "", "",
-    "arm64-none", "x64-none", "thumbv7em-none", "riscv32imac-none", "riscv64-none", "", "xtensa-esp32-none", "wasm32", "", "",
+    "arm64-none", "x64-none", "thumbv7em-none", "riscv32imac-none", "riscv64-none", "", "xtensa-esp32-none", "wasm32", "arm32-none", "",
     "", "", "", "", "", "", "", "wasm32-wasi", "", "",
     "arm64-uefi", "x64-uefi", "", "", "", "", "", "", "", "",
-    "xuos-arm64", "xuos-x64", "xuos-arm32", "xuos-rv32"
+    "xuos-arm64", "xuos-x64", "xuos-arm32", "xuos-rv32", "", "", "", "", "", ""
 }
 
 pub struct TargetFeatures {
@@ -140,6 +145,14 @@ pub fn target_features_for_chip(os int, arch int, chip int) TargetFeatures {
         c := cortex_m4.caps()
         << features_from_caps(&c)
     }
+    if chip == CHIP_ARM_A7 {
+        c := cortex_a7.caps()
+        << features_from_caps(&c)
+    }
+    if chip == CHIP_ARMV5TE {
+        c := armv5te.caps()
+        << features_from_caps(&c)
+    }
     if chip == CHIP_ESP32_C3 {
         c := esp32_c3.caps()
         << features_from_caps(&c)
@@ -177,6 +190,10 @@ pub fn target_features_for_chip(os int, arch int, chip int) TargetFeatures {
             << features_from_caps(&c)
         }
         c := x86_64_v3.caps()
+        << features_from_caps(&c)
+    }
+    if arch == ARCH_ARM32 {
+        c := cortex_a7.caps()
         << features_from_caps(&c)
     }
     c_gen := generic.caps()
@@ -226,6 +243,9 @@ pub fn detect_host_chip(os int, arch int) int {
     if arch == ARCH_THUMB {
         << CHIP_CORTEX_M4
     }
+    if arch == ARCH_ARM32 {
+        << CHIP_ARM_A7
+    }
     << CHIP_GENERIC
 }
 
@@ -235,7 +255,7 @@ pub fn target_new_with_chip(os int, arch int, chip int) Target {
         c = detect_host_chip(os, arch)
     }
     $ptr_sz := 8
-    if arch == ARCH_THUMB || arch == ARCH_RISCV32 || arch == ARCH_XTENSA || arch == ARCH_WASM {
+    if arch == ARCH_ARM32 || arch == ARCH_THUMB || arch == ARCH_RISCV32 || arch == ARCH_XTENSA || arch == ARCH_WASM {
         ptr_sz = 4
     }
     $pg_sz := 4096
@@ -285,12 +305,12 @@ pub fn target_os_name(os int) string {
 }
 
 pub fn target_arch_name(arch int) string {
-    if arch >= 0 && arch < 8 { << TARGET_ARCH_NAMES[arch] }
+    if arch >= 0 && arch < 9 { << TARGET_ARCH_NAMES[arch] }
     << "unknown"
 }
 
 pub fn target_name(code int) string {
-    if code >= 0 && code < 64 && TARGET_NAMES[code].len > 0 {
+    if code >= 0 && code < 70 && TARGET_NAMES[code].len > 0 {
         << TARGET_NAMES[code]
     }
     << "unknown"
@@ -299,6 +319,7 @@ pub fn target_name(code int) string {
 pub fn target_triple_name(t &Target) string {
     if t.os == OS_NONE {
         if t.arch == ARCH_WASM { << "wasm32" }
+        if t.arch == ARCH_ARM32 { << "arm32-none" }
         if t.arch == ARCH_THUMB { << "thumbv7em-none" }
         if t.arch == ARCH_RISCV32 { << "riscv32imac-none" }
         if t.arch == ARCH_RISCV64 { << "riscv64-none" }
@@ -383,11 +404,17 @@ pub fn parse_target(s string) int {
     if s == "thumbv7em-none" || s == "thumb" || s == "cortex-m4" || s == "stm32" {
         << 32
     }
+    if s == "arm32-none" || s == "armv7-none" || s == "arm-none" || s == "none-arm32" || s == "arm32-unknown-none" {
+        << 38
+    }
     if s == "linux-x64" || s == "linux-amd64" || s == "linux" {
         << 11
     }
     if s == "linux-arm64" || s == "linux-aarch64" {
         << 10
+    }
+    if s == "linux-arm32" || s == "linux-arm" || s == "linux-armv7" || s == "linux-armhf" || s == "arm32-linux" || s == "armv7-linux" || s == "arm32" || s == "armv7" {
+        << 18
     }
     if s == "windows-x64" || s == "windows-amd64" || s == "windows" || s == "win64" {
         << 21
@@ -443,6 +470,12 @@ pub fn parse_chip(s string) int {
     if s == "cortex-m4" || s == "stm32" {
         << CHIP_CORTEX_M4
     }
+    if s == "cortex-a7" || s == "a7" || s == "cortex-a9" || s == "cortex-a15" || s == "armv7-a" || s == "armv7a" {
+        << CHIP_ARM_A7
+    }
+    if s == "armv5te" || s == "armv5" || s == "armv6" {
+        << CHIP_ARMV5TE
+    }
     if s == "esp32-lx6" || s == "esp32" || s == "xtensa" {
         << CHIP_ESP32_LX6
     }
@@ -459,7 +492,7 @@ pub fn parse_chip(s string) int {
 }
 
 pub fn chip_name(chip int) string {
-    if chip >= 0 && chip < 11 { << CHIP_NAMES[chip] }
+    if chip >= 0 && chip < 13 { << CHIP_NAMES[chip] }
     << "generic"
 }
 
@@ -520,19 +553,21 @@ pub fn format_target_features(f &TargetFeatures, arch int) string {
 
 pub fn all_targets() []TargetInfo {
     $out := []TargetInfo{}
-    // Desktop / Server (8)
+    // Desktop / Server (9)
     out.push(TargetInfo{name: "macos-arm64", category: "desktop", aliases: "darwin-arm64, macos", output: "a.out (Mach-O)", default_chip: "apple-m1", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: true, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: true, can_phone: false})
     out.push(TargetInfo{name: "macos-x64", category: "desktop", aliases: "darwin-x64", output: "a.out (Mach-O)", default_chip: "x86-64-v3", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: true, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: true, can_phone: false})
     out.push(TargetInfo{name: "linux-arm64", category: "desktop", aliases: "linux-aarch64", output: "a.out (ELF64)", default_chip: "cortex-a76", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: true, can_phone: false})
+    out.push(TargetInfo{name: "linux-arm32", category: "desktop", aliases: "linux-arm, linux-armv7, linux-armhf, arm32-linux, armv7-linux, arm32, armv7", output: "a.out (ELF32)", default_chip: "cortex-a7", notes: "--emit-obj, ARM A32 EABI hf", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "linux-x64", category: "desktop", aliases: "linux-amd64, linux", output: "a.out (ELF64)", default_chip: "x86-64-v3", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: true, can_pgo_map: true, can_desktop: true, can_phone: false})
     out.push(TargetInfo{name: "linux-riscv64", category: "desktop", aliases: "riscv64-linux, riscv64", output: "a.out (ELF64)", default_chip: "generic", notes: "ELF64", can_dwarf: true, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "linux-loongarch64", category: "desktop", aliases: "linux-loong64, loong64-linux, loong64", output: "a.out (ELF64)", default_chip: "generic", notes: "ELF64", can_dwarf: true, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "windows-x64", category: "desktop", aliases: "windows-amd64, windows, win64", output: "a.exe (PE32+)", default_chip: "x86-64-v3", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: true, can_phone: false})
     out.push(TargetInfo{name: "windows-arm64", category: "desktop", aliases: "(none)", output: "a.exe (PE32+)", default_chip: "cortex-a76", notes: "--emit-obj, --desktop, --xacp", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: true, can_pgo_map: false, can_desktop: true, can_phone: false})
-    // Mobile / Phone (3)
+    // Mobile / Phone (4)
     out.push(TargetInfo{name: "ios-arm64", category: "phone", aliases: "(none)", output: "Xcode project", default_chip: "apple-m1", notes: "--phone (ui|game)", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: true})
     out.push(TargetInfo{name: "ios-simulator-arm64", category: "phone", aliases: "(none)", output: "Xcode project", default_chip: "apple-m1", notes: "--phone (ui|game)", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: true})
     out.push(TargetInfo{name: "android-arm64", category: "phone", aliases: "(none)", output: "Gradle/APK project", default_chip: "cortex-a76", notes: "--phone (ui|game)", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: true})
+    out.push(TargetInfo{name: "android-arm32", category: "phone", aliases: "(none)", output: "Gradle/APK project", default_chip: "cortex-a7", notes: "--phone (ui|game), armeabi-v7a", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: true, can_pgo_map: false, can_desktop: false, can_phone: true})
     // WebAssembly (2)
     out.push(TargetInfo{name: "wasm32", category: "wasm", aliases: "wasm", output: "a.wasm", default_chip: "generic", notes: "freestanding wasm32", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "wasm32-wasi", category: "wasm", aliases: "wasi", output: "a.wasm", default_chip: "generic", notes: "WASI preview 1, --wasm-export", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
@@ -542,7 +577,8 @@ pub fn all_targets() []TargetInfo {
     out.push(TargetInfo{name: "riscv64-none", category: "freestanding", aliases: "none-riscv64, riscv64-unknown-none", output: "a.out (ELF64)", default_chip: "generic", notes: "--emit-obj, --base-addr, --stack-size", can_dwarf: true, can_strip: true, can_emit_obj: true, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "x64-uefi", category: "freestanding", aliases: "x86_64-uefi, uefi-x64, x86_64-unknown-uefi", output: "BOOTX64.EFI (PE32+)", default_chip: "x86-64-generic", notes: "UEFI application", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "arm64-uefi", category: "freestanding", aliases: "aarch64-uefi, uefi-arm64, aarch64-unknown-uefi", output: "BOOTAA64.EFI (PE32+)", default_chip: "cortex-a53", notes: "UEFI application", can_dwarf: false, can_strip: false, can_emit_obj: false, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
-    // Embedded 32-bit MCU (4)
+    // Embedded 32-bit MCU / ARM (5)
+    out.push(TargetInfo{name: "arm32-none", category: "embedded", aliases: "armv7-none, arm-none, none-arm32, arm32-unknown-none", output: "a.out (ELF32)", default_chip: "cortex-a7", notes: "--emit-obj, --base-addr, --stack-size, ARM A32", can_dwarf: true, can_strip: false, can_emit_obj: true, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "thumbv7em-none", category: "embedded", aliases: "thumb, cortex-m4, stm32", output: "a.out (ELF32)", default_chip: "cortex-m4", notes: "--emit-obj, ARM Thumb-2", can_dwarf: false, can_strip: false, can_emit_obj: true, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "riscv32imac-none", category: "embedded", aliases: "riscv32, esp32c3", output: "a.out (ELF32)", default_chip: "esp32-c3", notes: "--emit-obj, RV32IMAC", can_dwarf: false, can_strip: false, can_emit_obj: true, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
     out.push(TargetInfo{name: "riscv32imafc-none", category: "embedded", aliases: "esp32p4, esp32-p4, esp32p4x", output: "a.out (ELF32)", default_chip: "esp32-p4", notes: "--emit-obj, RV32IMAFC + PIE/DSP", can_dwarf: false, can_strip: false, can_emit_obj: true, can_native: false, can_pgo_map: false, can_desktop: false, can_phone: false})
@@ -569,7 +605,9 @@ pub fn all_chips() []ChipInfo {
     out.push(ChipInfo{name: "cortex-a53", aliases: "a53, rpi3", arch: "arm64", notes: chip_features_desc(OS_NONE, ARCH_ARM64, CHIP_ARM_A53)})
     out.push(ChipInfo{name: "x86-64-v3", aliases: "x86_64-v3, haswell, zen3", arch: "x64", notes: chip_features_desc(OS_LINUX, ARCH_X64, CHIP_X86_64_V3)})
     out.push(ChipInfo{name: "x86-64-generic", aliases: "generic-x64", arch: "x64", notes: chip_features_desc(OS_NONE, ARCH_X64, CHIP_X86_64_GENERIC)})
-    out.push(ChipInfo{name: "cortex-m4", aliases: "stm32", arch: "arm32", notes: chip_features_desc(OS_NONE, ARCH_THUMB, CHIP_CORTEX_M4)})
+    out.push(ChipInfo{name: "cortex-m4", aliases: "stm32", arch: "thumb", notes: chip_features_desc(OS_NONE, ARCH_THUMB, CHIP_CORTEX_M4)})
+    out.push(ChipInfo{name: "cortex-a7", aliases: "a7, cortex-a9, cortex-a15, armv7-a, armv7a", arch: "arm32", notes: chip_features_desc(OS_NONE, ARCH_ARM32, CHIP_ARM_A7)})
+    out.push(ChipInfo{name: "armv5te", aliases: "armv5, armv6", arch: "arm32", notes: chip_features_desc(OS_NONE, ARCH_ARM32, CHIP_ARMV5TE)})
     out.push(ChipInfo{name: "esp32-lx6", aliases: "esp32, xtensa", arch: "xtensa", notes: chip_features_desc(OS_NONE, ARCH_XTENSA, CHIP_ESP32_LX6)})
     out.push(ChipInfo{name: "esp32-c3", aliases: "esp32c3, riscv32", arch: "riscv32", notes: chip_features_desc(OS_NONE, ARCH_RISCV32, CHIP_ESP32_C3)})
     out.push(ChipInfo{name: "esp32-p4", aliases: "esp32p4, esp32-p4, esp32p4x", arch: "riscv32", notes: chip_features_desc(OS_NONE, ARCH_RISCV32, CHIP_ESP32_P4)})

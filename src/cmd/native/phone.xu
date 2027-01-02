@@ -9,6 +9,7 @@ fn phone_native_flags(target &string) int {
     if *target == "ios-arm64" { << 1 }
     if *target == "ios-simulator-arm64" { << 2 }
     if *target == "android-arm64" { << 3 }
+    if *target == "android-arm32" { << 4 }
     << 0
 }
 
@@ -24,14 +25,14 @@ fn phone_c_flags(target &string, compiler $&string, archiver $&string) []string 
         flags.push("-isysroot" + root)
         flags.push("-DXU_PHONE_GAME_LINK=1")
     }
-    if *target == "android-arm64" {
+    if *target == "android-arm64" || *target == "android-arm32" {
         $ndk := os.getenv("ANDROID_NDK_HOME")
         if ndk.len == 0 {
             $sdk := os.getenv("ANDROID_HOME")
             if sdk.len == 0 { sdk = os.getenv("ANDROID_SDK_ROOT") }
             if sdk.len > 0 { ndk = sdk + "/ndk/27.2.12479018" }
         }
-        if ndk.len == 0 { >> errors.new("android-arm64 requires ANDROID_NDK_HOME, ANDROID_HOME, or ANDROID_SDK_ROOT") }
+        if ndk.len == 0 { >> errors.new(*target + " requires ANDROID_NDK_HOME, ANDROID_HOME, or ANDROID_SDK_ROOT") }
         $hosts := ["linux-x86_64", "linux-aarch64"]
         if xu_target_os() == 0 { hosts = ["darwin-arm64", "darwin-x86_64"] }
         if xu_target_os() == 2 { hosts = ["windows-x86_64"] }

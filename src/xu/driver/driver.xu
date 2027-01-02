@@ -31,8 +31,7 @@ fn apply_code_reloc(cb $&mc.CodeBuffer, r &mc.Reloc, target_off int) {
         eprintln("arm64: branch to '" + r.symbol_name + "' out of range or unaligned (offset " +
             str(r.offset) + ", displacement " + str(target_off + r.addend - r.offset) + ")")
     } else {
-        eprintln("invalid code relocation to '" + r.symbol_name + "' (kind " + str(r.kind) +
-            ", offset " + str(r.offset) + ", target " + str(target_off) + ", addend " + str(r.addend) + ")")
+        arm32_report_reloc_err(r, target_off)
     }
     <<< 1
 }
@@ -149,17 +148,17 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         << 1
     }
     app_obj := (tgt_os == target.OS_MACOS || tgt_os == target.OS_LINUX || tgt_os == target.OS_WINDOWS) &&
-        (tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64)
+        (tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64 || (tgt_os == target.OS_LINUX && tgt_arch == target.ARCH_ARM32))
     baremetal_obj := tgt_os == target.OS_NONE &&
-        (tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64)
+        (tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_ARM32)
     embedded_obj := tgt_os == target.OS_NONE &&
         (tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_XTENSA || tgt_arch == target.ARCH_THUMB)
     if emit_object && !app_obj && !baremetal_obj && !embedded_obj {
-        eprintln("xu build: --emit-obj supports arm64/x64 desktop targets and x64/arm64/riscv64/riscv32/thumb/xtensa freestanding targets")
+        eprintln("xu build: --emit-obj supports arm64/x64/linux-arm32 desktop targets and x64/arm64/arm32/riscv64/riscv32/thumb/xtensa freestanding targets")
         << 1
     }
     if emit_object && dwarf && !baremetal_obj {
-        eprintln("xu build: DWARF with --emit-obj requires x64-none, arm64-none or riscv64-none")
+        eprintln("xu build: DWARF with --emit-obj requires x64-none, arm64-none, arm32-none or riscv64-none")
         << 1
     }
     $eopts := load_env_options()
@@ -202,7 +201,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     }
     $link_object := emit_object && app_obj
     link_phone := emit_object && (phone_object || eopts.phone_pack)
-    if link_phone && (tgt_arch != target.ARCH_ARM64 || (tgt_os != target.OS_MACOS && tgt_os != target.OS_LINUX) || xacp_port >= 0) { eprintln("Phone objects require an arm64 Darwin/Linux ABI without XACP")
+    if link_phone && ((tgt_arch != target.ARCH_ARM64 && !(tgt_arch == target.ARCH_ARM32 && tgt_os == target.OS_LINUX)) || (tgt_os != target.OS_MACOS && tgt_os != target.OS_LINUX) || xacp_port >= 0) { eprintln("Phone objects require an arm64 Darwin/Linux or arm32 Linux ABI without XACP")
         << 1 }
     link_ui := emit_object && (eopts.ui_pack || link_phone)
     $eff_chip := chip_id
@@ -289,7 +288,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     if tgt_arch == target.ARCH_WASM && tgt_os == target.OS_WASI {
         tgt_ok = true
     }
-    if (tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64) && tgt_os == target.OS_LINUX {
+    if (tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 || tgt_arch == target.ARCH_ARM32) && tgt_os == target.OS_LINUX {
         tgt_ok = true
     }
     if tgt_os == target.OS_NONE {
@@ -379,7 +378,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
     affine_tile := optimize_cpu && eopts.affine_tile
     tensor_fusion := optimize_cpu && (flag_tensor_fusion || flag_tensor_fast_math || eopts.tensor_fusion)
     tensor_fast_math := tensor_fusion && (flag_tensor_fast_math || eopts.tensor_fast_math)
-    lower_errors := lower.lower_typed_ex($&p, $&tp, tgt_os, tgt_arch, lower_all, is_debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, &wasm_roots, defer_rt_hooks, eopts.no_slice_reuse, eopts.no_sink_reuse, eopts.no_tiny_stack, eopts.no_tap, $&mir_unit)
+    arm32_softfp := tgt_arch == target.ARCH_ARM32 && (no_sse || eff_chip == target.CHIP_ARMV5TE || link_phone)
+    lower_errors := lower.lower_typed_ex($&p, $&tp, tgt_os, tgt_arch, lower_all, is_debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, &wasm_roots, defer_rt_hooks, eopts.no_slice_reuse, eopts.no_sink_reuse, eopts.no_tiny_stack, eopts.no_tap, arm32_softfp, $&mir_unit)
     if lower_errors > 0 {
         println("error: " + str(lower_errors) + " construct(s) cannot be lowered yet")
         <<< 1
@@ -521,7 +521,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         // division by constants (BIN_MULH exists only in these backends),
         // XU_NO_IFCONV=1 if-conversion (likewise for MI_SELECT).
         opt64 := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64
-        opt_rv32 := tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB
+        opt_rv32 := tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32
         opt_r64_la := tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64
         is_wasm := tgt_arch == target.ARCH_WASM
         opt_scalar := opt64 || opt_rv32 || opt_r64_la || is_wasm
@@ -546,7 +546,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             has_fused_alu: tgt_spec.features.has_fused_alu,
             is_freestanding: is_freestanding,
             do_tail: opt_scalar && !eopts.no_tail,
-            do_inline: (opt64 || opt_r64_la || tgt_arch == target.ARCH_RISCV32 || is_wasm) && !eopts.no_inline,
+            do_inline: (opt64 || opt_r64_la || tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_ARM32 || is_wasm) && !eopts.no_inline,
             do_locals: !eopts.no_locals,
             do_gvn: opt_scalar && !eopts.no_gvn,
             do_sroa: opt_scalar && !eopts.no_sroa,
@@ -727,7 +727,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             _ := opt.opt_v128_scalarize($&mir_unit.fns[sfi])
         }
     }
-    pcc_opt_scalar := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 || tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_WASM
+    pcc_opt_scalar := tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 || tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32 || tgt_arch == target.ARCH_WASM
     if !driver_run_pcc_and_kernel_outputs(&mir_unit, &kernel_snaps, &eopts, size_cfg, use_ra && !eff_fast && pcc_opt_scalar) {
         << 1
     }
@@ -1100,6 +1100,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             codegen.patch_pending_strs_thumb($&cb, &thumb_literals)
             thumb_data_off = cb.len()
         }
+    } else if tgt_arch == target.ARCH_ARM32 {
+        arm32_emit_program(&mir_unit, &emit_order, $&cb, $&syms, $&relocs, $&line_rows, $&fn_rows, $&fn_byte_sizes, need_size_info, tgt_os, tgt_spec.chip, link_ui, link_phone, link_object, emit_object, uses_ffi, no_sse, boot_stack_bytes, $&thumb_ro_off, $&thumb_data_off)
     } else if tgt_arch == target.ARCH_XTENSA {
         if !emit_object {
             codegen.emit_xtensa_vectors($&cb)
@@ -1289,11 +1291,15 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         linux_elf_mach = obj.ELF_EM_RISCV
     } else if tgt_arch == target.ARCH_LOONG64 {
         linux_elf_mach = obj.ELF_EM_LOONGARCH
+    } else if tgt_arch == target.ARCH_ARM32 {
+        linux_elf_mach = obj.ELF_MACHINE_ARM32
     }
     $linux_interp := ""
     $linux_code_vaddr := 0
     if tgt_os == target.OS_LINUX && !link_object {
-        if uses_ffi {
+        if tgt_arch == target.ARCH_ARM32 {
+            linux_code_vaddr = arm32_linux_layout(cb.len(), uses_ffi, &eopts.elf_interp, no_sse || tgt_spec.chip == target.CHIP_ARMV5TE, $&syms, $&linux_interp)
+        } else if uses_ffi {
             linux_interp = eopts.elf_interp + ""
             if linux_interp.len == 0 { linux_interp = obj.elf_dyn_interp(linux_elf_mach) }
             dyn_lo := obj.elf_dyn_layout(cb.len(), linux_elf_mach, &linux_interp)
@@ -1427,6 +1433,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             bss_code_vaddr = codegen.XT_CODE_BASE
         } else if tgt_arch == target.ARCH_THUMB {
             bss_code_vaddr = 0
+        } else if tgt_arch == target.ARCH_ARM32 {
+            bss_code_vaddr = none_base
         } else if tgt_arch == target.ARCH_RISCV32 {
             bss_code_vaddr = obj.ELF32_RISCV_VIRT_CODE_BASE
         }
@@ -1434,7 +1442,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         // Keep relocation lookups indexed by the original section, even
         // when Thumb groups read-only globals with the literal pool.
         sec_bases.resize_zero(edata.secs.len)
-        if tgt_arch == target.ARCH_THUMB {
+        if tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32 {
             if thumb_ro_off == cb.len() {
                 cb.align_to(8, 0)
                 thumb_ro_off = cb.len()
@@ -1448,7 +1456,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
             thumb_data_off = cb.len()
         }
         for si in 0:edata.secs.len {
-            if tgt_arch == target.ARCH_THUMB && !edata.secs[si].writable { -> }
+            if (tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32) && !edata.secs[si].writable { -> }
             sec_bases[si] = emit_bare_section($&cb, $&syms, &edata, si, bss_code_vaddr)
         }
     }
@@ -1465,7 +1473,7 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                 if target_off < 0 {
                     println("unresolved symbol: " + dr.sym)
                     unresolved_count += 1
-                } else if tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_XTENSA {
+                } else if tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB || tgt_arch == target.ARCH_ARM32 || tgt_arch == target.ARCH_XTENSA {
                     cb.patch_u32_le(sec_bases[si] + dr.off, data_vaddr_base + target_off + dr.addend)
                 } else {
                     cb.patch_u64_le(sec_bases[si] + dr.off, data_vaddr_base + target_off + dr.addend)
@@ -1618,6 +1626,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
                     codegen.isel_fn_x64(mf, $&sec_cb, $&sec_syms, $&sec_relocs, $&sec_lines, $&win_unwinds, &sec_cfg)
                 } else if tgt_arch == target.ARCH_RISCV64 {
                     codegen.isel_fn_rv64(mf, $&sec_cb, $&sec_syms, $&sec_relocs, $&sec_lines, use_ra)
+                } else if tgt_arch == target.ARCH_ARM32 {
+                    codegen.isel_fn_arm32(mf, $&sec_cb, $&sec_syms, $&sec_relocs, $&sec_lines)
                 } else {
                     sec_cfg := codegen.EmitConfig{
                         opt: use_ra, fast_ra: false, pgo_map: false, no_sse: no_sse,
@@ -1699,14 +1709,21 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         $obj_dbg := obj.debug_sections_empty()
         if dwarf {
             $fp_reg := obj.DWARF_REG_ARM64_FP
+            $asz := 8
             if tgt_arch == target.ARCH_X64 { fp_reg = obj.DWARF_REG_X64_RBP }
             else if tgt_arch == target.ARCH_RISCV64 { fp_reg = obj.DWARF_REG_RISCV_FP }
+            else if tgt_arch == target.ARCH_ARM32 { fp_reg = obj.DWARF_REG_ARM32_FP  asz = 4 }
             di := collect_debug_info(&p, &tp, &mir_unit, &syms, &emit_order, &line_rows, &fn_rows, cb.len(), fp_reg)
-            obj_dbg = obj.encode_dwarf(&di, 0, cb.len())
+            obj_dbg = obj.encode_dwarf_addr_size(&di, 0, cb.len(), asz)
         }
         $esyms := collect_elf_syms(&mir_unit, &syms, true)
         esyms.text_align = text_max_align
-        obj_buf := obj.elf_write_relocatable_data_debug(&cb.bytes, elf_mach, &esyms, &edata, &object_imports, &obj_dbg)
+        $obj_buf := mc.code_buffer_new()
+        if tgt_arch == target.ARCH_ARM32 {
+            obj_buf = obj.elf32_write_baremetal_relocatable_debug(&cb.bytes, &esyms, &edata, &object_imports, &obj_dbg)
+        } else {
+            obj_buf = obj.elf_write_relocatable_data_debug(&cb.bytes, elf_mach, &esyms, &edata, &object_imports, &obj_dbg)
+        }
         if need_size_info && !emit_size_report_and_gate(size_cfg, target.target_name(target_code), obj_buf.len(), &fn_labels, &fn_byte_sizes, &attr_parents, &attr_reasons) {
             << 1
         }
@@ -1810,27 +1827,33 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         } else if tgt_os == target.OS_WINDOWS {
             code_vaddr = obj.PE_IMAGE_BASE + obj.PE_TEXT_RVA
         } else if tgt_os == target.OS_NONE {
-            if tgt_arch == target.ARCH_RISCV64 {
+            if tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_ARM32 {
                 code_vaddr = none_base
             } else {
                 code_vaddr = none_base + obj.elf_code_offset()
             }
         }
         $fp_reg := obj.DWARF_REG_ARM64_FP
+        $dbg_asz := 8
         if tgt_arch == target.ARCH_X64 {
             fp_reg = obj.DWARF_REG_X64_RBP
         } else if tgt_arch == target.ARCH_RISCV64 {
             fp_reg = obj.DWARF_REG_RISCV_FP
         } else if tgt_arch == target.ARCH_LOONG64 {
             fp_reg = obj.DWARF_REG_LOONG_FP
+        } else if tgt_arch == target.ARCH_ARM32 {
+            fp_reg = obj.DWARF_REG_ARM32_FP
+            dbg_asz = 4
         }
         di := collect_debug_info(&p, &tp, &mir_unit, &syms, &emit_order, &line_rows, &fn_rows, cb.len(), fp_reg)
-        dbg = obj.encode_dwarf(&di, code_vaddr, cb.len())
+        dbg = obj.encode_dwarf_addr_size(&di, code_vaddr, cb.len(), dbg_asz)
     }
 
     $bin_buf := mc.code_buffer_new()
     if tgt_os == target.OS_LINUX {
-        if uses_ffi {
+        if tgt_arch == target.ARCH_ARM32 {
+            bin_buf = arm32_write_linux_bin(&cb.bytes, entry_off, uses_ffi, &linux_interp, &dbg, no_sse || tgt_spec.chip == target.CHIP_ARMV5TE)
+        } else if uses_ffi {
             bin_buf = obj.elf_write_dynamic_executable_debug(&cb.bytes, linux_elf_mach, entry_off, linux_interp, &dbg)
         } else {
             bin_buf = obj.elf_write_linux_static_executable(&cb.bytes, linux_elf_mach, entry_off, &dbg)
@@ -1896,6 +1919,8 @@ fn build_program_core_opts(files &[]string, files_count int, out_file string, ta
         } else if tgt_arch == target.ARCH_THUMB {
             // MPS2 AN386: the image (vector table first) runs from address 0
             bin_buf = obj.elf32_write_thumb_image(&cb.bytes, entry_off, thumb_ro_off, thumb_data_off)
+        } else if tgt_arch == target.ARCH_ARM32 {
+            bin_buf = obj.elf32_write_baremetal_executable(&cb.bytes, entry_off, none_base, thumb_ro_off, thumb_data_off, 0, &dbg)
         } else {
             $esyms := obj.elf_syms_empty()
             if !eff_strip || dwarf || is_debug {

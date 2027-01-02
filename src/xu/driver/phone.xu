@@ -9,7 +9,7 @@
 
 fn phone_target(name &string) bool {
     value := name + ""
-    << value == "ios-arm64" || value == "ios-simulator-arm64" || value == "android-arm64"
+    << value == "ios-arm64" || value == "ios-simulator-arm64" || value == "android-arm64" || value == "android-arm32"
 }
 
 fn run_phone_build(source &string, target_name &string, output &string, bundle &string, profile &string, app_name &string, app_version &string, version_code &string, orientation &string, icon &string, force bool, internet bool) int {
@@ -45,9 +45,11 @@ fn phone_native_target(code int) string {
     name := env_get("XU_PHONE_NATIVE_TARGET")
     if name.len == 0 { << target.target_name(code) }
     $expected := target.OS_MACOS
+    $exp_arch := target.ARCH_ARM64
     if name == "android-arm64" { expected = target.OS_LINUX }
+    if name == "android-arm32" { expected = target.OS_LINUX  exp_arch = target.ARCH_ARM32 }
     if !phone_target(&name) || target.target_os(code) != expected ||
-        target.target_arch(code) != target.ARCH_ARM64 {
+        target.target_arch(code) != exp_arch {
         >> errors.new("Phone native target does not match the Xu instruction ABI")
     }
     << name
@@ -58,6 +60,7 @@ fn phone_native_flags(code int) int {
     if name == "ios-arm64" { << 1 }
     if name == "ios-simulator-arm64" { << 2 }
     if name == "android-arm64" { << 3 }
+    if name == "android-arm32" { << 4 }
     << 0
 }
 

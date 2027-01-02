@@ -498,5 +498,6 @@ fn cb_arch_name(arch int) string {
     if arch == 5 { << "loongarch64" }
     if arch == 6 { << "xtensa" }
     if arch == 7 { << "wasm" }
+    if arch == 8 { << "arm32" }
     << "arch" + str(arch)
 }

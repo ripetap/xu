@@ -940,6 +940,8 @@ fn host_stat_ex_decode(buf int, loong bool) HostStatEx {
         ino = rt_load(buf + 64, 8)
         atime_ns = rt_load(buf + 80, 8) * 1000000000 + rt_load(buf + 88, 4)
         mod_time_ns = rt_load(buf + 112, 8) * 1000000000 + rt_load(buf + 120, 4)
+    } else if host_linux() && arch_arm32() {
+        << host_stat_ex_decode_arm32(buf)
     } else if host_linux() {
         ino = rt_load(buf + 8, 8)
         size = rt_load(buf + 48, 8)
@@ -1314,7 +1316,8 @@ pub fn host_chtimes(path &string, atime_ns int, mtime_ns int) string {
     }
     $r := 0
     if host_linux() {
-        $ts := [4]int{asec, ansec, msec, mnsec}
+        $ts := [4]int{0, 0, 0, 0}
+        host_utimens_write(rt_addr($&ts), asec, ansec, msec, mnsec)
         r = rt_syscall(88, AT_FDCWD, zc, rt_addr($&ts), 0, 0, 0)
     } else {
         $tv := [4]int{asec, ansec / 1000, msec, mnsec / 1000}

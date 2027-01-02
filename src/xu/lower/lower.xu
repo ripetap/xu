@@ -132,6 +132,7 @@ struct Lw {
     temp_oids []int
     temp_scope_at []int
     elab_unwinds []ElabUnwind
+    arm32_softfp bool
 }
 
 fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
@@ -190,7 +191,8 @@ fn lw_new(name string, label string, fi int, tgt_os int, tgt_arch int) Lw {
         l_oid: []int{},
         temp_oids: []int{},
         temp_scope_at: []int{},
-        elab_unwinds: []ElabUnwind{}
+        elab_unwinds: []ElabUnwind{},
+        arm32_softfp: false
     }
 }
 
@@ -1514,7 +1516,7 @@ fn type_contains_raw_ptr(tp &types.TypedProgram, ty int, depth int) bool {
     << true
 }
 
-fn lower_fn_pass(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
+fn lower_fn_pass(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, tgt_arch int, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, no_slice_reuse bool, no_sink_reuse bool, no_tiny_stack bool, no_tap bool, arm32_softfp bool, core_lut $&CoreLut, errs $&[]int) mir.MFn {
     if !tp.fns[fi].body_checked {
         eprintln("internal error: lowering unchecked stdlib fn " + tp.fns[fi].label)
         errs.push(1)
@@ -1522,6 +1524,7 @@ fn lower_fn_pass(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, t
     }
     tp.use_fn(fi)
     $w := lw_new(tp.fns[fi].name, tp.fns[fi].label, fi, tgt_os, tgt_arch)
+    w.arm32_softfp = arm32_softfp
     w.no_slice_reuse = no_slice_reuse
     w.no_sink_reuse = no_sink_reuse
     w.no_tiny_stack = no_tiny_stack
@@ -1705,5 +1708,5 @@ fn lower_fn_pass(p $&ast.Program, tp $&types.TypedProgram, fi int, tgt_os int, t
 // all=true lowers every concrete function (diagnostics for coverage gaps).
 // debug: a debug build; main enables the runtime's memory checks.
 pub fn lower_typed(p $&ast.Program, tp $&types.TypedProgram, tgt_os int, tgt_arch int, all bool, debug bool, task_poll bool, affine_tile bool, tensor_fusion bool, tensor_fast_math bool, roots &[]int, out $&mir.Mir) int {
-    << lower_typed_ex(p, tp, tgt_os, tgt_arch, all, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, roots, false, false, false, false, false, out)
+    << lower_typed_ex(p, tp, tgt_os, tgt_arch, all, debug, task_poll, affine_tile, tensor_fusion, tensor_fast_math, roots, false, false, false, false, false, false, out)
 }

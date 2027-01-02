@@ -546,14 +546,15 @@ fn validate_mir_target_constraints(mir_unit &mir.Mir, tgt_arch int, no_sse bool)
     is_primary64 := tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64
     supports_select := is_primary64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 ||
                        tgt_arch == target.ARCH_RISCV32 || tgt_arch == target.ARCH_THUMB ||
-                       tgt_arch == target.ARCH_WASM
+                       tgt_arch == target.ARCH_ARM32 || tgt_arch == target.ARCH_WASM
     supports_madd := tgt_arch == target.ARCH_X64
     supports_mulh := is_primary64
     supports_v128 := (is_primary64 || tgt_arch == target.ARCH_WASM) && !no_sse
     supports_crypto := false
     supports_asm := tgt_arch != target.ARCH_WASM
     supports_ffi_thunks := tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 ||
-                           tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64
+                           tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_LOONG64 ||
+                           tgt_arch == target.ARCH_ARM32
     if mir_unit.ffi_thunks.len > 0 && !supports_ffi_thunks {
         eprintln("[target-constraint] arch=" + arch_name + " unsupported ffi_thunks (count=" + str(mir_unit.ffi_thunks.len) + ")")
         << false
@@ -590,7 +591,7 @@ fn validate_mir_target_constraints(mir_unit &mir.Mir, tgt_arch int, no_sse bool)
         }
     }
 
-    if no_sse && (tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64) {
+    if no_sse && (tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_ARM32) {
         for mfi in 0:mir_unit.fns.len {
             mf := &mir_unit.fns[mfi]
             for bi in 0:mf.blocks.len {
@@ -616,7 +617,7 @@ fn validate_mir_target_constraints(mir_unit &mir.Mir, tgt_arch int, no_sse bool)
         }
     }
 
-    if tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64 {
+    if tgt_arch == target.ARCH_X64 || tgt_arch == target.ARCH_ARM64 || tgt_arch == target.ARCH_RISCV64 || tgt_arch == target.ARCH_ARM32 {
         $irq_root := []string{}
         $irq_q := []int{}
         for mfi in 0:mir_unit.fns.len {
@@ -700,6 +701,8 @@ fn validate_mir_target_constraints(mir_unit &mir.Mir, tgt_arch int, no_sse bool)
                             bad_asm = codegen.rv32_validate_asm(asm_src)
                         } else if tgt_arch == target.ARCH_THUMB {
                             bad_asm = codegen.thumb_validate_asm(asm_src)
+                        } else if tgt_arch == target.ARCH_ARM32 {
+                            bad_asm = codegen.arm32_validate_asm(asm_src)
                         }
                         if bad_asm.len > 0 {
                             eprintln("xu build: unsupported inline asm instruction '" + bad_asm + "' in '" + mf.name + "'")

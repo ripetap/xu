@@ -31,7 +31,7 @@ struct XuPhoneGame {
     char **envp = nullptr;
     size_t stack_bytes = 0;
     bool running = false, done = false, stopping = false, suspended = false;
-    long result = 0;
+    int64_t result = 0;
     std::map<uintptr_t, size_t> mappings;
 };
 static thread_local XuPhoneGame *current;
@@ -102,7 +102,7 @@ extern "C" XU_EXPORT void *xu_phone_state() {
     if (!current->state) std::abort();
     return current->state;
 }
-extern "C" XU_EXPORT [[noreturn]] void xu_phone_finish(long result) {
+extern "C" XU_EXPORT [[noreturn]] void xu_phone_finish(int64_t result) {
     if (!current) std::abort();
     XuPhoneGame *game = current;
     game->result = result;
@@ -246,7 +246,7 @@ extern "C" XU_EXPORT int xu_phone_game_stop(XuPhoneGame *game) {
 }
 extern "C" XU_EXPORT long xu_phone_game_exit_status(const XuPhoneGame *game) {
     if (!owned(game)) return -1;
-    return game->result;
+    return (long)game->result;
 }
 extern "C" XU_EXPORT int xu_phone_game_destroy(XuPhoneGame *game) {
     if (!owned(game)) return XU_GAME_FAILED;
@@ -274,7 +274,7 @@ extern "C" XU_EXPORT long xu_phone_game_run_android(int (*pump)(void)) {
     android_pump_fn = nullptr;
     game->running = false;
     current = nullptr;
-    long result = game->result;
+    long result = (long)game->result;
     release_mappings(game);
     free_environ(game->envp);
     std::free(game->state);

@@ -100,7 +100,7 @@ fn cmd_doctor(args &[]string) int {
         }
     }
     println("Xu Phone Toolchain Doctor")
-    println("Targets: ios-arm64, ios-simulator-arm64, android-arm64 (android-x64: not yet supported; ARM64 phone runtime/codegen only)")
+    println("Targets: ios-arm64, ios-simulator-arm64, android-arm64, android-arm32 (android-x64: not yet supported)")
 
     $missing := 0
     compiler := find_sibling_compiler()
@@ -333,7 +333,7 @@ fn cmd_run(args &[]string) int {
         eprintln("xu phone run: " + err.msg())
         << 1
     }
-    android := cfg.target == "android-arm64"
+    android := cfg.target == "android-arm64" || cfg.target == "android-arm32"
     $sdk := ""
     if android {
         sdk = detect_android_sdk()

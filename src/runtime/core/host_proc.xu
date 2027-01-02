@@ -38,8 +38,9 @@ pub fn host_args(out int) {
     win_init_args()
     argc := gword(G_ARGC)
     argv := gword(G_ARGV)
+    ps := host_c_ptr_size()
     for i in 0:argc {
-        s := rt_load(argv + i * 8, 8)
+        s := host_c_ptr_load(argv + i * ps)
         host_push_string(out, s, host_strlen(s))
     }
 }
@@ -51,9 +52,10 @@ pub fn host_env_list(out int) {
     if mt { spin_lock(G_IO_LOCK) }
     envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     if envp != 0 {
+        ps := host_c_ptr_size()
         $i := 0
-        while rt_load(envp + i * 8, 8) != 0 {
-            s := rt_load(envp + i * 8, 8)
+        while host_c_ptr_load(envp + i * ps) != 0 {
+            s := host_c_ptr_load(envp + i * ps)
             host_push_string(out, s, host_strlen(s))
             i += 1
         }
@@ -71,9 +73,10 @@ fn host_env_find_unlocked(name int) int {
     np := desc_ptr(name)
     nl := desc_len(name)
     fold_case := host_win()
+    ps := host_c_ptr_size()
     $i := 0
-    while rt_load(envp + i * 8, 8) != 0 {
-        s := rt_load(envp + i * 8, 8)
+    while host_c_ptr_load(envp + i * ps) != 0 {
+        s := host_c_ptr_load(envp + i * ps)
         $j := 0
         while j < nl {
             $actual := rt_load(s + j, 1)
@@ -165,9 +168,10 @@ pub fn host_setenv(name &string, val &string) string {
     fold_case := host_win()
     $cnt := 0
     $match_idx := -1
+    ps := host_c_ptr_size()
     if envp != 0 {
-        while rt_load(envp + cnt * 8, 8) != 0 {
-            if match_idx < 0 && env_key_match(rt_load(envp + cnt * 8, 8), np, name.len, fold_case) {
+        while host_c_ptr_load(envp + cnt * ps) != 0 {
+            if match_idx < 0 && env_key_match(host_c_ptr_load(envp + cnt * ps), np, name.len, fold_case) {
                 match_idx = cnt
             }
             cnt += 1
@@ -180,31 +184,20 @@ pub fn host_setenv(name &string, val &string) string {
         mem_copy(ebuf + name.len + 1, vp, val.len)
     }
     rt_store(ebuf + name.len + 1 + val.len, 1, 0)
-    if match_idx >= 0 {
-        // Copy-on-write so lock-free envp readers never observe an in-place
-        // slot overwrite or freed table/entry buffer (bounded by setenv calls).
-        nenv := alloc((cnt + 1) * 8)
-        for i in 0:cnt {
-            if i == match_idx {
-                rt_store(nenv + i * 8, 8, ebuf)
-            } else {
-                rt_store(nenv + i * 8, 8, rt_load(envp + i * 8, 8))
-            }
+    $ncnt := cnt + 1
+    if match_idx >= 0 { ncnt = cnt }
+    nenv := alloc((ncnt + 1) * ps)
+    for i in 0:cnt {
+        if i == match_idx {
+            host_c_ptr_store(nenv + i * ps, ebuf)
+        } else {
+            host_c_ptr_store(nenv + i * ps, host_c_ptr_load(envp + i * ps))
         }
-        rt_store(nenv + cnt * 8, 8, 0)
-        atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
-        set_gword(G_ENVP_OWNED, 1)
-    } else {
-        ncnt := cnt + 1
-        nenv := alloc((ncnt + 1) * 8)
-        for i in 0:cnt {
-            rt_store(nenv + i * 8, 8, rt_load(envp + i * 8, 8))
-        }
-        rt_store(nenv + cnt * 8, 8, ebuf)
-        rt_store(nenv + ncnt * 8, 8, 0)
-        atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
-        set_gword(G_ENVP_OWNED, 1)
     }
+    if match_idx < 0 { host_c_ptr_store(nenv + cnt * ps, ebuf) }
+    host_c_ptr_store(nenv + ncnt * ps, 0)
+    atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
+    set_gword(G_ENVP_OWNED, 1)
     if host_win() {
         win_set_env_var(rt_addr(name), rt_addr(val), false)
     }
@@ -223,27 +216,24 @@ pub fn host_unsetenv(name &string) {
     envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     fold_case := host_win()
     if envp != 0 {
+        ps := host_c_ptr_size()
         $cnt := 0
         $keep := 0
-        while rt_load(envp + cnt * 8, 8) != 0 {
-            e := rt_load(envp + cnt * 8, 8)
-            if !env_key_match(e, np, name.len, fold_case) {
-                keep += 1
-            }
+        while host_c_ptr_load(envp + cnt * ps) != 0 {
+            if !env_key_match(host_c_ptr_load(envp + cnt * ps), np, name.len, fold_case) { keep += 1 }
             cnt += 1
         }
         if keep < cnt {
-            // Publish a new array so lock-free readers keep scanning the old one.
-            nenv := alloc((keep + 1) * 8)
+            nenv := alloc((keep + 1) * ps)
             $w := 0
             for r in 0:cnt {
-                e := rt_load(envp + r * 8, 8)
+                e := host_c_ptr_load(envp + r * ps)
                 if !env_key_match(e, np, name.len, fold_case) {
-                    rt_store(nenv + w * 8, 8, e)
+                    host_c_ptr_store(nenv + w * ps, e)
                     w += 1
                 }
             }
-            rt_store(nenv + w * 8, 8, 0)
+            host_c_ptr_store(nenv + w * ps, 0)
             atomic_store(c_ptr(rt_globals() + G_ENVP * 8), nenv)
             set_gword(G_ENVP_OWNED, 1)
         }
@@ -409,22 +399,13 @@ pub fn host_pagesize() int {
             buf := alloc(512)
             while ps == 0 {
                 r := host_read(fd, buf, 512)
-                if r < 16 { <- }
-                $i := 0
-                while i + 16 <= r {
-                    k := rt_load(buf + i, 8)
-                    v := rt_load(buf + i + 8, 8)
-                    if k == 0 {
-                        i = r
-                        <-
-                    }
-                    if k == 6 && v > 0 {
-                        ps = v
-                        <-
-                    }
-                    i += 16
+                if r < 8 { <- }
+                ap := host_auxv_pagesize(buf, r)
+                if ap != 0 {
+                    if ap > 0 { ps = ap }
+                    <-
                 }
-                if ps == 0 && r < 512 { <- }
+                if r < 512 { <- }
             }
             free(buf)
             host_close(fd)
@@ -470,8 +451,9 @@ pub fn host_now_ns() int {
     }
     if host_linux() {
         $ts := HostTimespec{sec: 0, nsec: 0}
-        rt_syscall(113, 1, rt_addr($&ts), 0, 0, 0, 0)
-        << ts.sec * 1000000000 + ts.nsec
+        tp := rt_addr($&ts)
+        rt_syscall(113, 1, tp, 0, 0, 0, 0)
+        << host_ts_sec(tp) * 1000000000 + host_ts_nsec(tp)
     }
     if os_code() == OS_MACOS {
         $ts := HostTimespec{sec: 0, nsec: 0}
@@ -589,8 +571,7 @@ fn host_sleep_os(ns int) {
     $tv := HostTimespec{sec: 0, nsec: 0}
     t := rt_addr($&tv)
     if host_linux() {
-        rt_store(t, 8, ns / 1000000000)
-        rt_store(t + 8, 8, ns % 1000000000)
+        host_ts_write(t, ns / 1000000000, ns % 1000000000)
         $r := rt_syscall(101, t, t, 0, 0, 0, 0)
         while r == 0 - EINTR {
             r = rt_syscall(101, t, t, 0, 0, 0, 0)
@@ -1602,16 +1583,17 @@ fn host_exec_run(path int, pathz int, blob int, bz int, redir int, cancel_ptr in
         }
         j += 1
     }
-    argv := alloc((nargs + 2) * 8)
+    ps := host_c_ptr_size()
+    argv := alloc((nargs + 2) * ps)
     if nargs == 0 {
-        rt_store(argv, 8, pathz)
+        host_c_ptr_store(argv, pathz)
     } else {
         $k := 0
         $s := start
         j = start
         while j < bl {
             if rt_load(bz + j, 1) == 0 {
-                rt_store(argv + k * 8, 8, bz + s)
+                host_c_ptr_store(argv + k * ps, bz + s)
                 k += 1
                 s = j + 1
             }
@@ -1842,31 +1824,32 @@ pub fn host_spawn_proc(path &string, args &[]string, dir &string, env &[]string,
     if dir.len > 0 {
         dirz = host_cstr(rt_addr(dir))
     }
+    ps := host_c_ptr_size()
     $nargs := args.len
     $argv := 0
     if nargs <= 0 {
-        argv = alloc(16)
-        rt_store(argv, 8, pathz)
-        rt_store(argv + 8, 8, 0)
+        argv = alloc(2 * ps)
+        host_c_ptr_store(argv, pathz)
+        host_c_ptr_store(argv + ps, 0)
     } else {
-        argv = alloc((nargs + 1) * 8)
+        argv = alloc((nargs + 1) * ps)
         for i in 0:nargs {
             s := args[i]
-            rt_store(argv + i * 8, 8, host_cstr(rt_addr(&s)))
+            host_c_ptr_store(argv + i * ps, host_cstr(rt_addr(&s)))
         }
-        rt_store(argv + nargs * 8, 8, 0)
+        host_c_ptr_store(argv + nargs * ps, 0)
     }
     $envp := atomic_load(c_ptr(rt_globals() + G_ENVP * 8))
     $env_alloc := 0
     $nenv := 0
     if has_env {
         nenv = env.len
-        env_alloc = alloc((nenv + 1) * 8)
+        env_alloc = alloc((nenv + 1) * ps)
         for i in 0:nenv {
             ev := env[i]
-            rt_store(env_alloc + i * 8, 8, host_cstr(rt_addr(&ev)))
+            host_c_ptr_store(env_alloc + i * ps, host_cstr(rt_addr(&ev)))
         }
-        rt_store(env_alloc + nenv * 8, 8, 0)
+        host_c_ptr_store(env_alloc + nenv * ps, 0)
         envp = env_alloc
     }
     pid := host_fork()

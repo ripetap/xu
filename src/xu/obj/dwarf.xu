@@ -21,6 +21,7 @@ pub const DWARF_REG_ARM64_FP = 29
 pub const DWARF_REG_X64_RBP = 6
 pub const DWARF_REG_RISCV_FP = 8
 pub const DWARF_REG_LOONG_FP = 22
+pub const DWARF_REG_ARM32_FP = 11
 
 const DWARF_LINE_OPCODE_LENS [12]int = [12]int{0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1}
 const DWARF_BASE_SIZES [6]int = [6]int{8, 1, 8, 1, 4, 4}
@@ -190,7 +191,11 @@ fn d_cstr_ref(buf $&[]u8, s &string) {
     d_w8(buf, 0)
 }
 
-fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, addresses $&[]int) []u8 {
+fn d_waddr(buf $&[]u8, v int, addr_size int) {
+    if addr_size == 4 { d_w32(buf, v) } else { d_w64(buf, v) }
+}
+
+fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, addr_size int, addresses $&[]int) []u8 {
     $header := []u8{}
     header.reserve(24 + files.len * 32)
     d_w8($&header, 1)
@@ -228,10 +233,10 @@ fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, a
         }
         if !have_addr || row.offset < cur_off {
             d_w8($&prog, 0)
-            d_w8($&prog, 9)
+            d_w8($&prog, 1 + addr_size)
             d_w8($&prog, 2)
             addresses.push(10 + header.len + prog.len)
-            d_w64($&prog, code_vaddr + row.offset)
+            d_waddr($&prog, code_vaddr + row.offset, addr_size)
             cur_off = row.offset
             have_addr = true
             delta := row.line - cur_line
@@ -276,10 +281,10 @@ fn d_encode_line(di &DebugInfo, files &[]string, code_vaddr int, code_len int, a
         }
     } else {
         d_w8($&prog, 0)
-        d_w8($&prog, 9)
+        d_w8($&prog, 1 + addr_size)
         d_w8($&prog, 2)
         addresses.push(10 + header.len + prog.len)
-        d_w64($&prog, code_vaddr + code_len)
+        d_waddr($&prog, code_vaddr + code_len, addr_size)
     }
     d_w8($&prog, 0)
     d_w8($&prog, 1)
@@ -302,7 +307,7 @@ fn d_patch_u32(buf $&[]u8, pos int, v int) {
     buf[pos + 3] = u8((v >> 24) & 255)
 }
 
-fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, ty_str int, custom_str int, total_locals int, total_fields int, addresses $&[]int, strings $&[]int) []u8 {
+fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, addr_size int, str_offs &[]int, ty_str int, custom_str int, total_locals int, total_fields int, addresses $&[]int, strings $&[]int) []u8 {
     total_tys := DWARF_TY_CUSTOM_BASE + di.structs.len + di.slices.len + di.arrays.len + di.ptrs.len
     $body := []u8{}
     body.reserve(256 + total_tys * 24 + total_fields * 16 + di.funcs.len * 32 + total_locals * 18)
@@ -311,15 +316,15 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
 
     d_w16($&body, 4)
     d_w32($&body, 0)
-    d_w8($&body, 8)
+    d_w8($&body, addr_size)
 
     d_w8($&body, 1)
     strings.push(4 + body.len)
     d_w32($&body, str_offs[0])
     addresses.push(4 + body.len)
-    d_w64($&body, code_vaddr)
+    d_waddr($&body, code_vaddr, addr_size)
     addresses.push(4 + body.len)
-    d_w64($&body, code_vaddr + code_len)
+    d_waddr($&body, code_vaddr + code_len, addr_size)
     d_w32($&body, 0)
     d_w16($&body, 2)
 
@@ -342,12 +347,12 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
     ty_off[DWARF_TY_PTR] = 4 + body.len
     d_w8($&body, 5)
     d_w32($&body, ty_off[DWARF_TY_INT])
-    d_w8($&body, 8)
+    d_w8($&body, addr_size)
 
     u8p := 4 + body.len
     d_w8($&body, 5)
     d_w32($&body, ty_off[DWARF_TY_U8])
-    d_w8($&body, 8)
+    d_w8($&body, addr_size)
     ty_off[DWARF_TY_STR] = 4 + body.len
     d_w8($&body, 6)
     strings.push(4 + body.len)
@@ -404,7 +409,7 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         ref_patch_pos.push(body.len)
         ref_patch_ty.push(di.slices[si].elem_ty)
         d_w32($&body, ty_off[DWARF_TY_INT])
-        d_w8($&body, 8)
+        d_w8($&body, addr_size)
 
         ty_off[next_tid] = 4 + body.len
         next_tid += 1
@@ -451,7 +456,7 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         ref_patch_pos.push(body.len)
         ref_patch_ty.push(di.ptrs[pi].target_ty)
         d_w32($&body, ty_off[DWARF_TY_INT])
-        d_w8($&body, 8)
+        d_w8($&body, addr_size)
     }
 
     $local_str := 1 + di.funcs.len
@@ -466,9 +471,9 @@ fn d_encode_info(di &DebugInfo, code_vaddr int, code_len int, str_offs &[]int, t
         strings.push(4 + body.len)
         d_w32($&body, str_offs[1 + i])
         addresses.push(4 + body.len)
-        d_w64($&body, code_vaddr + fn_row.start)
+        d_waddr($&body, code_vaddr + fn_row.start, addr_size)
         addresses.push(4 + body.len)
-        d_w64($&body, code_vaddr + fn_row.start + fn_row.size)
+        d_waddr($&body, code_vaddr + fn_row.start + fn_row.size, addr_size)
         d_uleb($&body, fn_row.file + 1)
         d_w32($&body, fn_row.line)
         d_w8($&body, 1)
@@ -555,6 +560,10 @@ fn d_encode_abbrev() []u8 {
 }
 
 pub fn encode_dwarf(di &DebugInfo, code_vaddr int, code_len int) DebugSections {
+    << encode_dwarf_addr_size(di, code_vaddr, code_len, 8)
+}
+
+pub fn encode_dwarf_addr_size(di &DebugInfo, code_vaddr int, code_len int, addr_size int) DebugSections {
     $files := []string{}
     if di.files.len > 0 {
         files.reserve(di.files.len)
@@ -626,8 +635,8 @@ pub fn encode_dwarf(di &DebugInfo, code_vaddr int, code_len int) DebugSections {
     $line_addresses := []int{}
     $info_addresses := []int{}
     $info_strings := []int{}
-    line := d_encode_line(di, &files, code_vaddr, code_len, $&line_addresses)
-    info := d_encode_info(di, code_vaddr, code_len, &offs, ty_str, custom_str, total_locals, total_fields, $&info_addresses, $&info_strings)
+    line := d_encode_line(di, &files, code_vaddr, code_len, addr_size, $&line_addresses)
+    info := d_encode_info(di, code_vaddr, code_len, addr_size, &offs, ty_str, custom_str, total_locals, total_fields, $&info_addresses, $&info_strings)
     << DebugSections{
         line: line,
         info: info,

@@ -79,8 +79,8 @@ fn load_standard_native(stdlib &string, name &string, code int, conflict bool, p
     arch := target.target_arch(code)
     if (os_code != target.OS_MACOS && os_code != target.OS_LINUX && os_code != target.OS_WINDOWS) ||
         (arch != target.ARCH_ARM64 && arch != target.ARCH_X64 &&
-         !(os_code == target.OS_LINUX && (arch == target.ARCH_RISCV64 || arch == target.ARCH_LOONG64))) {
-        >> errors.new("standard native source requires a supported 64-bit hosted target")
+         !(os_code == target.OS_LINUX && (arch == target.ARCH_RISCV64 || arch == target.ARCH_LOONG64 || arch == target.ARCH_ARM32))) {
+        >> errors.new("standard native source requires a supported hosted target")
     }
     temporary := os.mkdir_temp("", "xu-standard-native-*") >>>
     load_standard_native_in(&temporary, &dir, &spec, stdlib, name, code, program, unit) >>> (err) {

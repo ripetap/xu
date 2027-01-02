@@ -143,8 +143,8 @@ pub fn (c $&Checker) apply_target(target_code int) {
         c.env.mmio_lo = 0x3FF00000
         c.env.mmio_hi = 0x40400000
     }
-    // arch 0 (arm64), arch 1 (x64), arch 4 (riscv64) - full hardware MMIO address space
-    if arch == 0 || arch == 1 || arch == 4 {
+    // arch 0 (arm64), arch 1 (x64), arch 4 (riscv64), arch 8 (arm32) - full hardware MMIO address space
+    if arch == 0 || arch == 1 || arch == 4 || arch == 8 {
         c.env.allow_mmio = 1
         c.env.mmio_lo = 0
         c.env.mmio_hi = 9223372036854775807

@@ -862,7 +862,7 @@ struct StaticFnRes {
 }
 
 fn (c &Checker) static_is_64bit() bool {
-    << c.env.target_arch != 2 && c.env.target_arch != 3 && c.env.target_arch != 6 && c.env.target_arch != 7
+    << c.env.target_arch != 2 && c.env.target_arch != 3 && c.env.target_arch != 6 && c.env.target_arch != 7 && c.env.target_arch != 8
 }
 
 fn (c $&Checker) resolve_mod_path(p &ast.Program, recv int) string {
