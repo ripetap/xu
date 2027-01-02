@@ -720,6 +720,7 @@ fn emit_rv64_task_stubs(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc
     rv_ld(cb, RV_T1, RV_SP, 8)
     e32(cb, 0x14031073) // csrw sscratch, t1
     rv_ld(cb, RV_T1, RV_SP, 256)
+    e32(cb, 0xFFD37313) // andi t1, t1, -3 (guarantee SIE=0 during atomic trap epilogue)
     e32(cb, 0x10031073) // csrw sstatus, t1
     rv_ld(cb, 1, RV_SP, 0)
     for r in 3:32 {
