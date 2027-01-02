@@ -559,11 +559,23 @@ fn heap_carve_ex(n int, locked_mt bool) int {
         chunk = 16384
     } else if xu_target_os() == OS_NONE {
         chunk = 262144
-    } else if cur == 0 && host_win() && n <= 262144 {
-        chunk = 262144
+    } else if host_win() {
+        $wc := gword(G_WIN_HEAP_CHUNK)
+        if wc < 262144 {
+            wc = 262144
+        } else if wc < HEAP_CHUNK {
+            wc = wc * 2
+            if wc > HEAP_CHUNK { wc = HEAP_CHUNK }
+        }
+        while wc < HEAP_CHUNK && n > wc {
+            wc = wc * 2
+            if wc > HEAP_CHUNK { wc = HEAP_CHUNK }
+        }
+        set_gword(G_WIN_HEAP_CHUNK, wc)
+        chunk = wc
     }
     if n > chunk {
-        if xu_target_os() == OS_WASI {
+        if xu_target_os() == OS_WASI || host_win() {
             chunk = (n + 65535) / 65536 * 65536
         } else {
             chunk = (n + 16383) / 16384 * 16384

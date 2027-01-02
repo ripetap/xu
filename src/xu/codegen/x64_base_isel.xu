@@ -518,7 +518,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
             } else if opt && idx_mode[ii] == 7 {
                 zf_reg = -1
                 x64_emit_sbit_mask_rax(cb, f, &fr, &ra, idx_base[ii], idx_shift[ii], idx_off[ii], ins.a, $&rax_t)
-            } else if opt && k == mir.MI_BIN && ins.next < 0 && a64_is_icmp(ins.b) && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a && ins.a >= 0 && uses[ins.a] == 1 {
+            } else if opt && k == mir.MI_BIN && (ins.next < 0 || (bounds.len == 0 && ccmp.len == 0 && x64_feeds_branch_flags_ok(f, &fr, &ra, &idx_mode, &fp_ld_skip, &cmp_ld_skip, ii, ins.a))) && a64_is_icmp(ins.b) && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a && ins.a >= 0 && uses[ins.a] == 1 {
                 $pair_dir := 0
                 if idx_mode[ii] == 5 {
                     x64_emit_test_mode5(cb, idx_base[ii], idx_off[ii], idx_shift[ii])
@@ -579,6 +579,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                         last_cmp_d = blk_cmp_d[pb]
                     }
                 }
+                if ins.next >= 0 { last_cmp_kind = 0 }
                 zf_reg = -1
                 is_u_xbr := mir.mfn_sval_eq(f, ins.sym, "u")
                 if idx_mode[ii] != 5 && pair_dir == -1 {
@@ -587,7 +588,7 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                     fused = x64_cc_of_u(ins.b, is_u_xbr)
                 }
                 rax_t = -1
-            } else if opt && !no_sse && k == mir.MI_BIN && ins.next < 0 &&
+            } else if opt && !no_sse && k == mir.MI_BIN && (ins.next < 0 || (bounds.len == 0 && ccmp.len == 0 && x64_feeds_branch_flags_ok(f, &fr, &ra, &idx_mode, &fp_ld_skip, &cmp_ld_skip, ii, ins.a))) &&
                       ((ins.b >= mir.BIN_FLT && ins.b <= mir.BIN_FGE) || (ins.b >= mir.BIN_F32_LT && ins.b <= mir.BIN_F32_GE)) &&
                       f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a &&
                       ins.a >= 0 && uses[ins.a] == 1 {
@@ -636,6 +637,8 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                 }
                 sel_rem = uses[ins.a]
                 rax_t = -1
+            } else if opt && fused >= 0 && k == mir.MI_BIN && x64_emit_bin_keep_flags_lea(cb, f, &fr, &ra, &ins, $&rax_t, use_avx) {
+                zf_reg = -1
             } else if opt && k == mir.MI_BIN && ret_t >= 0 && ins.a == ret_t &&
                       (ins.b == mir.BIN_ADD || ins.b == mir.BIN_SUB) &&
                       a64_is_last_real(f, &idx_mode, ii) &&
@@ -643,10 +646,13 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                       x64_bin_ret_direct_rax(cb, f, &fr, &ra, &ins, $&rax_t) {
                 zf_reg = -1
                 ret_done = true
-            } else if opt && k == mir.MI_BIN && a64_is_icmp(ins.b) &&
-                      !(ins.next < 0 && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a) {
+            } else if opt && k == mir.MI_BIN && a64_is_icmp(ins.b) {
                 zf_reg = -1
-                x64_icmp_direct_rax_v44(cb, f, &fr, &ra, &ins, $&rax_t, $&zf_reg, use_avx)
+                icmp_cc := x64_icmp_direct_rax_v44(cb, f, &fr, &ra, &ins, $&rax_t, $&zf_reg, use_avx)
+                if icmp_cc >= 0 && f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a &&
+                   (ins.next < 0 || (bounds.len == 0 && ccmp.len == 0 && x64_feeds_branch_flags_ok_ex(f, &fr, &ra, &idx_mode, &fp_ld_skip, &cmp_ld_skip, ii, ins.a, true))) {
+                    fused = icmp_cc
+                }
             } else if opt && k == mir.MI_BIN && x64_bin_direct_rax_v43_skip(cb, f, &fr, &ra, &ins, $&rax_t, $&zf_reg, $&rcx_t, use_avx, use_bmi2, ii < dead_spill.len && dead_spill[ii] && sel_rem == 0) {
             } else if k == mir.MI_NOP {
             } else if k == mir.MI_LOAD_LOCAL {
@@ -1051,8 +1057,9 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                 } else if opt && ins.b >= mir.BIN_FADD && ins.b <= mir.BIN_FGE {
                     x64_fbin_direct_ex(cb, f, &fr, &ra, &ins, use_avx, $&strs, $&str_aligns, fpool_ok)
                     rax_t = -1
-                    if !no_sse && ins.next < 0 && ins.b >= mir.BIN_FLT && ins.b <= mir.BIN_FGE &&
-                       f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a {
+                    if !no_sse && ins.b >= mir.BIN_FLT && ins.b <= mir.BIN_FGE &&
+                       f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a &&
+                       (ins.next < 0 || (bounds.len == 0 && ccmp.len == 0 && x64_feeds_branch_flags_ok_ex(f, &fr, &ra, &idx_mode, &fp_ld_skip, &cmp_ld_skip, ii, ins.a, true))) {
                         if ins.b == mir.BIN_FLT || ins.b == mir.BIN_FGT {
                             fused = CC_A
                         } else {
@@ -1062,8 +1069,9 @@ pub fn isel_fn_x64_base_v3_fp(f &mir.MFn, out_cb $&mc.CodeBuffer, syms $&mc.Symb
                 } else if opt && !no_sse && ins.b >= mir.BIN_F32_ADD && ins.b <= mir.BIN_F32_GE {
                     x64_f32bin_direct_ex(cb, f, &fr, &ra, &ins, use_avx, $&strs, $&str_aligns, fpool_ok)
                     rax_t = -1
-                    if ins.next < 0 && ins.b >= mir.BIN_F32_LT && ins.b <= mir.BIN_F32_GE &&
-                       f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a {
+                    if ins.b >= mir.BIN_F32_LT && ins.b <= mir.BIN_F32_GE &&
+                       f.blocks[bi].tkind == mir.TKIND_BRANCH && f.blocks[bi].ta == ins.a &&
+                       (ins.next < 0 || (bounds.len == 0 && ccmp.len == 0 && x64_feeds_branch_flags_ok_ex(f, &fr, &ra, &idx_mode, &fp_ld_skip, &cmp_ld_skip, ii, ins.a, true))) {
                         if ins.b == mir.BIN_F32_LT || ins.b == mir.BIN_F32_GT {
                             fused = CC_A
                         } else {

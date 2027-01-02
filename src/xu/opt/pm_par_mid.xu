@@ -24,6 +24,7 @@ const PM_STAGE_POST_PART1A = 12
 const PM_STAGE_POST_PART1B = 13
 const PM_STAGE_MID_INFER_PUSH_LEN = 14
 const PM_STAGE_FAST = 15
+const PM_STAGE_MID_PC_INL_CLEANUP = 21
 
 struct ParStageItem {
     fi int
@@ -103,6 +104,17 @@ fn pm_par_stage_dispatch(
         item.extra_bss = eb
     } else if st == PM_STAGE_MID_INFER_PUSH_LEN {
         pm_mid_infer_push_len_fn(&batch.cfg, $&item.mf, fold_w, gvn_w, ps)
+    } else if st == PM_STAGE_MID_PC_INL_CLEANUP {
+        _ := pm_ps_b(ps, PS_ADDR, opt_addr($&item.mf))
+        if batch.cfg.do_locals { _ := pm_ps_b(ps, PS_LOCALS, opt_locals($&item.mf)) }
+        _ := pm_ps_b(ps, PS_DSE_BLOCK_STORES, opt_dse_block_stores($&item.mf))
+        pm_par_fold_gvn(&batch.cfg, $&item.mf, fold_w, gvn_w, true, ps)
+        if pm_ps_b(ps, PS_PINGPONG_LOOP_FIXED_SLICE, opt_pingpong_loop_fixed_slice($&item.mf)) {
+            pm_par_fold_ptr_offs(&batch.cfg, $&item.mf, ps)
+            _ := pm_ps_b(ps, PS_DSE_BLOCK_STORES, opt_dse_block_stores($&item.mf))
+            pm_par_fold_gvn(&batch.cfg, $&item.mf, fold_w, gvn_w, true, ps)
+            pm_par_licm_and_promote_tv(&batch.cfg, $&item.mf, fold_w, gvn_w, licm_w, tv_failed, ps)
+        }
     } else if st == PM_STAGE_FAST {
         opt_fold_with($&item.mf, fold_w)  pm_ps_u_add(ps, PS_FOLD, 1, 0)
         simplify_cfg($&item.mf)

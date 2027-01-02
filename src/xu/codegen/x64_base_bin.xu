@@ -1085,3 +1085,161 @@ fn codegen_is_serial_fp_fma(f &mir.MFn, bi int, ra &RaInfo, uses &[]int, ins &mi
     }
     << carry_t == acc_v && (up_steps + down_steps) >= 1
 }
+
+// Returns true iff operand `v` cannot materialize integer 0 via `xor r32, r32` (which clobbers RFLAGS).
+fn x64_op_no_xor_zero(f &mir.MFn, fr &A64Frame, ra &RaInfo, v int) bool {
+    if v <= -2 {
+        ci := 0 - v - 2
+        << ci < f.consts.len && f.consts[ci] != 0
+    }
+    if v >= 0 && v < fr.temp_off.len && v < ra.remat_const.len {
+        rc := ra.remat_const[v]
+        if rc >= 0 {
+            << rc < f.consts.len && f.consts[rc] != 0
+        }
+        << true
+    }
+    << false
+}
+
+fn x64_bin_gpr_ready_no_xor(f &mir.MFn, fr &A64Frame, ra &RaInfo, v int) bool {
+    << v >= 0 && v < fr.temp_off.len && x64_freg(fr, ra, v) < 0 &&
+       x64_op_no_xor_zero(f, fr, ra, v) &&
+       (x64_vreg(fr, ra, v) >= 0 || x64_is_spilled_temp(fr, ra, v) || ra_is_remat(ra, v))
+}
+
+fn x64_can_bin_keep_flags_lea(f &mir.MFn, fr &A64Frame, ra &RaInfo, ins &mir.MInstr) bool {
+    if ins.kind != mir.MI_BIN { << false }
+    op := ins.b
+    if op != mir.BIN_ADD && op != mir.BIN_SUB { << false }
+    if mir.mfn_sval_eq(f, ins.sym, "u32") { << false }
+    if ins.a < 0 || ins.a >= fr.temp_off.len || x64_freg(fr, ra, ins.a) >= 0 { << false }
+    $lhs := ins.c
+    $rhs := ins.d
+    if op == mir.BIN_ADD && lhs <= -2 && rhs > -2 {
+        lhs = ins.d
+        rhs = ins.c
+    }
+    if !x64_bin_gpr_ready_no_xor(f, fr, ra, lhs) { << false }
+    $ok_r := []bool{}
+    ok_r.push(false)
+    imm := x64_imm32(f, rhs, $&ok_r)
+    if ok_r[0] {
+        << op == mir.BIN_ADD || imm > -2147483648
+    }
+    << op == mir.BIN_ADD && x64_bin_gpr_ready_no_xor(f, fr, ra, rhs) && x64_vreg(fr, ra, rhs) != X_RSP
+}
+
+fn x64_emit_bin_keep_flags_lea(
+    cb $&mc.CodeBuffer,
+    f &mir.MFn,
+    fr &A64Frame,
+    ra &RaInfo,
+    ins &mir.MInstr,
+    rax_t $&int,
+    use_avx bool
+) bool {
+    if !x64_can_bin_keep_flags_lea(f, fr, ra, ins) { << false }
+    op := ins.b
+    $lhs := ins.c
+    $rhs := ins.d
+    if op == mir.BIN_ADD && lhs <= -2 && rhs > -2 {
+        lhs = ins.d
+        rhs = ins.c
+    }
+    $ok_r := []bool{}
+    ok_r.push(false)
+    imm := x64_imm32(f, rhs, $&ok_r)
+    $rd := x64_vreg(fr, ra, ins.a)
+    if rd < 0 { rd = X_RAX }
+    if ok_r[0] {
+        rs := x64_src_rax(cb, f, fr, ra, lhs, X_RAX, rax_t)
+        if rd == X_RAX { *rax_t = -1 }
+        $disp := imm
+        if op == mir.BIN_SUB { disp = 0 - imm }
+        if disp == 0 {
+            if rd != rs { x64_mov(cb, rd, rs) }
+        } else {
+            x64_lea(cb, rd, rs, disp)
+        }
+        x64_set_temp_rax_ex(cb, fr, ra, ins.a, rd, rax_t, use_avx)
+        << true
+    }
+    rl := x64_src_rax(cb, f, fr, ra, lhs, X_RAX, rax_t)
+    rr := x64_src_rax(cb, f, fr, ra, rhs, X_RCX, rax_t)
+    if rd == X_RAX { *rax_t = -1 }
+    x64_lea_sib(cb, rd, rl, rr, 0, 0)
+    x64_set_temp_rax_ex(cb, fr, ra, ins.a, rd, rax_t, use_avx)
+    << true
+}
+
+// Returns true iff every instruction after compare `ii` up to the block terminator
+// preserves all six x86-64 RFLAGS bits and neither overwrites `cond_t` nor consumes it
+// unless `allow_read_cond` is true.
+fn x64_feeds_branch_flags_ok_ex(
+    f &mir.MFn,
+    fr &A64Frame,
+    ra &RaInfo,
+    idx_mode &[]int,
+    fp_ld_skip &[]bool,
+    cmp_ld_skip &[]bool,
+    ii int,
+    cond_t int,
+    allow_read_cond bool
+) bool {
+    $ni := f.instrs[ii].next
+    while ni >= 0 {
+        nins := &f.instrs[ni]
+        if (ni < fp_ld_skip.len && fp_ld_skip[ni]) || (ni < cmp_ld_skip.len && cmp_ld_skip[ni]) {
+            if nins.a == cond_t { << false }
+            ni = nins.next
+            ->
+        }
+        if ni < idx_mode.len && idx_mode[ni] != 0 {
+            if idx_mode[ni] == 1 && nins.a != cond_t {
+                ni = nins.next
+                ->
+            }
+            << false
+        }
+        nk := nins.kind
+        if nk == mir.MI_NOP {
+            ni = nins.next
+        } else if nk == mir.MI_LOAD_LOCAL && nins.a != cond_t {
+            ni = nins.next
+        } else if nk == mir.MI_ADDR && nins.a != cond_t {
+            ni = nins.next
+        } else if nk == mir.MI_STORE_LOCAL && (allow_read_cond || nins.b != cond_t) && nins.d != 16 &&
+                  x64_freg(fr, ra, nins.b) < 0 &&
+                  nins.a >= 0 && nins.a < ra.local_reg.len && ra.local_reg[nins.a] < 32 &&
+                  x64_op_no_xor_zero(f, fr, ra, nins.b) {
+            ni = nins.next
+        } else if nk == mir.MI_COPY && nins.a != cond_t && (allow_read_cond || nins.b != cond_t) &&
+                  !(nins.a >= 0 && nins.a < f.temps_nslots.len && f.temps_nslots[nins.a] == 2) &&
+                  !(nins.b >= 0 && nins.b < f.temps_nslots.len && f.temps_nslots[nins.b] == 2) &&
+                  x64_freg(fr, ra, nins.a) < 0 && x64_freg(fr, ra, nins.b) < 0 &&
+                  x64_op_no_xor_zero(f, fr, ra, nins.b) {
+            ni = nins.next
+        } else if nk == mir.MI_BIN && nins.a != cond_t &&
+                  (allow_read_cond || (nins.c != cond_t && nins.d != cond_t)) &&
+                  x64_can_bin_keep_flags_lea(f, fr, ra, nins) {
+            ni = nins.next
+        } else {
+            << false
+        }
+    }
+    << true
+}
+
+fn x64_feeds_branch_flags_ok(
+    f &mir.MFn,
+    fr &A64Frame,
+    ra &RaInfo,
+    idx_mode &[]int,
+    fp_ld_skip &[]bool,
+    cmp_ld_skip &[]bool,
+    ii int,
+    cond_t int
+) bool {
+    << x64_feeds_branch_flags_ok_ex(f, fr, ra, idx_mode, fp_ld_skip, cmp_ld_skip, ii, cond_t, false)
+}

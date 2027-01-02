@@ -93,7 +93,8 @@ const G_FFI_LIBS = 109
 const G_FFI_LIBS_CNT = 110
 const G_TZ_CACHE = 111
 const G_TZ_CACHE_CNT = 112
-// Words 113..115 reserved/free.
+// Words 113..115 reserved/free; word 113 stores progressive Windows heap chunk size.
+const G_WIN_HEAP_CHUNK = 113
 const G_X509_CACHE = 116
 const G_X509_CACHE_LEN = 117
 const G_SLAB_TAIL = 118

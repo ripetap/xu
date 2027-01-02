@@ -915,9 +915,14 @@ fn nssf_analyze_fn(
                 if cins.kind == mir.MI_BIN && cins.b == mir.BIN_GE && mir.mfn_sval_eq(f, cins.sym, "u") {
                     lt_t := opt_peel_copy(f, &info.ndef, &info.def_ii, cins.d)
                     idx_t := opt_peel_copy(f, &info.ndef, &info.def_ii, cins.c)
+                    $k_ub := 0
                     if idx_t >= 0 && lt_t >= 0 && lt_t < nt && len_fk[lt_t] >= 0 {
                         info.bchk_t.push(idx_t)
                         info.bchk_fk.push(len_fk[lt_t])
+                        info.bchk_inb.push(f.blocks[bi].tc)
+                    } else if idx_t >= 0 && opt_peeled_const_val(f, &info.ndef, &info.def_ii, cins.d, $&k_ub) && k_ub > 0 && k_ub <= 2147483647 {
+                        info.bchk_t.push(idx_t)
+                        info.bchk_fk.push(-1 - k_ub)
                         info.bchk_inb.push(f.blocks[bi].tc)
                     }
                 } else if cins.kind == mir.MI_BIN && cins.b == mir.BIN_OR {
@@ -937,10 +942,19 @@ fn nssf_analyze_fn(
                             idx1 := opt_peel_copy(f, &info.ndef, &info.def_ii, lins.c)
                             idx2 := opt_peel_copy(f, &info.ndef, &info.def_ii, rins.c)
                             lt_t := opt_peel_copy(f, &info.ndef, &info.def_ii, rins.d)
-                            if idx1 >= 0 && idx1 == idx2 && lt_t >= 0 && lt_t < nt && len_fk[lt_t] >= 0 {
-                                info.bchk_t.push(idx1)
-                                info.bchk_fk.push(len_fk[lt_t])
-                                info.bchk_inb.push(f.blocks[bi].tc)
+                            if idx1 >= 0 && idx1 == idx2 &&
+                               (mir.mfn_sval_len(f, lins.sym) == 0 || mir.mfn_sval_eq(f, lins.sym, "bounds")) &&
+                               (mir.mfn_sval_len(f, rins.sym) == 0 || mir.mfn_sval_eq(f, rins.sym, "bounds")) {
+                                $k_ub2 := 0
+                                if lt_t >= 0 && lt_t < nt && len_fk[lt_t] >= 0 {
+                                    info.bchk_t.push(idx1)
+                                    info.bchk_fk.push(len_fk[lt_t])
+                                    info.bchk_inb.push(f.blocks[bi].tc)
+                                } else if opt_peeled_const_val(f, &info.ndef, &info.def_ii, rins.d, $&k_ub2) && k_ub2 > 0 && k_ub2 <= 2147483647 {
+                                    info.bchk_t.push(idx1)
+                                    info.bchk_fk.push(-1 - k_ub2)
+                                    info.bchk_inb.push(f.blocks[bi].tc)
+                                }
                             }
                         }
                     }

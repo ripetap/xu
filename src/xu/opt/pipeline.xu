@@ -515,8 +515,8 @@ pub fn pm_run_pre_inline(
             if fn_cacheable[cfi] { has_cache_fns = true  <- }
         }
         if pm.cfg.do_gvn && (did_inline || fn_cache_hits > 0 || has_cache_fns) {
-            gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s1)
             pm_invalidate_par_gvn_pool(pm)
+            gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s1)
             for sfi in 0:mir_unit.fns.len {
                 if sfi < fn_cacheable.len && fn_cacheable[sfi] && !(sfi < fn_hit.len && fn_hit[sfi]) && sfi < fn_gvn_s1.len {
                     s1 := gvn_extract_fn_summary(&pm.gvn_w, &mir_unit.fns[sfi].label)
@@ -631,8 +631,8 @@ pub fn pm_run_mid_pipeline(
     }
     pt0 = pm_pt_t0(&pt)
     if pm.cfg.opt64 && pm.cfg.do_clone_elide {
-        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s2)
         pm_invalidate_par_gvn_pool(pm)
+        gvn_summarize_call_effects_cached($&pm.gvn_w, mir_unit, inl_skip_entries, fn_gvn_s2)
         for sfi in 0:mir_unit.fns.len {
             if sfi < fn_cacheable.len && fn_cacheable[sfi] && !(sfi < fn_hit.len && fn_hit[sfi]) && sfi < fn_gvn_s2.len {
                 fn_gvn_s2[sfi] = gvn_extract_fn_summary(&pm.gvn_w, &mir_unit.fns[sfi].label)
@@ -670,37 +670,85 @@ pub fn pm_run_mid_pipeline(
     if pm.cfg.opt64 && pm.cfg.do_push_coalesce {
         has_unz_pc := pm.cfg.do_zero_alloc && opt_unit_has_alloc_unzeroed(mir_unit)
         $pc_no_trig := []bool{}
+        $pc_changed := []bool{}
         pc_no_trig.reserve(mir_unit.fns.len)
+        pc_changed.reserve(mir_unit.fns.len)
         for pfi in 0:mir_unit.fns.len {
             pc_no_trig.push((pfi < inl_skip_entries.len && inl_skip_entries[pfi]) || (pfi < fn_in_cache_closure.len && fn_in_cache_closure[pfi]))
+            pc_changed.push(false)
         }
-        pc_shrank_callee := pm_run_mid_stage_par(pm, mir_unit, fn_hit, 4, has_unz_pc, false, &pc_no_trig)
+        _ := pm_run_mid_stage_par_hits(pm, mir_unit, fn_hit, 4, has_unz_pc, false, &pc_no_trig, $&pc_changed)
+        $pc_shrank_callee := false
+        for pfi in 0:mir_unit.fns.len {
+            if pc_changed[pfi] && mir_unit.fns[pfi].label != "_xu_main" && !pc_no_trig[pfi] {
+                pc_shrank_callee = true
+                <-
+            }
+        }
         if pc_shrank_callee && pm.cfg.do_inline {
+            nfn_pc := mir_unit.fns.len
+            $pc_li := mir.label_index_new(nfn_pc)
+            $rev_head := []int{}
+            $pc_can_change := []bool{}
+            $pc_q := []int{}
+            for pfi in 0:nfn_pc {
+                pc_li.put(&mir_unit.fns[pfi].label, pfi)
+                rev_head.push(-1)
+                cc := pc_changed[pfi]
+                pc_can_change.push(cc)
+                if cc { pc_q.push(pfi) }
+            }
+            $rev_caller := []int{}
+            $rev_next := []int{}
+            for pfi in 0:nfn_pc {
+                pf := &mir_unit.fns[pfi]
+                if pf.is_extern || pf.blocks.len == 0 { -> }
+                for pii in 0:pf.instrs.len {
+                    pins := &pf.instrs[pii]
+                    if pins.kind == mir.MI_CALL {
+                        cgi := pc_li.get(mir.mfn_sval_ref(pf, pins.sym))
+                        if cgi >= 0 {
+                            rev_caller.push(pfi)
+                            rev_next.push(rev_head[cgi])
+                            rev_head[cgi] = rev_caller.len - 1
+                        }
+                    }
+                }
+            }
+            $pc_qh := 0
+            while pc_qh < pc_q.len {
+                callee_fi := pc_q[pc_qh]
+                pc_qh += 1
+                $ei := rev_head[callee_fi]
+                while ei >= 0 {
+                    caller_fi := rev_caller[ei]
+                    if !pc_can_change[caller_fi] {
+                        pc_can_change[caller_fi] = true
+                        pc_q.push(caller_fi)
+                    }
+                    ei = rev_next[ei]
+                }
+            }
             $pc_skip_callers := []bool{}
-            pc_skip_callers.reserve(mir_unit.fns.len)
-            for pfi in 0:mir_unit.fns.len {
-                pc_skip_callers.push((pfi < fn_hit.len && fn_hit[pfi]) || (pfi < fn_in_cache_closure.len && fn_in_cache_closure[pfi]))
+            pc_skip_callers.reserve(nfn_pc)
+            for pfi in 0:nfn_pc {
+                pc_skip_callers.push((pfi < fn_hit.len && fn_hit[pfi]) || (pfi < fn_in_cache_closure.len && fn_in_cache_closure[pfi]) || !pc_can_change[pfi])
             }
             $pc_inl_ch := []int{}
             $pc_inl_sp := []int{}
             pc_ti := opt_inline_typed_cached_peel_arch(mir_unit, inl_skip_entries, fn_cacheable, fn_in_cache_closure, &pc_skip_callers, $&pc_inl_ch, $&pc_inl_sp, pm.cfg.inline_loops, pm.cfg.opt_size, !pm.cfg.is_x64)
             pm_ps_u_add($&pm.stats, PS_INLINE_TYPED, mir_unit.fns.len, pc_ti)
             if pc_ti > 0 {
+                $pc_el := []int{}
                 for fi in 0:mir_unit.fns.len {
                     if fi < fn_hit.len && fn_hit[fi] { -> }
                     if fi < pc_inl_ch.len && pc_inl_ch[fi] > 0 {
-                        _ := pm_ps_b($&pm.stats, PS_ADDR, opt_addr($&mir_unit.fns[fi]))
-                        if pm.cfg.do_locals { _ := pm_ps_b($&pm.stats, PS_LOCALS, opt_locals($&mir_unit.fns[fi])) }
-                        _ := pm_ps_b($&pm.stats, PS_DSE_BLOCK_STORES, opt_dse_block_stores($&mir_unit.fns[fi]))
-                        pm_fold_gvn(pm, $&mir_unit.fns[fi], true)
-                        if pm_ps_b($&pm.stats, PS_PINGPONG_LOOP_FIXED_SLICE, opt_pingpong_loop_fixed_slice($&mir_unit.fns[fi])) {
-                            pm_fold_ptr_offs(pm, $&mir_unit.fns[fi])
-                            _ := pm_ps_b($&pm.stats, PS_DSE_BLOCK_STORES, opt_dse_block_stores($&mir_unit.fns[fi]))
-                            pm_fold_gvn(pm, $&mir_unit.fns[fi], true)
-                            pm_licm_and_promote(pm, $&mir_unit.fns[fi])
-                        }
+                        pc_el.push(fi)
                     }
                 }
+                $no_i_pc := []int{}
+                $no_b_pc := []bool{}
+                _ := pm_par_run_stage(pm, mir_unit, &pc_el, &no_i_pc, &no_b_pc, PM_STAGE_MID_PC_INL_CLEANUP, false, false, false, false, true, false, true)
             }
         }
     }
@@ -1072,11 +1120,6 @@ fn pm_mid_stage_wants_fn(stage int, f &mir.MFn, infl bool) bool {
         << false
     }
     if stage == 4 {
-        for l in f.nparams:f.locals.len {
-            if l < f.locals_nslots.len && f.locals_nslots[l] == 3 {
-                << true
-            }
-        }
         if f.blocks.len >= 2 {
             for ii in 0:f.instrs.len {
                 if f.instrs[ii].kind == mir.MI_CALL && mir.mfn_sval_eq(f, f.instrs[ii].sym, rtabi.RT_SLICE_PUSH) {
@@ -1146,9 +1189,7 @@ fn pm_mid_stage_fn(
                 _ := pm_ps_b(ps, PS_LOCALS, opt_locals(f))
             }
             pm_par_fold_gvn(cfg, f, fold_w, gvn_w, true, ps)
-            if f.label != "_xu_main" && !in_flag {
-                *out_flag = true
-            }
+            *out_flag = true
         }
     } else if stage == 5 {
         if pm_ps_b(ps, PS_SWITCH_LUT, opt_switch_lut_with(f, ifc_w)) {
@@ -1166,6 +1207,20 @@ fn pm_run_mid_stage_par(
     flag_b bool,
     in_flags &[]bool
 ) bool {
+    $empty_hit := []bool{}
+    << pm_run_mid_stage_par_hits(pm, mir_unit, fn_hit, stage, flag_a, flag_b, in_flags, $&empty_hit)
+}
+
+fn pm_run_mid_stage_par_hits(
+    pm $&PassManager,
+    mir_unit $&mir.Mir,
+    fn_hit &[]bool,
+    stage int,
+    flag_a bool,
+    flag_b bool,
+    in_flags &[]bool,
+    out_hit $&[]bool
+) bool {
     $eligible := []int{}
     $in_flags_e := []bool{}
     $tot_instrs := 0
@@ -1180,7 +1235,7 @@ fn pm_run_mid_stage_par(
     }
     $extra_ok := eligible.len >= 8 && tot_instrs >= 4096 && (stage != 5 || tot_instrs >= 16384)
     $no_in_i := []int{}
-    << pm_par_run_stage(pm, mir_unit, &eligible, &no_in_i, &in_flags_e, PM_STAGE_MID_BASE + stage, flag_a, flag_b, false, false, stage != 5, false, extra_ok)
+    << pm_par_run_stage_ex(pm, mir_unit, &eligible, &no_in_i, &in_flags_e, PM_STAGE_MID_BASE + stage, flag_a, flag_b, false, false, stage != 5, false, extra_ok, out_hit)
 }
 
 fn pm_par_pick_workers(mir_unit &mir.Mir, eligible &[]int, jobs int) int {

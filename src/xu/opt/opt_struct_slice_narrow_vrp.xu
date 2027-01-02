@@ -1144,6 +1144,12 @@ fn nssf_single_store_loc_info(f &mir.MFn, loc int, out_bi $&int, out_val $&int) 
     << false
 }
 
+fn nssf_bchk_ub(fk int, field_max_len &[]int) int {
+    if fk >= 0 && fk < field_max_len.len { << field_max_len[fk] }
+    if fk <= -2 { << -1 - fk }
+    << 0
+}
+
 fn nssf_bchk_licensed_interval(
     f &mir.MFn,
     info &NssfFnInfo,
@@ -1155,12 +1161,12 @@ fn nssf_bchk_licensed_interval(
 ) bool {
     for bci in 0:info.bchk_t.len {
         if info.bchk_t[bci] == op {
-            fk := info.bchk_fk[bci]
+            ub := nssf_bchk_ub(info.bchk_fk[bci], field_max_len)
             in_b := info.bchk_inb[bci]
-            if fk >= 0 && fk < field_max_len.len && field_max_len[fk] > 0 &&
+            if ub > 0 &&
                (info.dt.dominates(in_b, bi) || (nssf_blk_checks_idx(f, info, bi, op, in_b) && nssf_blk_is_call_free(f, bi))) {
                 *out_lo = 0
-                *out_hi = field_max_len[fk] - 1
+                *out_hi = ub - 1
                 << true
             }
         }
@@ -1176,9 +1182,9 @@ fn nssf_bchk_licensed_interval(
                 st_p := opt_peel_copy(f, &info.ndef, &info.def_ii, st_val)
                 for bci in 0:info.bchk_t.len {
                     ct := info.bchk_t[bci]
-                    fk := info.bchk_fk[bci]
+                    ub2 := nssf_bchk_ub(info.bchk_fk[bci], field_max_len)
                     in_b := info.bchk_inb[bci]
-                    if fk >= 0 && fk < field_max_len.len && field_max_len[fk] > 0 {
+                    if ub2 > 0 {
                         $same_loc := ct == st_p
                         if !same_loc && ct >= 0 && ct < info.ndef.len && info.ndef[ct] == 1 && info.def_ii[ct] >= 0 {
                             _r48_idx_5 := info.def_ii[ct]
@@ -1190,7 +1196,7 @@ fn nssf_bchk_licensed_interval(
                         if same_loc &&
                            (info.dt.dominates(in_b, bi) || (nssf_blk_checks_idx(f, info, bi, ct, in_b) && nssf_blk_is_call_free(f, bi))) {
                             *out_lo = 0
-                            *out_hi = field_max_len[fk] - 1
+                            *out_hi = ub2 - 1
                             << true
                         }
                     }
