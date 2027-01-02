@@ -1077,7 +1077,7 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
         $is_loop_hdr_c := []bool{}
         for _ in 0:nb { is_loop_hdr_c.push(false) }
         for li in 0:loops.len { is_loop_hdr_c[loops[li].header] = true }
-        $high_p := 10
+        $high_p := 12
         if is_arm64 { high_p = 18 }
 
         for oi in 0:loop_ord.len {
@@ -1124,7 +1124,7 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                 succs := ras_block_succs(f, b)
                 for si in 0:succs.len {
                     s := succs[si]
-                    if s >= 0 && s < nb && !lp.body[s] && !blk_noreturn[s] {
+                    if s >= 0 && s < nb && !lp.body[s] {
                         if exit_b < 0 {
                             exit_b = s
                         } else if exit_b != s {
@@ -1136,29 +1136,6 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                 if multi_exit { <- }
             }
             if multi_exit || exit_b <= 0 || !reach[exit_b] || is_loop_hdr_c[exit_b] || blk_noreturn[exit_b] { -> }
-            $pre_b := -1
-            if blk_depth[exit_b] == 0 {
-                $pre_ok := true
-                for pbi in 0:nb {
-                    if !reach[pbi] || lp.body[pbi] { -> }
-                    ps := ras_block_succs(f, pbi)
-                    for psi in 0:ps.len {
-                        s := ps[psi]
-                        if s == lp.header {
-                            if pre_b >= 0 && pre_b != pbi { pre_ok = false  <- }
-                            pre_b = pbi
-                        } else if s >= 0 && s < nb && lp.body[s] {
-                            pre_ok = false
-                            <-
-                        }
-                    }
-                    if !pre_ok { <- }
-                }
-                if !pre_ok || pre_b < 0 || blk_depth[pre_b] != 0 || blk_noreturn[pre_b] ||
-                   (f.blocks[pre_b].tkind != mir.TKIND_JUMP && f.blocks[pre_b].tkind != mir.TKIND_BRANCH) {
-                    pre_b = -1
-                }
-            }
             $all_preds_in_lp := true
             $pi := pred_head[exit_b]
             while pi >= 0 {
@@ -1169,11 +1146,7 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                 }
                 pi = pred_next[pi]
             }
-            if !all_preds_in_lp {
-                if pre_b < 0 { -> }
-                if ras_dt_c.nb != f.blocks.len { ras_dt_c = dom_tree_build(f) }
-                if !ras_dominates(&ras_dt_c, pre_b, exit_b, &reach) { -> }
-            }
+            if !all_preds_in_lp { -> }
 
             for t in 0:orig_nt { in_uses[t] = 0 }
             for bi in 0:lp.blocks.len {
@@ -1253,7 +1226,6 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                 }
             }
 
-            if !all_preds_in_lp && pre_b < 0 { -> }
             $cands := []int{}
             $cands_u := []int{}
             eb_base := exit_b * words
@@ -1263,7 +1235,6 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                 if !ras_bit_get(&live_in, eb_base, gi) { -> }
                 if ras_dt_c.nb != f.blocks.len { ras_dt_c = dom_tree_build(f) }
                 if !ras_dominates(&ras_dt_c, def_blk[t], lp.header, &reach) { -> }
-                if !all_preds_in_lp && !ras_dominates(&ras_dt_c, def_blk[t], pre_b, &reach) { -> }
                 $post_u := 0
                 for di in 0:dq.len {
                     db := dq[di]
@@ -1280,13 +1251,9 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
                         post_u += 1
                     }
                 }
-                if post_u >= 2 || (post_u >= 1 && pre_b >= 0) {
-                    $score := post_u
-                    if def_blk[t] >= 0 && def_blk[t] < blk_depth.len && blk_depth[def_blk[t]] > 0 {
-                        score += 4
-                    }
+                if post_u >= 2 {
                     cands.push(t)
-                    cands_u.push(score)
+                    cands_u.push(post_u)
                 }
             }
             if cands.len == 0 { -> }
@@ -1307,44 +1274,18 @@ pub fn opt_ra_split(f $&mir.MFn, is_arm64 bool) bool {
             for ci in 0:cap {
                 t := cands[ci]
                 t_post := mir.alloc_temp(f)
-                if t < f.temps.len && t_post < f.temps.len {
-                    f.temps[t_post] = f.temps[t]
+                $ins := mir.minstr_new(mir.MI_COPY)
+                ins.a = t_post
+                ins.b = t
+                ins.line = f.blocks[exit_b].line
+                ins.next = f.blocks[exit_b].head
+                copy_ii := f.instrs.len
+                f.instrs.push(ins)
+                f.blocks[exit_b].head = copy_ii
+                if f.blocks[exit_b].tail < 0 {
+                    f.blocks[exit_b].tail = copy_ii
                 }
-                if pre_b >= 0 && t < f.temps.len && f.temps[t] >= 0 {
-                    lv := lc_new_local(f, f.temps[t], ".lb")
-                    $st := mir.minstr_new(mir.MI_STORE_LOCAL)
-                    st.a = lv
-                    st.b = t
-                    st.c = 0
-                    st.line = f.blocks[pre_b].line
-                    _ := mir.emit_to_bb(f, pre_b, st)
-                    $ld := mir.minstr_new(mir.MI_LOAD_LOCAL)
-                    ld.a = t_post
-                    ld.b = lv
-                    ld.c = 0
-                    ld.line = f.blocks[exit_b].line
-                    ld.next = f.blocks[exit_b].head
-                    ld_ii := f.instrs.len
-                    f.instrs.push(ld)
-                    f.blocks[exit_b].head = ld_ii
-                    if f.blocks[exit_b].tail < 0 {
-                        f.blocks[exit_b].tail = ld_ii
-                    }
-                    ras_replace_in_block(f, exit_b, ld_ii, false, t, t_post)
-                } else {
-                    $ins := mir.minstr_new(mir.MI_COPY)
-                    ins.a = t_post
-                    ins.b = t
-                    ins.line = f.blocks[exit_b].line
-                    ins.next = f.blocks[exit_b].head
-                    copy_ii := f.instrs.len
-                    f.instrs.push(ins)
-                    f.blocks[exit_b].head = copy_ii
-                    if f.blocks[exit_b].tail < 0 {
-                        f.blocks[exit_b].tail = copy_ii
-                    }
-                    ras_replace_in_block(f, exit_b, copy_ii, false, t, t_post)
-                }
+                ras_replace_in_block(f, exit_b, copy_ii, false, t, t_post)
                 for di in 0:d_blks.len {
                     ras_replace_in_block(f, d_blks[di], -1, false, t, t_post)
                 }
