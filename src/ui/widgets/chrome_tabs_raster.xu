@@ -1,0 +1,427 @@
+@ui/widgets
+
+#math
+
+// Direct ARGB (0xAARRGGBB) framebuffer renderers for unified XUUI chrome tab strips
+// and delayed tooltip containers. Zero #os dependency so hosted SwRaster, HiDPI
+// scaling (dpr = 1/2/3), and freestanding XUOS Ring-3 VMOs share one exact style.
+
+pub const CHROME_TAB_DEFAULT_RADIUS = 7
+pub const TOOLTIP_DEFAULT_DELAY_MS = i64(450)
+pub const TOOLTIP_DEFAULT_RADIUS = 6
+
+pub struct ChromeTabPalette {
+    pub dark bool
+    pub track_bg int
+    pub active_bg int
+    pub hover_bg int
+    pub active_border_rgb int
+    pub divider_rgb int
+    pub border_rgb int
+    pub accent_rgb int
+    pub fg_rgb int
+    pub muted_rgb int
+}
+
+pub struct TooltipHoverTracker {
+    pub active_key int
+    pub enter_ms i64
+    pub delay_ms i64
+}
+
+fn ct_blend_rgb(fg int, bg int, alpha int) int {
+    a := wc_clamp_i(alpha, 0, 255)
+    inv := 255 - a
+    r := (((fg >> 16) & 255) * a + ((bg >> 16) & 255) * inv + 127) / 255
+    g := (((fg >> 8) & 255) * a + ((bg >> 8) & 255) * inv + 127) / 255
+    b := ((fg & 255) * a + (bg & 255) * inv + 127) / 255
+    << (r << 16) | (g << 8) | b
+}
+
+pub fn chrome_tab_palette(
+    dark bool,
+    track_bg int,
+    active_bg int,
+    border_rgb int,
+    accent_rgb int,
+    fg_rgb int,
+    muted_rgb int
+) ChromeTabPalette {
+    hover_bg := ct_blend_rgb(fg_rgb, track_bg, 18)
+    $act_bdr := border_rgb
+    if dark { act_bdr = ct_blend_rgb(fg_rgb, border_rgb, 26) }
+    div_rgb := ct_blend_rgb(border_rgb, track_bg, 145)
+    << ChromeTabPalette{
+        dark: dark,
+        track_bg: track_bg,
+        active_bg: active_bg,
+        hover_bg: hover_bg,
+        active_border_rgb: act_bdr,
+        divider_rgb: div_rgb,
+        border_rgb: border_rgb,
+        accent_rgb: accent_rgb,
+        fg_rgb: fg_rgb,
+        muted_rgb: muted_rgb
+    }
+}
+
+fn ct_fill_rrect_clipped_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    rgb int,
+    alpha int,
+    cx0 int,
+    cy0 int,
+    cx1 int,
+    cy1 int
+) {
+    if w <= 0 || h <= 0 || alpha <= 0 { << }
+    $r := rad
+    if r > w / 2 { r = w / 2 }
+    if r > h / 2 { r = h / 2 }
+    if r < 0 { r = 0 }
+    x0 := wc_clamp_i(x, wc_clamp_i(cx0, 0, fb_w), fb_w)
+    y0 := wc_clamp_i(y, wc_clamp_i(cy0, 0, fb_h), fb_h)
+    x1 := wc_clamp_i(x + w, 0, wc_clamp_i(cx1, 0, fb_w))
+    y1 := wc_clamp_i(y + h, 0, wc_clamp_i(cy1, 0, fb_h))
+    if x1 <= x0 || y1 <= y0 { << }
+    $py := y0
+    while py < y1 {
+        $px := x0
+        while px < x1 {
+            cov := wc_ssaa_corner_cov(px, py, x, y, w, h, r, 15)
+            if cov >= 16 {
+                wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, alpha)
+            } else if cov > 0 {
+                wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, (alpha * cov + 8) / 16)
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn ct_stroke_rrect_clipped_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    stroke_w int,
+    rgb int,
+    alpha int,
+    cx0 int,
+    cy0 int,
+    cx1 int,
+    cy1 int
+) {
+    if w <= 2 || h <= 2 || stroke_w <= 0 || alpha <= 0 { << }
+    $r := rad
+    if r > w / 2 { r = w / 2 }
+    if r > h / 2 { r = h / 2 }
+    if r < 0 { r = 0 }
+    ix := x + stroke_w
+    iy := y + stroke_w
+    iw := w - stroke_w * 2
+    ih := h - stroke_w * 2
+    $ir := r - stroke_w
+    if ir < 0 { ir = 0 }
+    x0 := wc_clamp_i(x, wc_clamp_i(cx0, 0, fb_w), fb_w)
+    y0 := wc_clamp_i(y, wc_clamp_i(cy0, 0, fb_h), fb_h)
+    x1 := wc_clamp_i(x + w, 0, wc_clamp_i(cx1, 0, fb_w))
+    y1 := wc_clamp_i(y + h, 0, wc_clamp_i(cy1, 0, fb_h))
+    if x1 <= x0 || y1 <= y0 { << }
+    $py := y0
+    while py < y1 {
+        $px := x0
+        while px < x1 {
+            ocov := wc_ssaa_corner_cov(px, py, x, y, w, h, r, 15)
+            if ocov > 0 {
+                $icov := 0
+                if iw > 0 && ih > 0 && px >= ix && px < ix + iw && py >= iy && py < iy + ih {
+                    icov = wc_ssaa_corner_cov(px, py, ix, iy, iw, ih, ir, 15)
+                }
+                ring := ocov - icov
+                if ring > 0 {
+                    wc_blend_px_ptr(base, fb_w, fb_h, stride, px, py, rgb, (alpha * ring + 8) / 16)
+                }
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+pub fn paint_chrome_tab_item_clipped_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    active bool,
+    hovered bool,
+    drop_target bool,
+    pal &ChromeTabPalette,
+    cx0 int,
+    cy0 int,
+    cx1 int,
+    cy1 int
+) {
+    if w <= 0 || h <= 0 { << }
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    px := x * sc
+    py := y * sc
+    pw := w * sc
+    ph := h * sc
+    pr := wc_clamp_i(rad, 0, 12) * sc
+    pcx0 := cx0 * sc
+    pcy0 := cy0 * sc
+    pcx1 := cx1 * sc
+    pcy1 := cy1 * sc
+    if drop_target {
+        dbg := ct_blend_rgb(pal.accent_rgb, pal.track_bg, 72)
+        ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, dbg, 240, pcx0, pcy0, pcx1, pcy1)
+        ct_stroke_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, sc, pal.accent_rgb, 235, pcx0, pcy0, pcx1, pcy1)
+        <<
+    }
+    if active {
+        ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, pal.active_bg, 255, pcx0, pcy0, pcx1, pcy1)
+        ct_stroke_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, sc, pal.active_border_rgb, 225, pcx0, pcy0, pcx1, pcy1)
+        $ind_inset := 10
+        if w < 28 { ind_inset = wc_clamp_i(w / 4, 2, 10) }
+        ind_w := w - ind_inset * 2
+        if ind_w >= 4 {
+            ct_fill_rrect_clipped_ptr(
+                base, fb_w, fb_h, stride,
+                (x + ind_inset) * sc, (y + h - 3) * sc, ind_w * sc, 2 * sc, sc,
+                pal.accent_rgb, 245, pcx0, pcy0, pcx1, pcy1
+            )
+        }
+        <<
+    }
+    if hovered {
+        ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, pal.hover_bg, 225, pcx0, pcy0, pcx1, pcy1)
+    }
+}
+
+pub fn paint_chrome_tab_item_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    active bool,
+    hovered bool,
+    drop_target bool,
+    pal &ChromeTabPalette
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    paint_chrome_tab_item_clipped_argb_ptr(
+        base, fb_w, fb_h, stride, sc, x, y, w, h, rad, active, hovered, drop_target, pal,
+        x, y, x + w, y + h
+    )
+}
+
+pub fn paint_chrome_tab_item_argb(
+    pixels $&[]u32,
+    fb_w int,
+    fb_h int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    active bool,
+    hovered bool,
+    drop_target bool,
+    pal &ChromeTabPalette
+) {
+    if fb_w <= 0 || fb_h <= 0 || pixels.len < fb_w * fb_h { << }
+    unsafe {
+        base := (&pixels[0]) as *raw u32
+        paint_chrome_tab_item_argb_ptr(base, fb_w, fb_h, fb_w, 1, x, y, w, h, rad, active, hovered, drop_target, pal)
+    }
+}
+
+pub fn paint_chrome_tab_divider_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    x int,
+    cy int,
+    h int,
+    pal &ChromeTabPalette
+) {
+    if h <= 0 { << }
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    px := x * sc
+    ph := h * sc
+    py := cy * sc - ph / 2
+    ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, sc, ph, 0, pal.divider_rgb, 170, 0, 0, fb_w, fb_h)
+}
+
+pub fn paint_chrome_tab_close_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    cx int,
+    cy int,
+    show_glyph bool,
+    close_hov bool,
+    dirty_dot bool,
+    pal &ChromeTabPalette
+) {
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    if dirty_dot && !close_hov {
+        wc_fill_circle_ptr(base, fb_w, fb_h, stride, cx * sc, cy * sc, 3 * sc, pal.accent_rgb, 255)
+        <<
+    }
+    if !show_glyph && !close_hov { << }
+    if close_hov {
+        pill_bg := ct_blend_rgb(pal.fg_rgb, pal.active_bg, 28)
+        ct_fill_rrect_clipped_ptr(
+            base, fb_w, fb_h, stride,
+            (cx - 9) * sc, (cy - 9) * sc, 18 * sc, 18 * sc, 4 * sc,
+            pill_bg, 235, 0, 0, fb_w, fb_h
+        )
+    }
+    $col := pal.muted_rgb
+    if close_hov { col = pal.fg_rgb }
+    fcx := f64(cx * sc)
+    fcy := f64(cy * sc)
+    r := 3.0 * f64(sc)
+    lw := 1.35 * f64(sc)
+    wc_draw_seg_ptr(base, fb_w, fb_h, stride, fcx - r, fcy - r, fcx + r, fcy + r, lw, col, 240)
+    wc_draw_seg_ptr(base, fb_w, fb_h, stride, fcx + r, fcy - r, fcx - r, fcy + r, lw, col, 240)
+}
+
+pub fn paint_chrome_tab_plus_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    x int,
+    y int,
+    size int,
+    hovered bool,
+    pal &ChromeTabPalette
+) {
+    if size <= 0 { << }
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    if hovered {
+        ct_fill_rrect_clipped_ptr(
+            base, fb_w, fb_h, stride,
+            x * sc, y * sc, size * sc, size * sc, 6 * sc,
+            pal.hover_bg, 230, 0, 0, fb_w, fb_h
+        )
+    }
+    $col := pal.muted_rgb
+    if hovered { col = pal.fg_rgb }
+    fcx := (f64(x) + f64(size) * 0.5) * f64(sc)
+    fcy := (f64(y) + f64(size) * 0.5) * f64(sc)
+    r := 4.0 * f64(sc)
+    lw := 1.4 * f64(sc)
+    wc_draw_seg_ptr(base, fb_w, fb_h, stride, fcx - r, fcy, fcx + r, fcy, lw, col, 242)
+    wc_draw_seg_ptr(base, fb_w, fb_h, stride, fcx, fcy - r, fcx, fcy + r, lw, col, 242)
+}
+
+pub fn tooltip_hover_tracker_new(delay_ms i64) TooltipHoverTracker {
+    $d := delay_ms
+    if d < i64(0) { d = i64(0) }
+    << TooltipHoverTracker{active_key: -1, enter_ms: i64(0), delay_ms: d}
+}
+
+pub fn (t $&TooltipHoverTracker) reset() {
+    t.active_key = -1
+    t.enter_ms = i64(0)
+}
+
+pub fn (t $&TooltipHoverTracker) should_show(key int, now_ms i64) bool {
+    if key < 0 {
+        t.active_key = -1
+        t.enter_ms = i64(0)
+        << false
+    }
+    if key != t.active_key {
+        t.active_key = key
+        t.enter_ms = now_ms
+        << t.delay_ms <= i64(0)
+    }
+    << now_ms - t.enter_ms >= t.delay_ms
+}
+
+pub fn paint_tooltip_box_argb_ptr(
+    base *raw u32,
+    fb_w int,
+    fb_h int,
+    stride int,
+    dpr int,
+    x int,
+    y int,
+    w int,
+    h int,
+    dark bool,
+    bg_rgb int,
+    border_rgb int
+) {
+    if w <= 0 || h <= 0 { << }
+    $sc := dpr
+    if sc < 1 { sc = 1 }
+    $bg := bg_rgb
+    if bg < 0 {
+        if dark { bg = 0x181A22 } else { bg = 0xFFFFFF }
+    }
+    $bdr := border_rgb
+    if bdr < 0 {
+        if dark { bdr = 0x2E323F } else { bdr = 0xCBD5E1 }
+    }
+    px := x * sc
+    py := y * sc
+    pw := w * sc
+    ph := h * sc
+    pr := TOOLTIP_DEFAULT_RADIUS * sc
+    $sh_a1 := 24
+    $sh_a2 := 38
+    $sh_a3 := 52
+    if !dark {
+        sh_a1 = 10
+        sh_a2 = 16
+        sh_a3 = 22
+    }
+    ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px - 3 * sc, py - sc, pw + 6 * sc, ph + 6 * sc, pr + 3 * sc, 0x000000, sh_a1, 0, 0, fb_w, fb_h)
+    ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px - 2 * sc, py, pw + 4 * sc, ph + 4 * sc, pr + 2 * sc, 0x000000, sh_a2, 0, 0, fb_w, fb_h)
+    ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px - sc, py + sc, pw + 2 * sc, ph + 2 * sc, pr + sc, 0x000000, sh_a3, 0, 0, fb_w, fb_h)
+    ct_fill_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, bg, 248, 0, 0, fb_w, fb_h)
+    ct_stroke_rrect_clipped_ptr(base, fb_w, fb_h, stride, px, py, pw, ph, pr, sc, bdr, 235, 0, 0, fb_w, fb_h)
+}

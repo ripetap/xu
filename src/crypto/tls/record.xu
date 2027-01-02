@@ -145,6 +145,20 @@ fn io_write(c $&Conn, data string) int {
         p := $&c.pc
         << p.write(data) >>>
     }
+    if c.kind == 2 {
+        $done := 0
+        while done < data.len {
+            rem := data[done:data.len]
+            wfn := c.cc.write_fn
+            wrote := wfn(&rem)
+            if wrote <= 0 {
+                c.peer_closed = true
+                >> errors.new("tls: write failed")
+            }
+            done = done + wrote
+        }
+        << done
+    }
     n := $&c.nc
     << n.write(&data) >>> (err) {
         c.peer_closed = true
@@ -158,6 +172,23 @@ fn io_read_n(c $&Conn, n int) string {
     }
     if c.kind == 1 {
         << c.pc.read()
+    }
+    if c.kind == 2 {
+        while c.cc_rx_buf.len < n {
+            need := n - c.cc_rx_buf.len
+            $want := need
+            if want < 4096 { want = 4096 }
+            rfn := c.cc.read_fn
+            chunk := rfn(want)
+            if chunk.len <= 0 {
+                c.peer_closed = true
+                >> errors.new("EOF")
+            }
+            c.cc_rx_buf = c.cc_rx_buf + chunk
+        }
+        out := c.cc_rx_buf[0:n]
+        c.cc_rx_buf = c.cc_rx_buf[n:c.cc_rx_buf.len]
+        << out
     }
     $out := io.buffer()
     $got := 0

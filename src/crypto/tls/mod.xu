@@ -73,10 +73,18 @@ pub struct Dialer {
     pub config Config
 }
 
+pub struct CustomConn {
+    pub read_fn fn(int) string
+    pub write_fn fn(&string) int
+    pub close_fn fn() int
+}
+
 pub struct Conn {
     kind int
     nc net.Conn
     pc net.PipeConn
+    cc CustomConn
+    cc_rx_buf string
     pub server_name string
     pub handshake_complete bool
     pub cipher_suite int
@@ -274,11 +282,27 @@ fn server_name_for(config &Config, addr string) string {
     << host_of(addr)
 }
 
+fn default_custom_read(max_n int) string {
+    _ := max_n
+    << ""
+}
+
+fn default_custom_write(data &string) int {
+    _ := data
+    << -1
+}
+
+fn default_custom_close() int {
+    << 0
+}
+
 fn empty_conn() Conn {
     << Conn{
         kind: 0,
         nc: net.closed_conn(),
         pc: net.PipeConn{w: chan string{cap: 1}, r: chan string{cap: 1}, closed: 1},
+        cc: CustomConn{read_fn: default_custom_read, write_fn: default_custom_write, close_fn: default_custom_close},
+        cc_rx_buf: "",
         server_name: "",
         handshake_complete: false,
         cipher_suite: 0,
@@ -344,6 +368,15 @@ pub fn client_pipe(c net.PipeConn, config &Config) Conn {
     t.kind = 1
     t.pc = c
     t.server_name = sn
+    handshake_client($&t, config) >>>
+    << t
+}
+
+pub fn client_custom(io CustomConn, config &Config) Conn {
+    $t := empty_conn()
+    t.kind = 2
+    t.cc = io
+    t.server_name = config.server_name
     handshake_client($&t, config) >>>
     << t
 }
@@ -747,6 +780,11 @@ pub fn (c $&Conn) write_str(data string) int {
 pub fn (c $&Conn) close() int {
     if c.kind == 1 {
         << 0
+    }
+    if c.kind == 2 {
+        c.peer_closed = true
+        cfn := c.cc.close_fn
+        << cfn()
     }
     nc_ref := &c.nc
     if !nc_ref.is_closed() {
