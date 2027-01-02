@@ -928,3 +928,160 @@ fn x64_relax_fn_jumps(cb $&mc.CodeBuffer, syms $&mc.SymbolTable, relocs $&[]mc.R
         }
     }
 }
+
+fn codegen_find_def_in_blk(f &mir.MFn, bi int, stop_ii int, t int) int {
+    if t < 0 { << -1 }
+    $p := f.blocks[bi].head
+    $found := -1
+    while p >= 0 && p != stop_ii {
+        pins := &f.instrs[p]
+        if mir.fold_defines(pins.kind) && pins.a == t {
+            found = p
+        }
+        p = pins.next
+    }
+    << found
+}
+
+fn codegen_addr_no_gather_in_blk(f &mir.MFn, bi int, stop_ii int, addr_t int, depth int) bool {
+    if addr_t < 0 { << true }
+    aii := codegen_find_def_in_blk(f, bi, stop_ii, addr_t)
+    if aii < 0 { << true }
+    if depth >= 4 { << false }
+    ains := &f.instrs[aii]
+    if ains.kind == mir.MI_LOAD_LOCAL || ains.kind == mir.MI_ADDR {
+        << true
+    }
+    if ains.kind == mir.MI_COPY {
+        << codegen_addr_no_gather_in_blk(f, bi, aii, ains.b, depth + 1)
+    }
+    if ains.kind == mir.MI_BIN &&
+       (ains.b == mir.BIN_ADD || ains.b == mir.BIN_SUB || ains.b == mir.BIN_OR || ains.b == mir.BIN_SHL) {
+        << codegen_addr_no_gather_in_blk(f, bi, aii, ains.c, depth + 1) &&
+           codegen_addr_no_gather_in_blk(f, bi, aii, ains.d, depth + 1)
+    }
+    << false
+}
+
+fn codegen_fmul_input_direct(f &mir.MFn, bi int, stop_ii int, t int) bool {
+    $cur := t
+    $lim := stop_ii
+    for _ in 0:3 {
+        if cur < 0 { << true }
+        dii := codegen_find_def_in_blk(f, bi, lim, cur)
+        if dii < 0 { << true }
+        dins := &f.instrs[dii]
+        if dins.kind == mir.MI_LOAD_LOCAL { << true }
+        if dins.kind == mir.MI_COPY {
+            cur = dins.b
+            lim = dii
+            ->
+        }
+        if dins.kind == mir.MI_LOAD_PTR {
+            << codegen_addr_no_gather_in_blk(f, bi, dii, dins.b, 0)
+        }
+        << false
+    }
+    << false
+}
+
+// Return true when a scalar FP `mul` + `add`/`sub` pair belongs to a multi-step (>= 2 lanes)
+// loop-carried local FP accumulator recurrence (`acc = acc ± a * b`) inside a tight 1- or 2-block
+// inner loop, and both `mul` operands are direct/invariant values (no intra-block indirect gather
+// `A[B[i]]` or chained FP arithmetic). Unfusing moves `mul` off the recurrence critical path while
+// keeping vector FMAs, Horner polynomials, 1-lane loops, straight-line sums, and gathers fused.
+fn codegen_is_serial_fp_fma(f &mir.MFn, bi int, ra &RaInfo, uses &[]int, ins &mir.MInstr, nx_ii int) bool {
+    if bi < 0 || bi >= f.blocks.len || ins.kind != mir.MI_BIN || ins.b != mir.BIN_FMUL || nx_ii < 0 {
+        << false
+    }
+    blk := &f.blocks[bi]
+    $is_tight_loop := false
+    if blk.tkind == mir.TKIND_BRANCH && (blk.tb == bi || blk.tc == bi) {
+        is_tight_loop = true
+    } else if blk.tkind == mir.TKIND_JUMP && blk.ta == bi {
+        is_tight_loop = true
+    } else if blk.tkind == mir.TKIND_JUMP && blk.ta >= 0 && blk.ta < f.blocks.len {
+        hta := blk.ta
+        hblk := &f.blocks[hta]
+        if hblk.tkind == mir.TKIND_BRANCH && (hblk.tb == bi || hblk.tc == bi) {
+            is_tight_loop = true
+        }
+    }
+    if !is_tight_loop { << false }
+    nx := &f.instrs[nx_ii]
+    if nx.kind != mir.MI_BIN || (nx.b != mir.BIN_FADD && nx.b != mir.BIN_FSUB) {
+        << false
+    }
+    mul_t := ins.a
+    out_t := nx.a
+    $acc_v := nx.c
+    if nx.c == mul_t { acc_v = nx.d }
+    if mul_t < 0 || acc_v < 0 || out_t < 0 ||
+       mul_t >= ra.temp_reg.len || acc_v >= ra.temp_reg.len || out_t >= ra.temp_reg.len {
+        << false
+    }
+    if out_t >= uses.len || uses[out_t] == 0 { << false }
+    r_mul := ra.temp_reg[mul_t]
+    r_acc := ra.temp_reg[acc_v]
+    r_out := ra.temp_reg[out_t]
+    if r_mul < 32 || r_acc < 32 || r_out < 32 || r_mul == r_acc {
+        << false
+    }
+    if ins.c == acc_v || ins.d == acc_v { << false }
+    if ins.c >= 0 && ins.c < ra.temp_reg.len && ra.temp_reg[ins.c] == r_acc { << false }
+    if ins.d >= 0 && ins.d < ra.temp_reg.len && ra.temp_reg[ins.d] == r_acc { << false }
+    if !codegen_fmul_input_direct(f, bi, nx_ii, ins.c) ||
+       !codegen_fmul_input_direct(f, bi, nx_ii, ins.d) {
+        << false
+    }
+    // Walk downstream in `bi` along single-use FADD/FSUB steps to the terminating STORE_LOCAL.
+    $cur_t := out_t
+    $down_steps := 0
+    $st_loc := -1
+    $cur := nx.next
+    $steps := 0
+    while cur >= 0 && steps < 96 {
+        cins := &f.instrs[cur]
+        if cins.kind == mir.MI_NOP {
+            cur = cins.next
+            ->
+        }
+        if cur_t < uses.len && uses[cur_t] == 1 && cins.kind == mir.MI_BIN &&
+           ((cins.b == mir.BIN_FADD && (cins.c == cur_t || cins.d == cur_t)) ||
+            (cins.b == mir.BIN_FSUB && cins.c == cur_t)) {
+            cur_t = cins.a
+            down_steps += 1
+        } else if cins.kind == mir.MI_STORE_LOCAL && cins.c == 0 && cins.b == cur_t &&
+                  cins.a >= 0 && cins.a < ra.local_reg.len && ra.local_reg[cins.a] >= 32 {
+            st_loc = cins.a
+            <-
+        }
+        cur = cins.next
+        steps += 1
+    }
+    if st_loc < 0 { << false }
+    // Walk upstream in `bi` from `MI_LOAD_LOCAL st_loc` (or block-live `r_acc == ra.local_reg[st_loc]`) to `nx_ii`.
+    $carry_t := -1
+    $up_steps := 0
+    if codegen_find_def_in_blk(f, bi, nx_ii, acc_v) < 0 && ra.local_reg[st_loc] == r_acc {
+        carry_t = acc_v
+    }
+    $p := f.blocks[bi].head
+    while p >= 0 && p != nx_ii {
+        pins := &f.instrs[p]
+        if pins.kind == mir.MI_LOAD_LOCAL && pins.b == st_loc && pins.c == 0 {
+            carry_t = pins.a
+            up_steps = 0
+        } else if pins.kind == mir.MI_STORE_LOCAL && pins.a == st_loc {
+            carry_t = -1
+            up_steps = 0
+        } else if carry_t >= 0 && pins.kind == mir.MI_BIN &&
+                  ((pins.b == mir.BIN_FADD && (pins.c == carry_t || pins.d == carry_t)) ||
+                   (pins.b == mir.BIN_FSUB && pins.c == carry_t)) {
+            carry_t = pins.a
+            up_steps += 1
+        }
+        p = pins.next
+    }
+    << carry_t == acc_v && (up_steps + down_steps) >= 1
+}

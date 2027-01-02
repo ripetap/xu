@@ -486,6 +486,48 @@ fn sr_before_in_blk(f &mir.MFn, a_ii int, b_ii int) bool {
     << false
 }
 
+fn sr_can_x64_sib_skip(
+    f &mir.MFn, uspec &UnrollSpec, u_fwds &[]UnrollFwd, u_reds &[]UnrollRed,
+    def_cnt &[]int, def_blk &[]int, def_ii &[]int
+) bool {
+    for ri in 0:u_reds.len {
+        if u_reds[ri].sel_ii >= 0 { << false }
+    }
+    is_unit_step := uspec.step.kind == 0 && lp_is_const(f, uspec.step.v1) && lp_cval(f, uspec.step.v1) == 1
+    if uspec.is_down || uspec.is_ne || uspec.neg_sub || !is_unit_step {
+        << true
+    }
+    // Loop vectorizers reject any MI_STORE_LOCAL in uspec.body that is neither in fwds nor in reds.
+    // When such a local store updates an FP scalar recurrence (e.g. strict IEEE-754 dot/CSR accumulation),
+    // loop_vec cannot fire and the accumulator resides in XMM rather than GPRs, so x64 SIB addressing wins.
+    $ii := f.blocks[uspec.body].head
+    while ii >= 0 {
+        ins := &f.instrs[ii]
+        if ins.kind == mir.MI_STORE_LOCAL && ins.c == 0 && ins.a >= 0 {
+            $handled := false
+            for fi in 0:u_fwds.len {
+                if u_fwds[fi].loc == ins.a { handled = true  <- }
+            }
+            if !handled {
+                for ri in 0:u_reds.len {
+                    if u_reds[ri].loc == ins.a { handled = true  <- }
+                }
+            }
+            if !handled && ins.b >= 0 && ins.b < def_cnt.len && def_cnt[ins.b] == 1 && def_blk[ins.b] == uspec.body && def_ii[ins.b] >= 0 {
+                dii := def_ii[ins.b]
+                dins := &f.instrs[dii]
+                if dins.kind == mir.MI_BIN &&
+                   ((dins.b >= mir.BIN_FADD && dins.b <= mir.BIN_FDIV) ||
+                    (dins.b >= mir.BIN_F32_ADD && dins.b <= mir.BIN_F32_DIV)) {
+                    << true
+                }
+            }
+        }
+        ii = ins.next
+    }
+    << false
+}
+
 fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool, is_x64 bool) bool {
     step_blk := lp_inner_dag_ok(f, lp)
     if step_blk < 0 { << false }
@@ -780,13 +822,12 @@ fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool, is_x64 bool) 
         st_inv := &step_ivs[si].step
         $is_unit := st_inv.kind == 0 && lp_is_const(f, st_inv.v1) && lp_cval(f, st_inv.v1) == 1
         gst := groups[gi].stride
-        is_x64_sib_skip := is_x64 && si < iv_zero.len && !iv_zero[si] && (gst == 1 || gst == 2 || gst == 4 || gst == 8)
         if groups[gi].has_inv || groups[gi].canon_inv >= 0 || groups[gi].n_cands > 1 || !is_unit || groups[gi].sep_const_off != 0 || sr_pow2_shift(gst) < 0 {
             if kept_n < 4 {
                 groups[gi].keep = true
                 kept_n += 1
             }
-        } else if !is_x64_sib_skip {
+        } else {
             num_unit_plain += 1
         }
     }
@@ -797,11 +838,18 @@ fn sr_loop_run(f $&mir.MFn, lp &mir.LoopInfo, addr_taken $&[]bool, is_x64 bool) 
         // Project +1 instr net (+4 added - ~3 dead shl/add/load = +1 per group) and +1 local per kept group.
         uspec := unroll_match_loop(f, lp, addr_taken, def_cnt, def_blk, def_ii, use_cnt, avail, avail)
         if uspec.ok {
+            $allow_sib_skip := false
+            if is_x64 {
+                $u_fwds := []UnrollFwd{}
+                $u_reds := []UnrollRed{}
+                unroll_find_fwd_red(f, lp, &uspec, addr_taken, def_cnt, def_blk, def_ii, use_cnt, $&u_fwds, $&u_reds)
+                allow_sib_skip = sr_can_x64_sib_skip(f, &uspec, &u_fwds, &u_reds, def_cnt, def_blk, def_ii)
+            }
             for gi in 0:groups.len {
                 if !groups[gi].keep && kept_n < 4 {
                     si := groups[gi].iv_slot
                     gst := groups[gi].stride
-                    is_x64_sib_skip := is_x64 && si < iv_zero.len && !iv_zero[si] && (gst == 1 || gst == 2 || gst == 4 || gst == 8)
+                    is_x64_sib_skip := allow_sib_skip && si < iv_zero.len && !iv_zero[si] && (gst == 1 || gst == 2 || gst == 4 || gst == 8)
                     if !is_x64_sib_skip {
                         groups[gi].keep = true
                         kept_n += 1

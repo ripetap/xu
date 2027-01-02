@@ -33,8 +33,9 @@ fn lv32_try_emit_b16_eq_cnt(
     }
     if n_ptrs != 1 || ptr_fi < 0 { << false }
 
-    // Inspect seq_ii: must be exactly one u8 load (offset 0) + one BIN_EQ defining red_cond_t.
+    // Inspect seq_ii: must be exactly one u8/i8 load (offset 0) + one BIN_EQ defining red_cond_t.
     $ld_t := -1
+    $ld_width := 0
     $eq_ii := -1
     $n_loads := 0
     $n_ops := 0
@@ -47,8 +48,9 @@ fn lv32_try_emit_b16_eq_cnt(
         if k == mir.MI_NOP || k == mir.MI_LOAD_LOCAL || k == mir.MI_COPY { -> }
         if k == mir.MI_STORE_PTR { << false }
         if k == mir.MI_LOAD_PTR {
-            if ins.d != 1 || ins.c != 0 { << false }
+            if (ins.d != 1 && ins.d != -1) || ins.c != 0 { << false }
             ld_t = ins.a
+            ld_width = ins.d
             n_loads += 1
             ->
         }
@@ -60,6 +62,7 @@ fn lv32_try_emit_b16_eq_cnt(
         << false
     }
     if n_loads != 1 || n_ops != 1 || ld_t < 0 || eq_ii < 0 { << false }
+    is_signed_b := ld_width == -1
 
     eq_ins := &f.instrs[eq_ii]
     $ch_ref := -1
@@ -76,7 +79,12 @@ fn lv32_try_emit_b16_eq_cnt(
     $ch_val := 0
     $ch_known_u8 := false
     if opt_peeled_const_val(f, def_cnt, def_ii, ch_ref, $&ch_val) {
-        if ch_val < 0 || ch_val > 255 { << false }
+        if is_signed_b {
+            if ch_val < -128 || ch_val > 127 { << false }
+            ch_val = ch_val & 255
+        } else if ch_val < 0 || ch_val > 255 {
+            << false
+        }
         ch_kind = 1
         ch_known_u8 = true
     } else if ch_ref >= 0 && ch_ref < def_cnt.len && def_cnt[ch_ref] == 1 && def_ii[ch_ref] >= 0 {
@@ -85,7 +93,7 @@ fn lv32_try_emit_b16_eq_cnt(
         if cins.kind == mir.MI_LOAD_LOCAL && lv_find_in(&plan.inv_locals, cins.b) >= 0 {
             ch_kind = 2
             ch_val = cins.b
-        } else if cins.kind == mir.MI_LOAD_PTR && cins.d == 1 && lv_find_in(&plan.inv_temps, ch_ref) >= 0 {
+        } else if cins.kind == mir.MI_LOAD_PTR && cins.d == ld_width && lv_find_in(&plan.inv_temps, ch_ref) >= 0 {
             ch_kind = 3
             ch_val = ch_ref
             ch_known_u8 = true
@@ -158,6 +166,13 @@ fn lv32_try_emit_b16_eq_cnt(
         t_lt := mir.alloc_temp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, t_lt, mir.BIN_LT, trips, c_16, line))
         bad = t_lt
+        if !iv_starts_zero {
+            iv_ge := mir.alloc_temp(f)
+            add_instr(f, g, new_instr(mir.MI_BIN, iv_ge, mir.BIN_GE, iv0, h_val, line))
+            nb_iv := mir.alloc_temp(f)
+            add_instr(f, g, new_instr(mir.MI_BIN, nb_iv, mir.BIN_OR, iv_ge, bad, line))
+            bad = nb_iv
+        }
     }
 
     $ch_scalar := -1
@@ -171,8 +186,14 @@ fn lv32_try_emit_b16_eq_cnt(
         ch_scalar = ch_val
     }
     if !ch_known_u8 {
+        $ch_chk := ch_scalar
+        if is_signed_b {
+            ch_sh := mir.alloc_temp(f)
+            add_instr(f, g, new_instr(mir.MI_BIN, ch_sh, mir.BIN_ADD, ch_scalar, mir.alloc_const(f, 128), line))
+            ch_chk = ch_sh
+        }
         c_gt := mir.alloc_temp(f)
-        $uins_c := new_instr(mir.MI_BIN, c_gt, mir.BIN_GT, ch_scalar, mir.alloc_const(f, 255), line)
+        $uins_c := new_instr(mir.MI_BIN, c_gt, mir.BIN_GT, ch_chk, mir.alloc_const(f, 255), line)
         uins_c.sym = mir.mfn_intern_sval_str(f, "u")
         add_instr(f, g, uins_c)
         if bad < 0 {

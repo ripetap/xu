@@ -585,7 +585,7 @@ fn lvb16_emit_loop(f $&mir.MFn, lp &mir.LoopInfo, spec &UnrollSpec, def_cnt &[]i
     bound_hi := mir.alloc_const(f, 4611686018427387904)
     $h_bound_lo := -1
     if !iv_starts_zero {
-        bound_lo := mir.alloc_const(f, -4611686018427387904)
+        bound_lo := mir.alloc_const(f, -2147483648)
         h_bound_lo = bound_lo
         ilo := lvb16_alloc_stemp(f)
         add_instr(f, g, new_instr(mir.MI_BIN, ilo, mir.BIN_LT, iv0, bound_lo, line))

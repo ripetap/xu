@@ -377,7 +377,7 @@ pub fn isel_fn_arm64_base_ex_chip_fp_rt(f &mir.MFn, cb $&mc.CodeBuffer, syms $&m
             }
             $pk := 0
             if opt && idx_mode[ii] == 0 {
-                pk = a64_fuse2(f, &ins, &uses, &idx_mode)
+                pk = a64_fuse2(f, bi, &ins, &ra, &uses, &idx_mode)
             }
             is_zf_cmp := opt && z_flag_t >= 0 && pk == 0 && k == mir.MI_BIN && idx_mode[ii] != 4 &&
                 a64_is_zf_zero_cmp(f, &ins, z_flag_t) &&
