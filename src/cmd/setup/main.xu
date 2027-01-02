@@ -36,13 +36,8 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
 
     // 3. Safely read and update Path — NEVER overwrite Path if reg query fails unexpectedly.
     $cmd_query := exec.command("reg", "query", key + "", "/v", "Path")
-    $query_ok := true
-    $query_err := ""
-    out := cmd_query.combined_output() >>> (err) {
-        query_ok = false
-        query_err = err.msg()
-        << false
-    }
+    $query_ok := false
+    out := setuppkg.try_cmd_combined(&cmd_query, $&query_ok)
     $current_path := ""
     $parsed_path := false
     if query_ok {
@@ -77,8 +72,6 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
             eprintln("xu-setup: refusing to modify Windows Path (could not parse existing registry value)")
             << false
         }
-    } else if !strings.contains(&query_err, "unable to find") && !strings.contains(&query_err, "ERROR") {
-        // query_err checked; if command itself couldn't run, bail safely
     }
 
     if !setuppkg.win_path_contains_dir(&current_path, &bin_dir) {
@@ -88,6 +81,30 @@ fn configure_windows_env(prefix &string, all_users bool) bool {
         }
         $cmd_add_path := exec.command("reg", "add", key + "", "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", new_path, "/f")
         if !setuppkg.run_cmd_quiet(&cmd_add_path) { << false }
+    }
+
+    // 3b. Clean stale shadowing entries in the opposite scope.
+    if all_users {
+        hkcu_key := "HKCU\\Environment"
+        $del_root := exec.command("reg", "delete", hkcu_key + "", "/v", "XU_ROOT", "/f")
+        $ignored1 := false
+        _ := setuppkg.try_cmd_combined(&del_root, $&ignored1)
+        $del_std := exec.command("reg", "delete", hkcu_key + "", "/v", "XU_STDLIB_ROOT", "/f")
+        $ignored2 := false
+        _ := setuppkg.try_cmd_combined(&del_std, $&ignored2)
+        home := os.home_dir()
+        if home.len > 0 {
+            user_bin := filepath.join([home, ".xu"]) + "\\bin"
+            if setuppkg.win_path_norm_seg(user_bin + "") != setuppkg.win_path_norm_seg(bin_dir + "") {
+                setuppkg.win_remove_path_dir(&hkcu_key, &user_bin)
+            }
+        }
+    } else if os.getenv("XU_SETUP_ELEVATED") == "1" {
+        hklm_key := "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+        sys_bin := setup_system_root() + "\\bin"
+        if setuppkg.win_path_norm_seg(sys_bin + "") != setuppkg.win_path_norm_seg(bin_dir + "") {
+            setuppkg.win_remove_path_dir(&hklm_key, &sys_bin)
+        }
     }
 
     // 4. Create env.cmd for easy CMD activation
@@ -314,7 +331,10 @@ fn extract_archive(archive &string, dest_dir &string, is_windows bool) bool {
 }
 
 fn setup_install_root(prefix &string) string {
-    if prefix.len > 0 { << filepath.abs(prefix) >>> }
+    if prefix.len > 0 {
+        expanded := setuppkg.expand_prefix(prefix)
+        << filepath.abs(&expanded) >>>
+    }
     selected := exec.look_path("xu") >>> (err) { << setup_default_root() >>> }
     actual := sdk.real_path(&selected) >>> (err) { << setup_default_root() >>> }
     bin := filepath.dir(&actual)
@@ -567,6 +587,8 @@ fn print_setup_help() {
     println("  --yes, -y, --silent    Install without prompting")
     println("  --no-modify-path       Skip environment and PATH configuration")
     println("  --no-shortcuts         Skip desktop/menu shortcuts and .app copy")
+    println("  --desktop-shortcut     Create a Windows Desktop shortcut")
+    println("  --no-desktop-shortcut  Skip creating a Windows Desktop shortcut")
     println("  --dry-run              Show resolved installation plan without making changes")
     println("  --uninstall            Remove installed SDK/app at --prefix and clean integration")
     println("  --gui                  Open the setup wizard (supports --prefix)")
@@ -631,6 +653,8 @@ fn main() int {
     $req_version := toolpath.toolchain_version()
     $modify_env := true
     $do_shortcuts := true
+    $desktop_sc_set := false
+    $desktop_sc_val := false
     $dry_run := false
     $do_uninstall := false
     $force_cli := false
@@ -654,6 +678,18 @@ fn main() int {
         }
         if arg == "--no-shortcuts" {
             do_shortcuts = false
+            i = i + 1
+            ->
+        }
+        if arg == "--desktop-shortcut" {
+            desktop_sc_set = true
+            desktop_sc_val = true
+            i = i + 1
+            ->
+        }
+        if arg == "--no-desktop-shortcut" {
+            desktop_sc_set = true
+            desktop_sc_val = false
             i = i + 1
             ->
         }
@@ -740,11 +776,13 @@ fn main() int {
 
     // Universal App Installer Mode (XUPACK02 or macOS .app companion Resources).
     // Handled before Xu SDK scope validation so macOS/Linux .pkg postinstall can pass --all-users.
-    pkg_env := setuppkg.detect_self(&self_exe)
+    $pkg_env := setuppkg.detect_self(&self_exe)
     if pkg_env.found {
+        if desktop_sc_set { pkg_env.manifest.desktop_shortcut = desktop_sc_val }
         $pkg_target := ""
         if custom_prefix.len > 0 {
-            pkg_target = filepath.abs(&custom_prefix) >>> (err) {
+            expanded := setuppkg.expand_prefix(&custom_prefix)
+            pkg_target = filepath.abs(&expanded) >>> (err) {
                 eprintln("xu-setup: " + err.msg())
                 << 1
             }

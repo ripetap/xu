@@ -44,6 +44,7 @@ pub struct Manifest {
     pub add_to_path bool
     pub shortcuts bool
     pub desktop_shortcut bool
+    pub desktop_shortcut_set bool
     pub terminal bool
     pub app_category string
     pub env []EnvEntry
@@ -110,6 +111,7 @@ pub fn empty_manifest() Manifest {
         add_to_path: true,
         shortcuts: true,
         desktop_shortcut: false,
+        desktop_shortcut_set: false,
         terminal: false,
         app_category: "Utility",
         env: []EnvEntry{},
@@ -189,6 +191,7 @@ pub fn clone_manifest(m &Manifest) Manifest {
         add_to_path: m.add_to_path,
         shortcuts: m.shortcuts,
         desktop_shortcut: m.desktop_shortcut,
+        desktop_shortcut_set: m.desktop_shortcut_set,
         terminal: m.terminal,
         app_category: m.app_category + "",
         env: env_list,
@@ -555,9 +558,15 @@ pub fn parse_manifest(text &string) Manifest {
     n_sc := doc.get(root, "shortcuts")
     if n_sc >= 0 { m.shortcuts = doc.as_bool(n_sc) }
     n_dsc := doc.get(root, "desktop_shortcut")
-    if n_dsc >= 0 { m.desktop_shortcut = doc.as_bool(n_dsc) }
+    if n_dsc >= 0 {
+        m.desktop_shortcut = doc.as_bool(n_dsc)
+        m.desktop_shortcut_set = true
+    }
     n_term := doc.get(root, "terminal")
     if n_term >= 0 { m.terminal = doc.as_bool(n_term) }
+    if !m.desktop_shortcut_set {
+        m.desktop_shortcut = m.shortcuts && !m.terminal
+    }
     n_cat := doc.get(root, "app_category")
     if n_cat >= 0 { m.app_category = doc.as_str(n_cat) }
 
@@ -742,51 +751,136 @@ pub fn encode_manifest(m &Manifest) string {
     << xun.encode(&doc)
 }
 
+fn is_win_env_name_byte(c int) bool {
+    << (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+       (c >= 48 && c <= 57) || c == 95 || c == 40 || c == 41
+}
+
+fn expand_win_env_var(name &string, home &string) string {
+    upper := strings.to_upper(name)
+    if upper == "PROGRAMFILES" || upper == "PROGRAMW6432" {
+        $prog := os.getenv("ProgramW6432")
+        if prog.len == 0 { prog = os.getenv("ProgramFiles") }
+        if prog.len == 0 { prog = "C:\\Program Files" }
+        << prog
+    }
+    if upper == "PROGRAMFILES(X86)" {
+        $prog86 := os.getenv("ProgramFiles(x86)")
+        if prog86.len == 0 { prog86 = "C:\\Program Files (x86)" }
+        << prog86
+    }
+    if upper == "PROGRAMDATA" || upper == "ALLUSERSPROFILE" {
+        $pd := os.getenv("ProgramData")
+        if pd.len == 0 { pd = os.getenv("ALLUSERSPROFILE") }
+        if pd.len == 0 { pd = "C:\\ProgramData" }
+        << pd
+    }
+    if upper == "LOCALAPPDATA" {
+        $local := os.getenv("LOCALAPPDATA")
+        if local.len == 0 {
+            if home.len > 0 { local = *home + "\\AppData\\Local" }
+            else { local = "C:\\Users\\Default\\AppData\\Local" }
+        }
+        << local
+    }
+    if upper == "APPDATA" {
+        $ad := os.getenv("APPDATA")
+        if ad.len == 0 {
+            if home.len > 0 { ad = *home + "\\AppData\\Roaming" }
+            else { ad = "C:\\Users\\Default\\AppData\\Roaming" }
+        }
+        << ad
+    }
+    if upper == "USERPROFILE" {
+        $up := os.getenv("USERPROFILE")
+        if up.len == 0 { up = *home + "" }
+        << up
+    }
+    if upper == "PUBLIC" {
+        $pub_dir := os.getenv("PUBLIC")
+        if pub_dir.len == 0 { pub_dir = "C:\\Users\\Public" }
+        << pub_dir
+    }
+    if upper == "SYSTEMDRIVE" {
+        $sd := os.getenv("SystemDrive")
+        if sd.len == 0 { sd = "C:" }
+        << sd
+    }
+    if upper == "SYSTEMROOT" || upper == "WINDIR" {
+        $sr := os.getenv("SystemRoot")
+        if sr.len == 0 { sr = os.getenv("WINDIR") }
+        if sr.len == 0 { sr = "C:\\Windows" }
+        << sr
+    }
+    $v := os.getenv(name + "")
+    if v.len == 0 && xu_target_os() != 2 {
+        v = os.getenv(upper + "")
+    }
+    << v
+}
+
 pub fn expand_prefix(raw &string) string {
     $s := strings.trim_space(raw)
     if s.len == 0 { << "" }
     home := os.home_dir()
     if s == "~" && home.len > 0 { << home }
     if (strings.has_prefix(&s, "~/") || strings.has_prefix(&s, "~\\")) && home.len > 0 {
-        << home + s[1:s.len]
+        s = home + s[1:s.len]
     }
-    local_app := os.getenv("LOCALAPPDATA")
-    if local_app.len > 0 { s = strings.replace_all(&s, "%LOCALAPPDATA%", local_app) }
-    else if home.len > 0 { s = strings.replace_all(&s, "%LOCALAPPDATA%", home + "\\AppData\\Local") }
-    $prog := os.getenv("ProgramW6432")
-    if prog.len == 0 { prog = os.getenv("ProgramFiles") }
-    if prog.len == 0 { prog = "C:\\Program Files" }
-    s = strings.replace_all(&s, "%ProgramFiles%", prog + "")
-    s = strings.replace_all(&s, "%PROGRAMFILES%", prog + "")
-    app_data := os.getenv("APPDATA")
-    if app_data.len > 0 { s = strings.replace_all(&s, "%APPDATA%", app_data) }
     if home.len > 0 {
         dlr := string_from_byte(36)
         s = strings.replace_all(&s, dlr + "HOME", home)
         s = strings.replace_all(&s, dlr + "{HOME}", home)
     }
-    << s
+    if !strings.contains(&s, "%") { << s }
+    $out := ""
+    $i := 0
+    while i < s.len {
+        c := s[i] & 255
+        if c == 37 {
+            $j := i + 1
+            $valid := true
+            while j < s.len && (s[j] & 255) != 37 && j - i <= 65 {
+                if !is_win_env_name_byte(s[j] & 255) {
+                    valid = false
+                    <-
+                }
+                j += 1
+            }
+            if valid && j > i + 1 && j < s.len && (s[j] & 255) == 37 {
+                name := s[(i + 1):j]
+                val := expand_win_env_var(&name, &home)
+                if val.len > 0 {
+                    out.push_str(val)
+                    i = j + 1
+                    ->
+                }
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    << out
 }
 
-pub fn default_prefix(m &Manifest, all_users bool) string {
+pub fn default_prefix_for_os(m &Manifest, all_users bool, os_code int) string {
     slug := slugify(&m.name)
     home := os.home_dir()
-    os_code := xu_target_os()
     if os_code == 2 {
         if all_users {
             if m.prefix_windows_system.len > 0 { << expand_prefix(&m.prefix_windows_system) }
             $programs := os.getenv("ProgramW6432")
             if programs.len == 0 { programs = os.getenv("ProgramFiles") }
             if programs.len == 0 { programs = "C:\\Program Files" }
-            << filepath.join([programs, m.name + ""])
+            << programs + "\\" + m.name
         }
         if m.prefix_windows_user.len > 0 { << expand_prefix(&m.prefix_windows_user) }
         $local := os.getenv("LOCALAPPDATA")
         if local.len == 0 {
-            if home.len > 0 { local = filepath.join([home, "AppData", "Local"]) }
+            if home.len > 0 { local = home + "\\AppData\\Local" }
             else { local = "C:\\Users\\Default\\AppData\\Local" }
         }
-        << filepath.join([local, m.name + ""])
+        << local + "\\" + m.name
     }
     if os_code == 0 {
         if m.prefix_macos.len > 0 { << expand_prefix(&m.prefix_macos) }
@@ -798,6 +892,10 @@ pub fn default_prefix(m &Manifest, all_users bool) string {
     if all_users { << "/usr/local/" + slug }
     if home.len > 0 { << filepath.join([home, ".local", "share", slug]) }
     << "/usr/local/" + slug
+}
+
+pub fn default_prefix(m &Manifest, all_users bool) string {
+    << default_prefix_for_os(m, all_users, xu_target_os())
 }
 
 pub fn try_read_bytes(path &string) string {

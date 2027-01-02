@@ -725,7 +725,7 @@ fn print_pack_help() {
     println("  --path-dir RELPATH        Subdirectory added to PATH")
     println("  --add-path / --no-add-path")
     println("  --shortcuts / --no-shortcuts")
-    println("  --desktop-shortcut        Create Windows Desktop shortcut")
+    println("  --desktop-shortcut / --no-desktop-shortcut  Toggle Windows Desktop shortcut (default: on for GUI apps)")
     println("  --terminal                Linux .desktop Terminal=true")
     println("  --category CAT            Linux .desktop category (default: Utility)")
     println("  --env KEY=VAL             Environment variable to configure (repeatable)")
@@ -1006,6 +1006,12 @@ fn run_setup_pack(args []string) int {
             i += 1
             ->
         }
+        if a == "--no-desktop-shortcut" {
+            desktop_sc = false
+            desktop_sc_set = true
+            i += 1
+            ->
+        }
         if a == "--terminal" {
             terminal = true
             terminal_set = true
@@ -1182,8 +1188,13 @@ fn run_setup_pack(args []string) int {
     }
     if add_path_set { m.add_to_path = add_path }
     if shortcuts_set { m.shortcuts = shortcuts }
-    if desktop_sc_set { m.desktop_shortcut = desktop_sc }
     if terminal_set { m.terminal = terminal }
+    if desktop_sc_set {
+        m.desktop_shortcut = desktop_sc
+        m.desktop_shortcut_set = true
+    } else if !m.desktop_shortcut_set {
+        m.desktop_shortcut = m.shortcuts && !m.terminal
+    }
     if category.len > 0 { m.app_category = category }
     for ei in 0:extra_env.len { m.env.push(extra_env[ei]) }
     if default_prefix.len > 0 {

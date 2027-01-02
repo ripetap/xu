@@ -107,7 +107,7 @@ fn run_setup_init(args []string) int {
     body.push_str("path_dir: bin\n")
     body.push_str("add_to_path: !b true\n")
     body.push_str("shortcuts: !b true\n")
-    body.push_str("desktop_shortcut: !b false\n")
+    body.push_str("desktop_shortcut: !b true\n")
     body.push_str("terminal: !b false\n")
     body.push_str("app_category: Utility\n")
     body.push_str("prefix:\n")

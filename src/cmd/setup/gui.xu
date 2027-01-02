@@ -127,6 +127,7 @@ struct SetupLaunch {
 struct SetupModel {
     current_id int
     every_id int
+    desktop_id int
     logo_id int
     title_id int
     subtitle_id int
@@ -155,6 +156,8 @@ struct SetupModel {
     browse_req ui.Request
     has_browse_req bool
     all_users bool
+    show_desktop_opt bool
+    desktop_shortcut bool
     state int
     target string
     self_exe string
@@ -176,13 +179,23 @@ fn setup_mono_family() string {
     << "monospace"
 }
 
-fn setup_base_height() int {
-    if xu_target_os() == 2 { << 392 }
+fn setup_show_desktop_opt(brand &SetupBrand) bool {
+    << xu_target_os() == 2 && brand.is_app && brand.shortcuts && brand.do_shortcuts
+}
+
+fn setup_base_height(show_desktop_opt bool) int {
+    if xu_target_os() == 2 {
+        if show_desktop_opt { << 426 }
+        << 392
+    }
     << 312
 }
 
-fn setup_expanded_height() int {
-    if xu_target_os() == 2 { << 520 }
+fn setup_expanded_height(show_desktop_opt bool) int {
+    if xu_target_os() == 2 {
+        if show_desktop_opt { << 554 }
+        << 520
+    }
     << 440
 }
 
@@ -738,6 +751,13 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
     screen.set_item_min_size(browse_id, 92.0, 38.0) >>>
     screen.add_child(path_row, browse_id) >>>
 
+    show_desktop_opt := setup_show_desktop_opt(brand)
+    $desktop_init := false
+    if brand.is_app { desktop_init = brand.env.manifest.desktop_shortcut }
+    desktop_id := screen.checkbox("Create desktop shortcut", desktop_init) >>>
+    screen.set_visible(desktop_id, show_desktop_opt) >>>
+    screen.add_child(config_card, desktop_id) >>>
+
     // Live installation progress & status card
     status_id := screen.card() >>>
     screen.set_control_style(status_id, &card_style) >>>
@@ -826,6 +846,7 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
     << SetupModel{
         current_id: current_id,
         every_id: every_id,
+        desktop_id: desktop_id,
         logo_id: logo_id,
         title_id: title_id,
         subtitle_id: subtitle_id,
@@ -854,6 +875,8 @@ fn setup_build_screen(screen $&widgets.Screen, identity ui.CanvasEvent, ready_ev
         browse_req: ui.Request{id: 0,window_id: 0,canvas_id: 0,generation: 0,kind: 0},
         has_browse_req: false,
         all_users: launch.all_users,
+        show_desktop_opt: show_desktop_opt,
+        desktop_shortcut: desktop_init,
         state: SETUP_READY,
         target: launch.target + "",
         self_exe: launch.self_exe + "",
@@ -875,7 +898,7 @@ fn (m $&SetupModel) show_status(screen $&widgets.Screen, show_progress bool) int
     screen.set_visible(m.step3_dot_id, steps_visible) >>>
     screen.set_visible(m.step3_label_id, steps_visible) >>>
     if m.has_window {
-        expanded := setup_expanded_height()
+        expanded := setup_expanded_height(m.show_desktop_opt)
         screen.set_min_size(540, expanded) >>>
         if screen.height() < f64(expanded - 24) {
             m.window.command("size\t" + str(int(screen.width())) + "\t" + str(expanded)) >>>
@@ -960,6 +983,16 @@ fn (m $&SetupModel) scope(screen $&widgets.Screen, all_users bool) int {
     m.all_users = all_users
     screen.set_toggle_value(m.current_id, !all_users) >>>
     screen.set_toggle_value(m.every_id, all_users) >>>
+    if m.state == SETUP_FAILED {
+        m.state = SETUP_READY
+        screen.set_visible(m.status_id, false) >>>
+        screen.set_number_value(m.progress_id, 0.0) >>>
+        screen.set_invalid(m.progress_id, false) >>>
+        screen.remove_class(m.details_id, "details-error") >>>
+        screen.remove_class(m.details_id, "details-success") >>>
+        screen.set_text(m.status_label_id, "Ready") >>>
+        screen.set_text(m.percent_label_id, "0%") >>>
+    }
     m.apply_target(screen, target + "", true) >>>
     << 0
 }
@@ -979,7 +1012,8 @@ fn (m $&SetupModel) start(screen $&widgets.Screen) int {
         m.show_picker_error(screen, "Missing installation directory", "Choose a valid installation directory before starting.") >>>
         << 0
     }
-    m.target = filepath.abs(&target) >>>
+    expanded := setuppkg.expand_prefix(&target)
+    m.target = filepath.abs(&expanded) >>>
     m.state = SETUP_INSTALLING
     m.show_status(screen, true) >>>
     screen.cancel_all() >>>
@@ -988,6 +1022,7 @@ fn (m $&SetupModel) start(screen $&widgets.Screen) int {
     screen.set_enabled(m.browse_id, false) >>>
     screen.set_enabled(m.current_id, false) >>>
     screen.set_enabled(m.every_id, false) >>>
+    screen.set_enabled(m.desktop_id, false) >>>
     screen.set_invalid(m.path_id, false) >>>
     screen.set_read_only(m.path_id, true) >>>
     screen.set_invalid(m.progress_id, false) >>>
@@ -1004,7 +1039,9 @@ fn (m $&SetupModel) start(screen $&widgets.Screen) int {
     preparing := setuppkg.Notice{percent: 10, status: prep_msg, finished: false, code: 0}
     m.notice(screen, &preparing) >>>
     if m.brand.is_app {
-        xu setup_pkg_install_worker(setuppkg.clone_envelope(&m.brand.env), m.target + "", m.self_exe + "", m.notices, m.all_users, m.brand.modify_env, m.brand.do_shortcuts)
+        $install_env := setuppkg.clone_envelope(&m.brand.env)
+        install_env.manifest.desktop_shortcut = m.desktop_shortcut
+        xu setup_pkg_install_worker(install_env, m.target + "", m.self_exe + "", m.notices, m.all_users, m.brand.modify_env, m.brand.do_shortcuts)
     } else {
         xu setup_install_worker(m.target + "", m.self_exe + "", m.version + "", m.notices, m.all_users)
     }
@@ -1034,6 +1071,7 @@ fn (m $&SetupModel) notice(screen $&widgets.Screen, notice &setuppkg.Notice) int
         screen.set_enabled(m.browse_id, !complete) >>>
         screen.set_enabled(m.current_id, !complete) >>>
         screen.set_enabled(m.every_id, !complete) >>>
+        screen.set_enabled(m.desktop_id, !complete) >>>
         screen.set_text(m.primary_id, action) >>>
         if complete {
             screen.set_text(m.badge_id, "Installed") >>>
@@ -1057,6 +1095,12 @@ fn (m $&SetupModel) notice(screen $&widgets.Screen, notice &setuppkg.Notice) int
 
 fn setup_on_scope(m $&SetupModel, screen $&widgets.Screen, action &widgets.Action) string {
     m.scope(screen, action.id == m.every_id) >>> (err) { << err.msg() }
+    << ""
+}
+
+fn setup_on_desktop_toggle(m $&SetupModel, screen $&widgets.Screen, action &widgets.Action) string {
+    _ := action
+    m.desktop_shortcut = screen.toggle_value(m.desktop_id) >>> (err) { << err.msg() }
     << ""
 }
 
@@ -1102,6 +1146,7 @@ fn setup_dispatcher(model &SetupModel, screen &widgets.Screen) widgets.ActionDis
     $dispatcher := widgets.action_dispatcher(model, screen)
     dispatcher.on(model.current_id, widgets.ACTION_CHANGE, setup_on_scope) >>>
     dispatcher.on(model.every_id, widgets.ACTION_CHANGE, setup_on_scope) >>>
+    dispatcher.on(model.desktop_id, widgets.ACTION_CHANGE, setup_on_desktop_toggle) >>>
     dispatcher.on(model.path_id, widgets.ACTION_CHANGE, setup_on_path_change) >>>
     dispatcher.on(model.path_id, widgets.ACTION_COMMIT, setup_on_path_change) >>>
     dispatcher.on(model.browse_id, widgets.ACTION_ACTIVATE, setup_on_browse) >>>
@@ -1157,7 +1202,7 @@ fn setup_process_notice(screen $&widgets.Screen, model $&SetupModel, notice &set
 }
 
 fn setup_run_scene(screen $&widgets.Screen, events chan ui.Event, identity ui.CanvasEvent, ready_event &ui.Event, window ui.Window, launch &SetupLaunch) int {
-    height := f64(setup_base_height())
+    height := f64(setup_base_height(setup_show_desktop_opt(&launch.brand)))
     screen.resize(580.0, height) >>>
     screen.set_min_size(540, int(height)) >>>
     $model := setup_build_screen(screen, identity, ready_event, window, true, launch) >>> (err) { >> errors.new("controls: " + err.msg()) }
@@ -1233,7 +1278,7 @@ fn setup_scene(events chan ui.Event, launch &SetupLaunch) int {
         if ready.kind == ui.EV_EXIT || ready.kind == ui.EV_CLOSED { << 0 }
     }
     identity := ui.canvas_of(&ready) >>>
-    height := setup_base_height()
+    height := setup_base_height(setup_show_desktop_opt(&launch.brand))
     window := ui.Window{id: identity.window_id,generation: identity.generation,title: "",width: 580,height: height,
         content_kind: ui.CONTENT_DRAW,content_backend_id: identity.canvas_id,closed: 0}
     $screen := widgets.screen(&ready) >>>
@@ -1277,7 +1322,7 @@ fn setup_launch_widgets(launch SetupLaunch) int {
         _ := err
         << 0
     }
-    height := setup_base_height()
+    height := setup_base_height(setup_show_desktop_opt(&launch.brand))
     $win_title := "Xu Setup Wizard"
     if launch.brand.is_app { win_title = launch.brand.name + " Setup" }
     $window := app.open_content_window(ui.WindowOpts{title: win_title,width: 580,height: height}, ui.CONTENT_DRAW) >>>

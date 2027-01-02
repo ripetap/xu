@@ -319,7 +319,7 @@ pub fn print_dry_run(env &Envelope, target_dir &string, modify_env bool, do_shor
     println("  target_dir:  " + *target_dir)
     println("  all_users:   " + str(all_users))
     println("  modify_path: " + str(modify_env && m.add_to_path))
-    println("  shortcuts:   " + str(do_shortcuts && m.shortcuts))
+    println("  shortcuts:   " + str(do_shortcuts && m.shortcuts) + " (desktop: " + str(do_shortcuts && m.shortcuts && m.desktop_shortcut) + ")")
     if m.app_bundle.len > 0 { println("  app_bundle:  " + m.app_bundle) }
     if m.bins.len > 0 {
         $bcopy := []string{}
@@ -338,17 +338,15 @@ pub fn print_dry_run(env &Envelope, target_dir &string, modify_env bool, do_shor
 }
 
 pub fn install_worker(env Envelope, target string, self_exe string, notices chan Notice, all_users bool, modify_env bool, do_shortcuts bool) {
-    needs_admin := all_users || windows_path_needs_admin(&target)
+    eff_target := expand_prefix(&target)
+    needs_admin := all_users || windows_path_needs_admin(&eff_target)
     if xu_target_os() == 2 && needs_admin && os.getenv("XU_UI_PACK") == "1" && os.getenv("XU_SETUP_ELEVATED") != "1" {
         notices <- Notice{percent: 10, status: "Waiting for administrator approval...", finished: false, code: 0}
-        $command := exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target)
-        if !modify_env && !do_shortcuts {
-            command = exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target, "--no-modify-path", "--no-shortcuts")
-        } else if !modify_env {
-            command = exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target, "--no-modify-path")
-        } else if !do_shortcuts {
-            command = exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target, "--no-shortcuts")
-        }
+        $command := exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", eff_target)
+        if !modify_env { command.args.push("--no-modify-path") }
+        if !do_shortcuts { command.args.push("--no-shortcuts") }
+        if env.manifest.desktop_shortcut { command.args.push("--desktop-shortcut") }
+        else { command.args.push("--no-desktop-shortcut") }
         command.run() >>> (err) {
             notices <- Notice{percent: 0, status: "Administrator approval was not granted. Retry or select Current user.", finished: true, code: 1}
             <<
@@ -359,6 +357,6 @@ pub fn install_worker(env Envelope, target string, self_exe string, notices chan
     reporter := Reporter{notices: notices, enabled: true}
     $percent := 0
     $status := "Preparing installation files..."
-    code := execute_install_reported(&env, self_exe, target, reporter, $&percent, $&status, all_users, modify_env, do_shortcuts)
+    code := execute_install_reported(&env, self_exe, eff_target, reporter, $&percent, $&status, all_users, modify_env, do_shortcuts)
     notices <- Notice{percent: percent, status: status, finished: true, code: code}
 }

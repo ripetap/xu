@@ -37,16 +37,30 @@ static BOOL xu_setup_quote(wchar_t *out, size_t *used, const wchar_t *arg) {
 
 static BOOL xu_setup_prefix_needs_admin(const wchar_t *prefix) {
     if (!prefix || !*prefix) return FALSE;
+    wchar_t expanded[1024];
+    const wchar_t *target = prefix;
+    DWORD en = ExpandEnvironmentStringsW(prefix, expanded, 1024);
+    if (en > 0 && en < 1024) target = expanded;
     static const wchar_t *const vars[] = {
         L"ProgramFiles", L"ProgramW6432", L"ProgramFiles(x86)", L"ProgramData", L"SystemRoot"
+    };
+    static const wchar_t *const fallbacks[] = {
+        L"C:\\Program Files", L"C:\\Program Files", L"C:\\Program Files (x86)",
+        L"C:\\ProgramData", L"C:\\Windows"
     };
     wchar_t base[1024];
     for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
         DWORD n = GetEnvironmentVariableW(vars[i], base, 1024);
-        if (n == 0 || n >= 1024) continue;
-        while (n > 3 && (base[n - 1] == L'\\' || base[n - 1] == L'/')) base[--n] = 0;
-        if (_wcsnicmp(prefix, base, n) == 0) {
-            wchar_t next = prefix[n];
+        const wchar_t *cmp = NULL;
+        if (n > 0 && n < 1024) {
+            while (n > 3 && (base[n - 1] == L'\\' || base[n - 1] == L'/')) base[--n] = 0;
+            cmp = base;
+        } else {
+            cmp = fallbacks[i];
+            n = (DWORD)wcslen(cmp);
+        }
+        if (_wcsnicmp(target, cmp, n) == 0) {
+            wchar_t next = target[n];
             if (next == 0 || next == L'\\' || next == L'/') return TRUE;
         }
     }

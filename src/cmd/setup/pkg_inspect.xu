@@ -291,6 +291,8 @@ fn run_setup_inspect(args []string) int {
         j.push_str("\"payload_compressed_size\":" + str(env.payload_len) + ",")
         j.push_str("\"file_count\":" + str(m.file_count) + ",")
         j.push_str("\"icon_len\":" + str(env.icon_len) + ",")
+        j.push_str("\"shortcuts\":" + str(m.shortcuts) + ",")
+        j.push_str("\"desktop_shortcut\":" + str(m.desktop_shortcut) + ",")
         j.push_str("\"sha256\":\"" + pkg_json_esc(&m.payload_sha256) + "\",")
         if m.shared_assets_id.len > 0 || m.shared_assets_version.len > 0 {
             j.push_str("\"shared_assets_id\":\"" + pkg_json_esc(&m.shared_assets_id) + "\",")

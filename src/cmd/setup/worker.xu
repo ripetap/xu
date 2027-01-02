@@ -15,9 +15,11 @@ fn (r &SetupReporter) send(percent int, status string) {
 }
 
 fn setup_install_worker(target string, self_exe string, version string, notices chan setuppkg.Notice, all_users bool) {
-    if xu_target_os() == 2 && all_users && os.getenv("XU_UI_PACK") == "1" && os.getenv("XU_SETUP_ELEVATED") != "1" {
+    eff_target := setuppkg.expand_prefix(&target)
+    needs_admin := all_users || setuppkg.windows_path_needs_admin(&eff_target)
+    if xu_target_os() == 2 && needs_admin && os.getenv("XU_UI_PACK") == "1" && os.getenv("XU_SETUP_ELEVATED") != "1" {
         notices <- setuppkg.Notice{percent: 10, status: "Waiting for administrator approval...", finished: false, code: 0}
-        command := exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", target, "--version", version)
+        command := exec.command(self_exe, "--all-users", "--gui", "--start", "--elevate-ui", "--prefix", eff_target, "--version", version)
         command.run() >>> (err) {
             notices <- setuppkg.Notice{percent: 0, status: "Administrator approval was not granted. Retry or select Current user.", finished: true, code: 1}
             <<
@@ -28,7 +30,7 @@ fn setup_install_worker(target string, self_exe string, version string, notices 
     reporter := SetupReporter{notices: notices, enabled: true}
     $percent := 0
     $status := "Preparing installation files..."
-    code := execute_install_reported(target, self_exe, version, reporter, $&percent, $&status, all_users, true)
+    code := execute_install_reported(eff_target, self_exe, version, reporter, $&percent, $&status, all_users, true)
     notices <- setuppkg.Notice{percent: percent, status: status, finished: true, code: code}
 }
 

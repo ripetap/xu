@@ -82,7 +82,7 @@ bins:
 path_dir: bin
 add_to_path: !b true
 shortcuts: !b true
-desktop_shortcut: !b false
+desktop_shortcut: !b true
 terminal: !b false
 app_category: Utility
 env:

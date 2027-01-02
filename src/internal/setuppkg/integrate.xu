@@ -524,6 +524,21 @@ pub fn win_create_shortcut(lnk_path &string, target_exe &string, work_dir &strin
     << run_cmd_quiet(&cmd)
 }
 
+fn try_cmd_stdout(cmd &exec.Cmd) string {
+    << cmd.output() >>> (err) { << "" }
+}
+
+fn win_special_folder(kind string, fallback string) string {
+    ps := "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(" + string_from_byte(36) + "false); [Environment]::GetFolderPath('" + strings.replace_all(&kind, "'", "''") + "')"
+    $cmd := exec.command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+    $out := trim(try_cmd_stdout(&cmd))
+    if out.len >= 3 && (out[0] & 255) == 0xEF && (out[1] & 255) == 0xBB && (out[2] & 255) == 0xBF {
+        out = trim(out[3:out.len])
+    }
+    if out.len > 0 { << out }
+    << fallback
+}
+
 pub fn integrate_windows(prefix &string, m &Manifest, icon_png &string, all_users bool, modify_env bool, do_shortcuts bool, ledger $&InstalledLedger) bool {
     $env_key := "HKCU\\Environment"
     $arp_root := "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
@@ -587,6 +602,25 @@ pub fn integrate_windows(prefix &string, m &Manifest, icon_png &string, all_user
                 ledger.path_added = true
             }
         }
+        other_prefix := default_prefix(m, !all_users)
+        other_p_entry := resolve_path_entry(&other_prefix, m)
+        if all_users {
+            hkcu_key := "HKCU\\Environment"
+            if m.add_to_path && other_p_entry.len > 0 && win_path_norm_seg(other_p_entry + "") != win_path_norm_seg(path_entry + "") {
+                win_remove_path_dir(&hkcu_key, &other_p_entry)
+            }
+            for i in 0:m.env.len {
+                k := m.env[i].key + ""
+                if !safe_env_key(&k) { -> }
+                $del_shadow := exec.command("reg", "delete", hkcu_key + "", "/v", k + "", "/f")
+                _ := try_cmd_stdout(&del_shadow)
+            }
+        } else if os.getenv("XU_SETUP_ELEVATED") == "1" {
+            hklm_key := "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+            if m.add_to_path && other_p_entry.len > 0 && win_path_norm_seg(other_p_entry + "") != win_path_norm_seg(path_entry + "") {
+                win_remove_path_dir(&hklm_key, &other_p_entry)
+            }
+        }
     }
 
     primary := primary_binary(prefix, m)
@@ -606,15 +640,16 @@ pub fn integrate_windows(prefix &string, m &Manifest, icon_png &string, all_user
 
     if do_shortcuts && m.shortcuts {
         if primary.len > 0 {
-            $programs_dir := ""
+            $programs_root := ""
             if all_users {
-                pd := os.getenv("ProgramData")
-                if pd.len > 0 { programs_dir = pd + "\\Microsoft\\Windows\\Start Menu\\Programs\\" + m.name }
+                pd_base := expand_prefix(&"%ProgramData%") + "\\Microsoft\\Windows\\Start Menu\\Programs"
+                programs_root = win_special_folder("CommonPrograms", pd_base)
             } else {
-                ad := os.getenv("APPDATA")
-                if ad.len > 0 { programs_dir = ad + "\\Microsoft\\Windows\\Start Menu\\Programs\\" + m.name }
+                ad_base := expand_prefix(&"%APPDATA%") + "\\Microsoft\\Windows\\Start Menu\\Programs"
+                programs_root = win_special_folder("Programs", ad_base)
             }
-            if programs_dir.len > 0 {
+            if programs_root.len > 0 {
+                programs_dir := programs_root + "\\" + m.name
                 lnk := programs_dir + "\\" + m.name + ".lnk"
                 if win_create_shortcut(&lnk, &primary, prefix, &m.description, &icon_loc) {
                     ledger.shortcut_files.push(lnk)
@@ -623,11 +658,13 @@ pub fn integrate_windows(prefix &string, m &Manifest, icon_png &string, all_user
             if m.desktop_shortcut {
                 $desk_dir := ""
                 if all_users {
-                    pub_dir := os.getenv("PUBLIC")
-                    if pub_dir.len > 0 { desk_dir = pub_dir + "\\Desktop" }
+                    desk_fallback := expand_prefix(&"%PUBLIC%") + "\\Desktop"
+                    desk_dir = win_special_folder("CommonDesktopDirectory", desk_fallback)
                 } else {
-                    home := os.home_dir()
-                    if home.len > 0 { desk_dir = home + "\\Desktop" }
+                    $home := os.home_dir()
+                    $desk_fallback := ""
+                    if home.len > 0 { desk_fallback = home + "\\Desktop" }
+                    desk_dir = win_special_folder("Desktop", desk_fallback)
                 }
                 if desk_dir.len > 0 {
                     dlnk := desk_dir + "\\" + m.name + ".lnk"

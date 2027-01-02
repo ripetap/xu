@@ -94,10 +94,14 @@ pub fn default_shared_assets_dir(all_users bool) string {
 
 pub fn windows_path_needs_admin(path &string) bool {
     if xu_target_os() != 2 || path.len == 0 { << false }
+    expanded := expand_prefix(path)
+    if expanded.len == 0 { << false }
     vars := ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "ProgramData", "SystemRoot"]
+    fallbacks := ["C:\\Program Files", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData", "C:\\Windows"]
     for i in 0:vars.len {
-        base := strings.trim_space(&os.getenv(vars[i]))
-        if base.len > 0 && path_within(base, *path + "") {
+        $base := strings.trim_space(&os.getenv(vars[i]))
+        if base.len == 0 { base = fallbacks[i] + "" }
+        if base.len > 0 && path_within(base, expanded + "") {
             << true
         }
     }

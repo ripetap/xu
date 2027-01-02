@@ -20,6 +20,7 @@ const HIT_PATH = 3
 const HIT_BROWSE = 4
 const HIT_SECONDARY = 5
 const HIT_PRIMARY = 6
+const HIT_DESKTOP_SC = 7
 
 struct StubRect {
     x f64
@@ -32,6 +33,7 @@ struct StubLayout {
     width f64
     height f64
     is_win bool
+    show_desktop_opt bool
     header_h f64
     footer_h f64
     card_x f64
@@ -42,6 +44,7 @@ struct StubLayout {
     radio_all StubRect
     path_box StubRect
     browse_btn StubRect
+    desktop_chk StubRect
     status_box StubRect
     secondary_btn StubRect
     primary_btn StubRect
@@ -58,6 +61,8 @@ struct StubState {
     auto_start bool
     modify_env bool
     do_shortcuts bool
+    show_desktop_opt bool
+    desktop_shortcut bool
     phase int
     show_status bool
     show_progress bool
@@ -87,13 +92,23 @@ struct StubWait {
     notice setuppkg.Notice
 }
 
-fn stub_base_height() int {
-    if xu_target_os() == 2 { << 392 }
+fn stub_show_desktop_opt(env &setuppkg.Envelope, do_shortcuts bool) bool {
+    << xu_target_os() == 2 && do_shortcuts && env.manifest.shortcuts
+}
+
+fn stub_base_height(show_desktop_opt bool) int {
+    if xu_target_os() == 2 {
+        if show_desktop_opt { << 426 }
+        << 392
+    }
     << 312
 }
 
-fn stub_expanded_height() int {
-    if xu_target_os() == 2 { << 520 }
+fn stub_expanded_height(show_desktop_opt bool) int {
+    if xu_target_os() == 2 {
+        if show_desktop_opt { << 554 }
+        << 520
+    }
     << 440
 }
 
@@ -157,7 +172,7 @@ fn stub_clip_text(s &string, max_chars int, from_end bool) string {
     << (*s)[0:(max_chars - 3)] + "..."
 }
 
-fn stub_compute_layout(w f64, h f64) StubLayout {
+fn stub_compute_layout(w f64, h f64, show_desktop_opt bool) StubLayout {
     is_win := xu_target_os() == 2
     header_h := 94.0
     footer_h := 68.0
@@ -171,8 +186,8 @@ fn stub_compute_layout(w f64, h f64) StubLayout {
     $radio_cur := StubRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
     $radio_all := StubRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
     if is_win {
-        radio_cur = StubRect{x: card_x + 16.0, y: inner_y + 22.0, w: 120.0, h: 28.0}
-        radio_all = StubRect{x: card_x + 150.0, y: inner_y + 22.0, w: 210.0, h: 28.0}
+        radio_cur = StubRect{x: card_x + 16.0, y: inner_y + 22.0, w: 132.0, h: 30.0}
+        radio_all = StubRect{x: card_x + 158.0, y: inner_y + 22.0, w: 244.0, h: 30.0}
         inner_y += 74.0
     }
     browse_w := 92.0
@@ -181,7 +196,12 @@ fn stub_compute_layout(w f64, h f64) StubLayout {
     if path_w < 120.0 { path_w = 120.0 }
     path_box := StubRect{x: card_x + 16.0, y: path_y, w: path_w, h: 38.0}
     browse_btn := StubRect{x: path_box.x + path_w + 8.0, y: path_y, w: browse_w, h: 38.0}
-    card_h := (path_y + 38.0 + 16.0) - card_y
+    $desktop_chk := StubRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
+    $card_h := (path_y + 38.0 + 16.0) - card_y
+    if is_win && show_desktop_opt {
+        desktop_chk = StubRect{x: card_x + 16.0, y: path_y + 46.0, w: 240.0, h: 26.0}
+        card_h = (desktop_chk.y + desktop_chk.h + 14.0) - card_y
+    }
 
     status_y := card_y + card_h + 14.0
     $status_h := h - footer_h - 18.0 - status_y
@@ -199,6 +219,7 @@ fn stub_compute_layout(w f64, h f64) StubLayout {
         width: w,
         height: h,
         is_win: is_win,
+        show_desktop_opt: is_win && show_desktop_opt,
         header_h: header_h,
         footer_h: footer_h,
         card_x: card_x,
@@ -209,6 +230,7 @@ fn stub_compute_layout(w f64, h f64) StubLayout {
         radio_all: radio_all,
         path_box: path_box,
         browse_btn: browse_btn,
+        desktop_chk: desktop_chk,
         status_box: status_box,
         secondary_btn: secondary_btn,
         primary_btn: primary_btn
@@ -226,6 +248,7 @@ fn stub_hit_test(s &StubState, lay &StubLayout, x f64, y f64) int {
         if lay.is_win {
             if stub_rect_contains(&lay.radio_cur, x, y) { << HIT_CURRENT }
             if stub_rect_contains(&lay.radio_all, x, y) { << HIT_EVERY }
+            if lay.show_desktop_opt && stub_rect_contains(&lay.desktop_chk, x, y) { << HIT_DESKTOP_SC }
         }
         if stub_rect_contains(&lay.path_box, x, y) { << HIT_PATH }
         if !s.has_browse_req && stub_rect_contains(&lay.browse_btn, x, y) { << HIT_BROWSE }
@@ -284,7 +307,7 @@ fn (s $&StubState) draw_step(frame $&draw.Frame, x f64, y f64, label &string, st
 }
 
 fn (s $&StubState) render(ctx &draw.Context) int {
-    lay := stub_compute_layout(s.width, s.height)
+    lay := stub_compute_layout(s.width, s.height, s.show_desktop_opt)
     m := &s.env.manifest
     installed := setuppkg.has_installed_app(&s.target, &m.id)
 
@@ -384,21 +407,21 @@ fn (s $&StubState) render(ctx &draw.Context) int {
         $rc_edge := draw.rgb(82, 82, 94)
         if !s.all_users { rc_edge = s.accent }
         else if cur_enabled && s.hovered == HIT_CURRENT { rc_edge = draw.rgb(120, 120, 134) }
-        _ := frame.stroke_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 14.0, 7.0, rc_edge, 1.5) >>> (err) { << 1 }
+        _ := frame.stroke_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 15.0, 7.0, rc_edge, 1.5) >>> (err) { << 1 }
         if !s.all_users {
-            _ := frame.fill_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 14.0, 3.8, s.accent) >>> (err) { << 1 }
+            _ := frame.fill_circle(lay.radio_cur.x + 8.0, lay.radio_cur.y + 15.0, 3.8, s.accent) >>> (err) { << 1 }
         }
-        _ := frame.text(lay.radio_cur.x + 22.0, lay.radio_cur.y + 6.0, 13.0, cur_fg, &"Current user") >>> (err) { << 1 }
+        _ := frame.text(lay.radio_cur.x + 22.0, lay.radio_cur.y + 7.0, 13.0, cur_fg, &"Current user") >>> (err) { << 1 }
 
         // All users radio
         $ra_edge := draw.rgb(82, 82, 94)
         if s.all_users { ra_edge = s.accent }
         else if cur_enabled && s.hovered == HIT_EVERY { ra_edge = draw.rgb(120, 120, 134) }
-        _ := frame.stroke_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 14.0, 7.0, ra_edge, 1.5) >>> (err) { << 1 }
+        _ := frame.stroke_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 15.0, 7.0, ra_edge, 1.5) >>> (err) { << 1 }
         if s.all_users {
-            _ := frame.fill_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 14.0, 3.8, s.accent) >>> (err) { << 1 }
+            _ := frame.fill_circle(lay.radio_all.x + 8.0, lay.radio_all.y + 15.0, 3.8, s.accent) >>> (err) { << 1 }
         }
-        _ := frame.text(lay.radio_all.x + 22.0, lay.radio_all.y + 6.0, 13.0, cur_fg, &"All users (requires admin)") >>> (err) { << 1 }
+        _ := frame.text(lay.radio_all.x + 22.0, lay.radio_all.y + 7.0, 13.0, cur_fg, &"All users (requires admin)") >>> (err) { << 1 }
 
         div_y := lay.card_y + 76.0
         _ := frame.fill_rect(lay.card_x + 16.0, div_y, lay.card_w - 32.0, 1.0, draw.rgb(34, 34, 41)) >>> (err) { << 1 }
@@ -444,6 +467,35 @@ fn (s $&StubState) render(ctx &draw.Context) int {
         b_bg = draw.rgb(38, 38, 46)
     }
     s.draw_button($&frame, &lay.browse_btn, &"Browse...", b_bg, b_fg, b_edge)
+
+    // Desktop shortcut checkbox (Windows)
+    if lay.show_desktop_opt {
+        cb_x := lay.desktop_chk.x
+        cb_y := lay.desktop_chk.y + 5.0
+        $cb_bg := draw.rgb(12, 12, 16)
+        $cb_edge := draw.rgb(82, 82, 94)
+        $cb_fg := draw.rgb(228, 228, 231)
+        if !editable {
+            cb_fg = draw.rgb(126, 126, 138)
+            cb_edge = draw.rgb(52, 52, 62)
+            if s.desktop_shortcut { cb_bg = draw.rgb(66, 66, 78) }
+        } else if s.desktop_shortcut {
+            cb_bg = s.accent
+            cb_edge = s.accent
+        } else if s.hovered == HIT_DESKTOP_SC {
+            cb_edge = draw.rgb(120, 120, 134)
+        }
+        _ := frame.fill_round_rect(cb_x, cb_y, 16.0, 16.0, 4.0, cb_bg) >>> (err) { << 1 }
+        _ := frame.stroke_round_rect(cb_x + 0.5, cb_y + 0.5, 15.0, 15.0, 4.0, cb_edge, 1.0) >>> (err) { << 1 }
+        if s.desktop_shortcut {
+            lum_c := s.accent.r() * 299 + s.accent.g() * 587 + s.accent.b() * 114
+            $chk_fg := draw.rgb(24, 5, 10)
+            if lum_c < 120000 || !editable { chk_fg = draw.rgb(244, 244, 245) }
+            _ := frame.line(cb_x + 3.5, cb_y + 8.3, cb_x + 6.7, cb_y + 11.5, chk_fg, 1.8) >>> (err) { << 1 }
+            _ := frame.line(cb_x + 6.7, cb_y + 11.5, cb_x + 12.5, cb_y + 4.8, chk_fg, 1.8) >>> (err) { << 1 }
+        }
+        _ := frame.text(cb_x + 24.0, lay.desktop_chk.y + 5.0, 12.5, cb_fg, &"Create desktop shortcut") >>> (err) { << 1 }
+    }
 
     // Status & progress card
     if s.show_status {
@@ -553,7 +605,7 @@ fn (s $&StubState) render(ctx &draw.Context) int {
 }
 
 fn (s $&StubState) ensure_expanded() {
-    expanded := stub_expanded_height()
+    expanded := stub_expanded_height(s.show_desktop_opt)
     s.window.command("minsize\t540\t" + str(expanded)) >>> (err) { << }
     if s.height < f64(expanded - 24) {
         s.height = f64(expanded)
@@ -602,7 +654,8 @@ fn (s $&StubState) begin_install() {
         s.show_picker_error("Missing installation directory", "Choose a valid installation directory before starting.")
         <<
     }
-    abs_target := filepath.abs(&trimmed) >>> (err) {
+    expanded_target := setuppkg.expand_prefix(&trimmed)
+    abs_target := filepath.abs(&expanded_target) >>> (err) {
         s.path_invalid = true
         s.show_picker_error("Invalid directory", err.msg())
         <<
@@ -618,7 +671,9 @@ fn (s $&StubState) begin_install() {
     s.status_heading = "Installing"
     s.status_text = "Preparing " + s.env.manifest.name + " files..."
     s.ensure_expanded()
-    xu stub_install_worker(setuppkg.clone_envelope(&s.env), s.target + "", s.self_exe + "", s.notices, s.all_users, s.modify_env, s.do_shortcuts)
+    $install_env := setuppkg.clone_envelope(&s.env)
+    install_env.manifest.desktop_shortcut = s.desktop_shortcut
+    xu stub_install_worker(install_env, s.target + "", s.self_exe + "", s.notices, s.all_users, s.modify_env, s.do_shortcuts)
 }
 
 fn (s $&StubState) close_window() {
@@ -726,7 +781,7 @@ fn (s $&StubState) handle_event(ev &ui.Event) {
     }
     if !ui.is_input_event(ev.kind) { << }
     inp := ui.input_of(ev) >>> (err) { << }
-    lay := stub_compute_layout(s.width, s.height)
+    lay := stub_compute_layout(s.width, s.height, s.show_desktop_opt)
 
     if inp.kind == ui.EV_POINTER_MOVE {
         hit := stub_hit_test(s, &lay, inp.x, inp.y)
@@ -760,19 +815,25 @@ fn (s $&StubState) handle_event(ev &ui.Event) {
                 else if s.phase != STUB_INSTALLING { s.begin_install() }
             } else if hit == HIT_BROWSE {
                 s.begin_browse()
-            } else if hit == HIT_CURRENT {
+            } else if hit == HIT_CURRENT || hit == HIT_EVERY {
                 if s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE {
-                    s.all_users = false
-                    s.target = setuppkg.default_prefix(&s.env.manifest, false)
+                    s.all_users = hit == HIT_EVERY
+                    s.target = setuppkg.default_prefix(&s.env.manifest, s.all_users)
                     s.path_invalid = false
                     s.badge_override = ""
+                    s.path_focused = false
+                    if s.phase == STUB_FAILED {
+                        s.phase = STUB_READY
+                        s.show_status = false
+                        s.show_progress = false
+                        s.progress = 0
+                        s.status_heading = "Ready"
+                        s.status_text = s.env.manifest.name + " will be installed in the directory above."
+                    }
                 }
-            } else if hit == HIT_EVERY {
+            } else if hit == HIT_DESKTOP_SC {
                 if s.phase != STUB_INSTALLING && s.phase != STUB_COMPLETE {
-                    s.all_users = true
-                    s.target = setuppkg.default_prefix(&s.env.manifest, true)
-                    s.path_invalid = false
-                    s.badge_override = ""
+                    s.desktop_shortcut = !s.desktop_shortcut
                 }
             }
         }
@@ -814,7 +875,8 @@ fn stub_scene(events chan ui.Event, env &setuppkg.Envelope, target_dir string, s
     }
     identity := ui.canvas_of(&ready) >>>
     ctx := draw.context_of(&ready) >>>
-    base_h := stub_base_height()
+    show_desktop_opt := stub_show_desktop_opt(env, do_shortcuts)
+    base_h := stub_base_height(show_desktop_opt)
     $window := ui.Window{
         id: identity.window_id,
         generation: identity.generation,
@@ -844,6 +906,8 @@ fn stub_scene(events chan ui.Event, env &setuppkg.Envelope, target_dir string, s
         auto_start: auto_start,
         modify_env: modify_env,
         do_shortcuts: do_shortcuts,
+        show_desktop_opt: show_desktop_opt,
+        desktop_shortcut: env.manifest.desktop_shortcut,
         phase: STUB_READY,
         show_status: false,
         show_progress: false,
@@ -929,7 +993,7 @@ fn launch_stub_gui(env &setuppkg.Envelope, target_dir string, self_exe string, a
         _ := err
         << 0
     }
-    height := stub_base_height()
+    height := stub_base_height(stub_show_desktop_opt(env, do_shortcuts))
     win_title := env.manifest.name + " Setup"
     $window := app.open_content_window(ui.WindowOpts{title: win_title, width: 580, height: height}, ui.CONTENT_DRAW) >>> (err) {
         eprintln("xu-setup: Could not open the setup wizard: " + err.msg())
